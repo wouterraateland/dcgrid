@@ -137,10 +137,17 @@ void FluidSimulation::bindBuffers(const std::vector<const Buffer*>& buffers) {
 void FluidSimulation::run(const std::string& name, std::array<uint32_t, 3> workgroups, std::array<uint32_t, 4> args) {
   auto it = pipelines_.find(name);
   if (it == pipelines_.end()) throw std::runtime_error("Unknown kernel " + name);
-  runner_.dispatch(it->second, computeLayout_, set_, workgroups, args);
+  if (!profiler.enabled) return runner_.dispatch(it->second, computeLayout_, set_, workgroups, args);
+  // Multigrid and per-level kernels are labelled with their level (args.a)
+  static const std::vector<std::string> perLevel = {"jacobi", "prolongate", "accumulate", "restrict_divergence",
+                                                    "set_fluidity", "propagate_values", "surface_mip"};
+  std::string label = name;
+  if (std::find(perLevel.begin(), perLevel.end(), name) != perLevel.end()) label += " L" + std::to_string(args[0]);
+  runner_.dispatch(it->second, computeLayout_, set_, workgroups, args, VK_NULL_HANDLE, label.c_str());
 }
 
 void FluidSimulation::writeParams(const SimParams& params, const CameraState& camera) {
+  ProfilePhase phase("params upload");
   auto bytes = packParams(params, camera, tables());
   runner_.write(paramsBuffer_, 0, bytes.data(), bytes.size());
 }
@@ -155,10 +162,11 @@ bool FluidSimulation::rendering() { return !runner_.done(lastRender_); }
 
 void FluidSimulation::render(const Image& out) {
   if (lightDirty_) {
+    ProfilePhase phase("light volume");
     lightDirty_ = false;
     auto [x, y, z] = lightSize_;
     runner_.dispatch(pipelines_.at("light_volume"), lightLayout_, set_, {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4},
-                     {x, y, z, lightFactor_}, lightWriteSet_);
+                     {x, y, z, lightFactor_}, lightWriteSet_, "light_volume");
   }
   // The output image only changes after the caller waited for the GPU, so the set is not in use
   if (renderSetView_ != out.view) {
@@ -181,7 +189,8 @@ void FluidSimulation::render(const Image& out) {
     }
     vkUpdateDescriptorSets(gpu.device, 3, writes, 0, nullptr);
   }
+  ProfilePhase phase("raymarch");
   runner_.dispatch(pipelines_.at("render"), renderLayout_, set_, {(out.extent.width + 7) / 8, (out.extent.height + 7) / 8, 1},
-                   {}, renderSet_);
+                   {}, renderSet_, "render");
   lastRender_ = runner_.submit();
 }

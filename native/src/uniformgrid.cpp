@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <optional>
 
 namespace {
 uint32_t mipmapCells(int w, int h, int d) {
@@ -72,11 +73,16 @@ void UniformGridSimulation::adaptTopology() {
 }
 
 void UniformGridSimulation::step() {
+  CpuTimer timer("record and submit step");
   invalidateLight();
+  std::optional<ProfilePhase> phase;
+  phase.emplace("advection");
   // advectVelocity
   runLevel("advect_velocity", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[1], 0, 12ull * numCells_);
+  phase.emplace("fluidity (set_fluidity)");
   adaptTopology();
+  phase.emplace("pressure solve");
   // project
   const uint32_t top = uint32_t(mipmapLevels_ - 1);
   runLevel("calc_divergence", 0, {0});
@@ -91,6 +97,7 @@ void UniformGridSimulation::step() {
     runLevel("jacobi", level, {uint32_t(level), 1});
   }
   runLevel("apply_pressure", 0, {0});
+  phase.emplace("advection");
   // advectDensity
   runLevel("advect_density", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[0], 0, 4ull * numCells_);

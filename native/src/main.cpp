@@ -877,11 +877,18 @@ int main(int argc, char** argv) {
   try {
     if (argc > 1 && std::string(argv[1]) == "--benchmark") {
       BenchmarkOptions options;
-      for (int i = 2; i + 1 < argc; i += 2) {
+      for (int i = 2; i < argc; i++) {
         std::string key = argv[i];
+        if (key == "--profile") {
+          options.profile = true;
+          continue;
+        }
+        if (i + 1 >= argc) break;
         if (key == "--steps") options.steps = std::atoi(argv[i + 1]);
         else if (key == "--renders") options.renders = std::atoi(argv[i + 1]);
         else if (key == "--cooldown") options.cooldownSeconds = std::atof(argv[i + 1]);
+        else if (key == "--config") options.config = std::atoi(argv[i + 1]);
+        i++;
       }
       return runBenchmark(options);
     }

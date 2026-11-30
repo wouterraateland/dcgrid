@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -110,6 +111,46 @@ inline std::array<uint32_t, 3> wg1d(uint32_t n) {
 }
 
 /**
+ * Profiling for dcgrid --benchmark --profile: a GPU timestamp after every recorded command, tagged
+ * with the current phase and the command's label, and accumulated CPU timers. Off by default.
+ */
+struct Profiler {
+  struct GpuSample {
+    std::string phase, label;
+    double ms;
+  };
+  bool enabled = false;
+  /** Algorithm the commands recorded next belong to. */
+  std::string phase = "other";
+  std::vector<GpuSample> gpu;
+  std::unordered_map<std::string, std::vector<double>> cpu;
+  void clear() {
+    gpu.clear();
+    cpu.clear();
+  }
+};
+extern Profiler profiler;
+
+/** Sets profiler.phase for the lifetime of the scope. */
+struct ProfilePhase {
+  std::string previous;
+  explicit ProfilePhase(std::string phase) : previous(std::move(profiler.phase)) { profiler.phase = std::move(phase); }
+  ~ProfilePhase() { profiler.phase = std::move(previous); }
+};
+
+/** Adds the scope's CPU time to profiler.cpu[name] when profiling. */
+struct CpuTimer {
+  const char* name;
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  explicit CpuTimer(const char* n) : name(n) {}
+  ~CpuTimer() {
+    if (profiler.enabled)
+      profiler.cpu[name].push_back(
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+  }
+};
+
+/**
  * Records compute dispatches, copies and buffer writes into a command buffer and submits it. Every
  * command is separated by a full memory barrier, matching WebGPU's implicit synchronization.
  * Submissions complete asynchronously; poll() runs their completion callbacks.
@@ -121,7 +162,7 @@ class Runner {
   ~Runner();
 
   void dispatch(VkPipeline pipeline, VkPipelineLayout layout, VkDescriptorSet set0, std::array<uint32_t, 3> workgroups,
-                std::array<uint32_t, 4> args = {}, VkDescriptorSet set2 = VK_NULL_HANDLE);
+                std::array<uint32_t, 4> args = {}, VkDescriptorSet set2 = VK_NULL_HANDLE, const char* label = "dispatch");
   void copy(const Buffer& src, VkDeviceSize srcOffset, const Buffer& dst, VkDeviceSize dstOffset, VkDeviceSize size);
   void fill(const Buffer& buffer, VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE, uint32_t value = 0);
   /** Writes data at this point in the command stream (queue.writeBuffer). */
@@ -141,12 +182,19 @@ class Runner {
     VkFence fence;
     std::vector<std::unique_ptr<Buffer>> staging;
     std::function<void()> onComplete;
+    VkQueryPool queries = VK_NULL_HANDLE;
+    std::vector<Profiler::GpuSample> labels;
   };
   VkCommandBuffer cmd();
   void barrier();
+  /** Timestamp after the command just recorded (profiling only). */
+  void mark(const char* label);
   void finish(Submission& s);
 
+  static constexpr uint32_t MAX_QUERIES = 4096;
   VkCommandBuffer current_ = VK_NULL_HANDLE;
+  VkQueryPool queries_ = VK_NULL_HANDLE;
+  std::vector<Profiler::GpuSample> labels_;
   std::vector<std::unique_ptr<Buffer>> staging_;
   std::vector<Submission> inFlight_;
   uint64_t nextId_ = 1;

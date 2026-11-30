@@ -9,6 +9,7 @@
 #include <iostream>
 
 Gpu gpu;
+Profiler profiler;
 
 // ------------------------------------------------------------------ device
 
@@ -339,6 +340,7 @@ std::unordered_map<std::string, VkPipeline> createComputePipelines(
 Runner::~Runner() {
   waitIdle();
   if (current_) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &current_);
+  if (queries_) vkDestroyQueryPool(gpu.device, queries_, nullptr);
 }
 
 VkCommandBuffer Runner::cmd() {
@@ -351,8 +353,22 @@ VkCommandBuffer Runner::cmd() {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(current_, &begin);
+    if (profiler.enabled) {
+      VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+      info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      info.queryCount = MAX_QUERIES;
+      VK_CHECK(vkCreateQueryPool(gpu.device, &info, nullptr, &queries_));
+      vkCmdResetQueryPool(current_, queries_, 0, MAX_QUERIES);
+      vkCmdWriteTimestamp(current_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, 0);
+    }
   }
   return current_;
+}
+
+void Runner::mark(const char* label) {
+  if (!queries_ || labels_.size() + 1 >= MAX_QUERIES) return;
+  labels_.push_back({profiler.phase, label, 0});
+  vkCmdWriteTimestamp(current_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, uint32_t(labels_.size()));
 }
 
 void Runner::barrier() {
@@ -365,7 +381,8 @@ void Runner::barrier() {
 }
 
 void Runner::dispatch(VkPipeline pipeline, VkPipelineLayout layout, VkDescriptorSet set0,
-                      std::array<uint32_t, 3> wg, std::array<uint32_t, 4> args, VkDescriptorSet set2) {
+                      std::array<uint32_t, 3> wg, std::array<uint32_t, 4> args, VkDescriptorSet set2,
+                      const char* label) {
   if (!pipeline) throw std::runtime_error("Dispatch of a missing pipeline");
   barrier();
   VkCommandBuffer c = cmd();
@@ -374,6 +391,7 @@ void Runner::dispatch(VkPipeline pipeline, VkPipelineLayout layout, VkDescriptor
   if (set2) vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 2, 1, &set2, 0, nullptr);
   vkCmdPushConstants(c, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(args), args.data());
   vkCmdDispatch(c, std::max(1u, wg[0]), std::max(1u, wg[1]), std::max(1u, wg[2]));
+  mark(label);
 }
 
 void Runner::copy(const Buffer& src, VkDeviceSize srcOffset, const Buffer& dst, VkDeviceSize dstOffset,
@@ -382,11 +400,13 @@ void Runner::copy(const Buffer& src, VkDeviceSize srcOffset, const Buffer& dst, 
   barrier();
   VkBufferCopy region{srcOffset, dstOffset, size};
   vkCmdCopyBuffer(cmd(), src.buffer, dst.buffer, 1, &region);
+  mark("copy");
 }
 
 void Runner::fill(const Buffer& buffer, VkDeviceSize offset, VkDeviceSize size, uint32_t value) {
   barrier();
   vkCmdFillBuffer(cmd(), buffer.buffer, offset, size, value);
+  mark("fill");
 }
 
 void Runner::write(const Buffer& buffer, VkDeviceSize offset, const void* data, VkDeviceSize size) {
@@ -394,12 +414,14 @@ void Runner::write(const Buffer& buffer, VkDeviceSize offset, const void* data, 
   barrier();
   if (size <= 65536 && size % 4 == 0) {
     vkCmdUpdateBuffer(cmd(), buffer.buffer, offset, size, data);
+    mark("write");
     return;
   }
   auto staging = std::make_unique<Buffer>(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
   memcpy(staging->mapped, data, size);
   VkBufferCopy region{0, offset, size};
   vkCmdCopyBuffer(cmd(), staging->buffer, buffer.buffer, 1, &region);
+  mark("write");
   staging_.push_back(std::move(staging));
 }
 
@@ -416,9 +438,12 @@ uint64_t Runner::submit(std::function<void()> onComplete) {
                        0, nullptr);
   VK_CHECK(vkEndCommandBuffer(current_));
 
-  Submission s{nextId_++, current_, VK_NULL_HANDLE, std::move(staging_), std::move(onComplete)};
+  Submission s{nextId_++, current_, VK_NULL_HANDLE, std::move(staging_), std::move(onComplete), queries_,
+               std::move(labels_)};
   current_ = VK_NULL_HANDLE;
+  queries_ = VK_NULL_HANDLE;
   staging_.clear();
+  labels_.clear();
   VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   VK_CHECK(vkCreateFence(gpu.device, &fenceInfo, nullptr, &s.fence));
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -430,6 +455,18 @@ uint64_t Runner::submit(std::function<void()> onComplete) {
 }
 
 void Runner::finish(Submission& s) {
+  if (s.queries) {
+    const uint32_t n = uint32_t(s.labels.size()) + 1;
+    std::vector<uint64_t> t(n);
+    VK_CHECK(vkGetQueryPoolResults(gpu.device, s.queries, 0, n, 8 * n, t.data(), 8,
+                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    const double period = gpu.props.limits.timestampPeriod * 1e-6;  // ns per tick -> ms
+    for (uint32_t i = 0; i < s.labels.size(); i++) {
+      s.labels[i].ms = double(t[i + 1] - t[i]) * period;
+      profiler.gpu.push_back(std::move(s.labels[i]));
+    }
+    vkDestroyQueryPool(gpu.device, s.queries, nullptr);
+  }
   vkDestroyFence(gpu.device, s.fence, nullptr);
   vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &s.cmd);
   s.staging.clear();

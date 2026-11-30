@@ -183,6 +183,7 @@ void DCGridSimulation::accumulate(std::optional<uint32_t> fieldOffset) {
 }
 
 void DCGridSimulation::advectVelocity() {
+  ProfilePhase phase("advection");
   run("advect_velocity", M_);
   const uint64_t NC = uint64_t(M_) * BV;
   runner_.copy(cellData_, 5 * NC * 4, cellData_, NC * 4, 12 * NC);
@@ -190,6 +191,7 @@ void DCGridSimulation::advectVelocity() {
 }
 
 void DCGridSimulation::advectDensity() {
+  ProfilePhase phase("advection");
   run("advect_density", M_);
   const uint64_t NC = uint64_t(M_) * BV;
   runner_.copy(cellData_, 5 * NC * 4, cellData_, 0, 4 * NC);
@@ -197,6 +199,7 @@ void DCGridSimulation::advectDensity() {
 }
 
 void DCGridSimulation::project() {
+  ProfilePhase phase("pressure solve");
   run("calc_divergence", M_);
   accumulate(5 * M_ * BV);  // divergence
   const uint32_t top = uint32_t(levels_ - 1);
@@ -236,6 +239,7 @@ std::shared_ptr<DCGridSimulation::PendingScores> DCGridSimulation::requestScores
 
 void DCGridSimulation::readScores(PendingScores& p) {
   if (!p.staging) return;
+  CpuTimer timer("adaptation: read scores from mapped staging buffer");
   if (p.generation == generation_) {
     const size_t M = M_;
     const float* scores = static_cast<const float*>(p.staging->mapped);
@@ -271,6 +275,7 @@ void DCGridSimulation::applyScores(Phase phase, ScoreSnapshot& scores) {
 }
 
 void DCGridSimulation::adaptTopology() {
+  ProfilePhase phase("adaptation");
   if (pending_ && pending_->result) {
     applyScores(phase_, *pending_->result);
     phase_ = phase_ == Phase::Move ? Phase::Refine : Phase::Move;
@@ -291,6 +296,7 @@ void DCGridSimulation::adaptTopologySync() {
 }
 
 uint32_t DCGridSimulation::moveBlocks(ScoreSnapshot& s) {
+  CpuTimer timer("adaptation: select blocks to move (selectBest)");
   const uint32_t M = M_;
   std::vector<uint32_t> moveList, destList;
   auto nonNegative = [](float x) { return x >= 0; };
@@ -332,6 +338,7 @@ uint32_t DCGridSimulation::moveBlocks(ScoreSnapshot& s) {
 }
 
 uint32_t DCGridSimulation::refineSubblocks(ScoreSnapshot& s) {
+  CpuTimer timer("adaptation: select subblocks to refine (selectBest)");
   std::vector<uint32_t> toRefine;
   for (int level = 1; level < levels_; level++) {
     const int64_t refineLimit =
@@ -351,6 +358,7 @@ uint32_t DCGridSimulation::refineSubblocks(ScoreSnapshot& s) {
 }
 
 void DCGridSimulation::step() {
+  CpuTimer timer("record and submit step");
   invalidateLight();
   if (weather_)
     weatherStep();
@@ -371,6 +379,8 @@ void DCGridSimulation::weatherStep() {
   const uint32_t M = M_;
   const uint64_t NC = uint64_t(M) * BV;
   const uint64_t W0 = 8 * NC;
+  std::optional<ProfilePhase> phase;
+  phase.emplace("weather physics");
   run("apply_emission", M);
   advectVelocity();
   run("apply_buoyancy", M);
@@ -382,6 +392,7 @@ void DCGridSimulation::weatherStep() {
   adaptTopology();
   project();
 
+  phase.emplace("advection");
   // Advect temperature, vapor, cloud (3 fields), then ice and ash (2 fields) through the temporaries
   for (auto [first, count] : {std::pair<uint32_t, uint32_t>{0, 3}, {3, 2}}) {
     run("advect_quantities", M, {first, count});
@@ -389,12 +400,14 @@ void DCGridSimulation::weatherStep() {
   }
   for (uint32_t f = 0; f < 5; f++) accumulate(uint32_t(W0 + f * NC));
 
+  phase.emplace("weather physics");
   run("calc_precipitation_transport", M);
   run("apply_precipitation_transport", M);
   accumulate(uint32_t(W0 + 5 * NC));
   run("apply_state_transitions", M);
 
   // Terrain::update
+  phase.emplace("terrain surface");
   const uint32_t gx = uint32_t(size_[0]), gz = uint32_t(size_[2]);
   const std::array<uint32_t, 3> wg2 = {iDivUp(gx, 8), iDivUp(gz, 8), 1};
   run("gather_slice", wg2);

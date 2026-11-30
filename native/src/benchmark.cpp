@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -98,18 +99,231 @@ CameraState camera(const Scene& scene, uint32_t w, uint32_t h) {
   return {eye, right, up, forward, sun, {w, h}, std::sin(50 * deg)};
 }
 
+const std::vector<Config> CONFIGS = {
+    {"Sphere, DCGrid 256 (40k blocks)", 0, true, 256, 40000},
+    {"Sphere, uniform 128", 0, false, 128, 0},
+    {"Clouds, DCGrid 256 (40k blocks)", 4, true, 256, 40000},
+};
+
+SimParams benchmarkParams(const Scene& scene, int resolution) {
+  SimParams params;
+  params.enableAdditionalSolids = scene.solids;
+  params.velocityEmissionRate = scene.emissionVelocity;
+  params.shadowSamples = 32;
+  setDomain(params, scene, resolution);
+  return params;
+}
+
+std::unique_ptr<FluidSimulation> createSimulation(const Config& config, const SimParams& params) {
+  if (config.dcgrid) return std::make_unique<DCGridSimulation>(params, config.blocks);
+  return std::make_unique<UniformGridSimulation>(params);
+}
+
+double mean(const std::vector<double>& v) {
+  double s = 0;
+  for (double x : v) s += x;
+  return v.empty() ? 0 : s / double(v.size());
+}
+
+/** Thermal guard shared by the profiling runs: tracks the worst state, stops at "serious". */
+struct Thermal {
+  int worst = thermalState();
+  bool aborted = false;
+  bool check() {
+    worst = std::max(worst, thermalState());
+    if (worst >= 2 && !aborted) {
+      aborted = true;
+      std::cerr << "Thermal pressure is serious; stopping this run early.\n";
+    }
+    return !aborted;
+  }
+};
+
+/** Prints GPU time per phase and per command of the profiled samples, normalized per `count` (steps or frames). */
+void printGpuProfile(const char* title, const char* unit, int count, double wallMs) {
+  struct Acc {
+    double ms = 0;
+    int n = 0;
+  };
+  std::map<std::string, Acc> phases;
+  std::map<std::pair<std::string, std::string>, Acc> commands;
+  double total = 0;
+  for (const auto& g : profiler.gpu) {
+    phases[g.phase].ms += g.ms;
+    phases[g.phase].n++;
+    commands[{g.phase, g.label}].ms += g.ms;
+    commands[{g.phase, g.label}].n++;
+    total += g.ms;
+  }
+  const double perCount = 1.0 / std::max(1, count);
+  std::printf("\n%s: GPU time per %s from timestamps after every command (%d %ss profiled; sum %.2f ms vs "
+              "%.2f ms median wall time without profiling)\n\n",
+              title, unit, count, unit, total * perCount, wallMs);
+  std::printf("| Phase | ms | share | commands |\n|---|---:|---:|---:|\n");
+  std::vector<std::pair<std::string, Acc>> sorted(phases.begin(), phases.end());
+  std::sort(sorted.begin(), sorted.end(), [](auto& a, auto& b) { return a.second.ms > b.second.ms; });
+  for (auto& [phase, a] : sorted)
+    std::printf("| %s | %.2f | %.1f%% | %.0f |\n", phase.c_str(), a.ms * perCount, 100 * a.ms / total, a.n * perCount);
+  std::printf("\n| Phase | Command | ms | share | count | µs each |\n|---|---|---:|---:|---:|---:|\n");
+  std::vector<std::pair<std::pair<std::string, std::string>, Acc>> cs(commands.begin(), commands.end());
+  std::sort(cs.begin(), cs.end(), [](auto& a, auto& b) { return a.second.ms > b.second.ms; });
+  for (auto& [key, a] : cs)
+    std::printf("| %s | %s | %.3f | %.1f%% | %.0f | %.0f |\n", key.first.c_str(), key.second.c_str(), a.ms * perCount,
+                100 * a.ms / total, a.n * perCount, 1000 * a.ms / a.n);
+}
+
+void printCpuProfile() {
+  if (profiler.cpu.empty()) return;
+  std::printf("\n| CPU timer | median ms | mean ms | max ms | calls |\n|---|---:|---:|---:|---:|\n");
+  for (auto& [name, v] : profiler.cpu) {
+    std::vector<double> sorted = v;
+    std::sort(sorted.begin(), sorted.end());
+    std::printf("| %s | %.3f | %.3f | %.3f | %zu |\n", name.c_str(), sorted[sorted.size() / 2], mean(v), sorted.back(),
+                v.size());
+  }
+}
+
+/**
+ * dcgrid --benchmark --profile: for each configuration, wall-clock step times (waiting after every
+ * step as the app does, and with steps submitted back to back), render times for a few render
+ * settings, and GPU time per phase and per command from timestamp queries. Each configuration runs
+ * in two short bursts (steps, renders) separated by a cooldown.
+ */
+int runProfile(const BenchmarkOptions& options) {
+  const uint32_t W = 1280, H = 720;
+  std::printf("Profile on %s (timestamp period %.2f ns): %d steps and %d renders (%ux%u) per measurement, "
+              "%.0f s cooldown before each burst\n",
+              gpu.props.deviceName, gpu.props.limits.timestampPeriod, options.steps, options.renders, W, H,
+              options.cooldownSeconds);
+  if (!gpu.props.limits.timestampComputeAndGraphics) std::printf("Warning: timestampComputeAndGraphics is false\n");
+  std::fflush(stdout);
+
+  Image out(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {W, H, 1}, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  Image half(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {W / 2, H / 2, 1},
+             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  for (size_t ci = 0; ci < CONFIGS.size(); ci++) {
+    if (options.config >= 0 && size_t(options.config) != ci) continue;
+    const Config& config = CONFIGS[ci];
+    const Scene& scene = SCENES[config.scene];
+    SimParams params = benchmarkParams(scene, config.resolution);
+    const CameraState cam = camera(scene, W, H);
+    CameraState camHalf = camera(scene, W / 2, H / 2);
+
+    std::printf("\n## %s\n\nDomain %d×%d×%d\n", config.name, params.gx, params.gy, params.gz);
+    coolDown(options.cooldownSeconds);
+    auto sim = createSimulation(config, params);
+    sim->writeParams(params, cam);
+    sim->reset();
+    Thermal thermal;
+
+    // ---- burst 1: steps
+    auto syncStep = [&] {
+      sim->writeParams(params, cam);
+      sim->step();
+      sim->waitIdle();
+    };
+    for (int i = 0; i < 10 && thermal.check(); i++) syncStep();
+    std::vector<double> sync;
+    for (int i = 0; i < options.steps && thermal.check(); i++) {
+      auto t = Clock::now();
+      syncStep();
+      sync.push_back(seconds(t, Clock::now()));
+    }
+    // Back to back: the next step is recorded while the GPU still runs the previous ones
+    auto t0 = Clock::now();
+    int pipelined = 0;
+    for (; pipelined < options.steps && thermal.check(); pipelined++) {
+      sim->writeParams(params, cam);
+      sim->step();
+      sim->stepping();  // runs completion callbacks (score readbacks)
+    }
+    sim->waitIdle();
+    const double pipelinedMs = seconds(t0, Clock::now()) * 1000 / std::max(1, pipelined);
+    profiler.clear();
+    profiler.enabled = true;
+    int profiledSteps = 0;
+    for (; profiledSteps < options.steps && thermal.check(); profiledSteps++) syncStep();
+    profiler.enabled = false;
+    const Stats st = stats(sync);
+    std::printf("\nSteps: %.2f ms median (p10 %.2f, p90 %.2f) waiting after each step; %.2f ms per step back to "
+                "back (%d steps)\n",
+                st.median, st.p10, st.p90, pipelinedMs, pipelined);
+    printGpuProfile("Step", "step", profiledSteps, st.median);
+    printCpuProfile();
+    std::printf("\nGrid after the run:");
+    for (auto& line : sim->stats()) std::printf(" %s;", line.c_str());
+    std::printf(" thermal %s\n", thermalName(thermal.worst));
+    std::fflush(stdout);
+    if (thermal.aborted) continue;
+
+    // ---- burst 2: renders
+    coolDown(options.cooldownSeconds);
+    struct RenderVariant {
+      const char* name;
+      bool light, shadows, precise, half, solids = true;
+    };
+    const RenderVariant variants[] = {
+        {"default: light volume + raymarch, shadows, trilinear", true, true, true, false},
+        {"raymarch only (light volume reused)", false, true, true, false},
+        {"raymarch only, no shadows", false, false, true, false},
+        {"nearest-cell sampling", true, true, false, false},
+        {"640×360", true, true, true, true},
+        {"raymarch only, no solids / terrain", false, true, true, false, false},
+    };
+    std::printf("\n| Render variant | ms median (p10–p90) |\n|---|---:|\n");
+    double defaultRender = 0;
+    for (const RenderVariant& v : variants) {
+      SimParams p = params;
+      p.renderShadows = v.shadows;
+      p.renderPrecise = v.precise;
+      p.renderSolids = v.solids;
+      std::vector<double> times;
+      for (int i = 0; i < 2 + options.renders && thermal.check(); i++) {
+        auto t = Clock::now();
+        if (v.light) sim->invalidateLight();
+        sim->writeParams(p, v.half ? camHalf : cam);
+        sim->render(v.half ? half : out);
+        sim->waitIdle();
+        if (i >= 2) times.push_back(seconds(t, Clock::now()));
+      }
+      const Stats r = stats(times);
+      if (&v == &variants[0]) defaultRender = r.median;
+      std::printf("| %s | %.2f (%.2f–%.2f) |\n", v.name, r.median, r.p10, r.p90);
+      std::fflush(stdout);
+    }
+    profiler.clear();
+    profiler.enabled = true;
+    int profiledRenders = 0;
+    for (; profiledRenders < options.renders && thermal.check(); profiledRenders++) {
+      sim->invalidateLight();
+      sim->writeParams(params, cam);
+      sim->render(out);
+      sim->waitIdle();
+    }
+    profiler.enabled = false;
+    printGpuProfile("Render", "frame", profiledRenders, defaultRender);
+    std::printf("\nThermal state during the run: %s%s\n", thermalName(thermal.worst),
+                thermal.aborted ? " (run stopped)" : "");
+    std::fflush(stdout);
+    profiler.clear();
+  }
+  return 0;
+}
+
 }  // namespace
 
 int runBenchmark(const BenchmarkOptions& options) {
   gpu.createInstance({});
   gpu.createDevice(VK_NULL_HANDLE);
   renderLayouts.create();
-
-  const std::vector<Config> configs = {
-      {"Sphere, DCGrid 256 (40k blocks)", 0, true, 256, 40000},
-      {"Sphere, uniform 128", 0, false, 128, 0},
-      {"Clouds, DCGrid 256 (40k blocks)", 4, true, 256, 40000},
-  };
+  if (options.profile) {
+    int result = runProfile(options);
+    vkDeviceWaitIdle(gpu.device);
+    renderLayouts.destroy();
+    gpu.destroy();
+    return result;
+  }
+  const auto& configs = CONFIGS;
   // The first variant is repeated last to show drift (warming up, throttling) over the whole run
   const std::vector<Variant> variants = {
       {"WGSL, bounds checks (app)", true, false},
