@@ -18,6 +18,21 @@ The panel has five scenes: sphere obstacle, open plume, wind over hills, and two
 
 Grid sizes are smaller than in the CUDA version (default DCGrid: 256 × 512 × 256 finest resolution with a 40,000-block budget) and can be changed in the panel. Drag to orbit the camera; the keyboard controls below also work, with keys 1–5 selecting the normal, density, velocity, fluidity and resolution views.
 
+## Running natively with Vulkan (macOS)
+
+The `native/` folder contains a Vulkan port of the WebGPU version. It runs the same WGSL shaders (`web/src/shaders`), compiled to SPIR-V at runtime with [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga). On macOS, Vulkan runs on Metal through MoltenVK. The window uses GLFW and the panel uses Dear ImGui (both downloaded by CMake). Scenes, settings and controls are the same as in the browser.
+
+Install the dependencies with Homebrew, then build and run:
+
+```sh
+brew install cmake rust molten-vk vulkan-loader vulkan-headers
+cmake -S native -B native/build
+cmake --build native/build -j
+./native/build/dcgrid
+```
+
+To check for Vulkan API errors, install `vulkan-validationlayers` and run with `VK_LAYER_PATH=/opt/homebrew/opt/vulkan-validationlayers/share/vulkan/explicit_layer.d VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. The port should also build on Linux and Windows with a Vulkan SDK and Rust installed, but it has only been tested on macOS.
+
 ## Prerequisites
 
 - Visual Studio 2019

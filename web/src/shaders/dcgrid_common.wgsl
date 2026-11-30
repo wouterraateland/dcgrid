@@ -41,12 +41,13 @@ const TOUCHED: u32 = 9u * M;
 @group(0) @binding(7) var<storage, read_write> scores: array<f32>;
 @group(0) @binding(8) var<storage, read_write> work: array<u32>;
 
-fn tblGet(t: array<vec4u, 2>, l: u32) -> u32 { return t[l / 4u][l % 4u]; }
-fn levelOffset(l: u32) -> u32 { return tblGet(params.levelOffsets, l); }
-fn maxBlocksLevel(l: u32) -> u32 { return tblGet(params.maxNumBlocksLevel, l); }
-fn fullBlocksLevel(l: u32) -> u32 { return tblGet(params.fullBlocksLevel, l); }
-fn hashSize(l: u32) -> u32 { return tblGet(params.hashTableSize, l); }
-fn hashOffset(l: u32) -> u32 { return tblGet(params.hashTableOffset, l); }
+// Tables are indexed in place: passing a uniform array to a function does not translate to Metal
+// in the Vulkan port (SPIRV-Cross)
+fn levelOffset(l: u32) -> u32 { return params.levelOffsets[l / 4u][l % 4u]; }
+fn maxBlocksLevel(l: u32) -> u32 { return params.maxNumBlocksLevel[l / 4u][l % 4u]; }
+fn fullBlocksLevel(l: u32) -> u32 { return params.fullBlocksLevel[l / 4u][l % 4u]; }
+fn hashSize(l: u32) -> u32 { return params.hashTableSize[l / 4u][l % 4u]; }
+fn hashOffset(l: u32) -> u32 { return params.hashTableOffset[l / 4u][l % 4u]; }
 
 fn densityAt(i: u32) -> f32 { return cellData[i]; }
 fn fluidityAt(i: u32) -> f32 { return cellData[FLUID + i]; }
