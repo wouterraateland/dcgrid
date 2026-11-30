@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DCGrid</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div id="error" hidden></div>
+    <aside id="panel">
+      <header>
+        <h1>DCGrid</h1>
+        <p>Adaptive grid smoke simulation on the GPU (WebGPU port)</p>
+      </header>
+
+      <section>
+        <div class="row buttons">
+          <button id="play">Pause</button>
+          <button id="step">Step</button>
+          <button id="reset">Reset</button>
+        </div>
+        <label class="row">Scene
+          <select id="scene"></select>
+        </label>
+        <label class="row">Grid
+          <select id="gridType">
+            <option value="dcgrid">DCGrid (adaptive)</option>
+            <option value="uniform">Uniform</option>
+          </select>
+        </label>
+        <label class="row">Adaptivity
+          <select id="criterion">
+            <option value="1">Vorticity</option>
+            <option value="2">Smoke density</option>
+            <option value="0">Static (distance to focus)</option>
+          </select>
+        </label>
+        <div id="stats" class="stats"></div>
+      </section>
+
+      <details open>
+        <summary>General</summary>
+        <label class="row check"><input type="checkbox" id="solids" /> Additional solids</label>
+        <label class="row">Timestep <input type="range" id="dt" min="0" max="60" step="1" /><output id="dtOut"></output></label>
+        <label class="row">Wind <input type="range" id="wind" min="0" max="20" step="1" /><output id="windOut"></output></label>
+        <label class="row">Emission velocity <input type="range" id="emission" min="0" max="500" step="1" /><output id="emissionOut"></output></label>
+      </details>
+
+      <details>
+        <summary>Grid size</summary>
+        <label class="row">Uniform resolution
+          <select id="uniformRes">
+            <option value="64">64 × 128 × 64</option>
+            <option value="128">128 × 256 × 128</option>
+            <option value="192">192 × 384 × 192</option>
+          </select>
+        </label>
+        <label class="row">DCGrid finest resolution
+          <select id="dcgridRes">
+            <option value="128">128 × 256 × 128</option>
+            <option value="256">256 × 512 × 256</option>
+            <option value="512">512 × 1024 × 512</option>
+          </select>
+        </label>
+        <label class="row">DCGrid block budget
+          <select id="dcgridBlocks">
+            <option value="20000">20,000 (1.3M cells)</option>
+            <option value="40000">40,000 (2.6M cells)</option>
+            <option value="80000">80,000 (5.1M cells)</option>
+          </select>
+        </label>
+        <p class="hint">Changing these rebuilds the simulation.</p>
+      </details>
+
+      <details open>
+        <summary>Rendering</summary>
+        <div class="row channels" id="channels">
+          <label><input type="radio" name="channel" value="0" /> Default</label>
+          <label><input type="radio" name="channel" value="1" /> Density</label>
+          <label><input type="radio" name="channel" value="2" /> Velocity</label>
+          <label><input type="radio" name="channel" value="4" /> Resolution</label>
+          <label><input type="radio" name="channel" value="3" /> Fluidity</label>
+        </div>
+        <label class="row check"><input type="checkbox" id="renderSolids" /> Render solids</label>
+        <label class="row check"><input type="checkbox" id="renderShadows" /> Render shadows</label>
+        <label class="row check"><input type="checkbox" id="renderPrecise" /> Render precise</label>
+        <label class="row">AA <input type="range" id="aa" min="1" max="8" step="1" /><output id="aaOut"></output></label>
+        <label class="row">Shadow samples <input type="range" id="shadowSamples" min="4" max="100" step="1" /><output id="shadowSamplesOut"></output></label>
+        <label class="row">Render scale <input type="range" id="renderScale" min="0.25" max="1" step="0.05" /><output id="renderScaleOut"></output></label>
+      </details>
+
+      <details>
+        <summary>Colors</summary>
+        <label class="row">Background <input type="color" id="backgroundColor" /></label>
+        <label class="row">Smoke <input type="color" id="smokeColor" /></label>
+        <label class="row">Scene <input type="color" id="sceneColor" /></label>
+        <label class="row">Floor <input type="color" id="floorColor" /></label>
+      </details>
+
+      <details>
+        <summary>Controls</summary>
+        <table class="keys">
+          <tr><td><kbd>Space</kbd></td><td>Pause / run</td></tr>
+          <tr><td><kbd>H</kbd></td><td>Reset simulation</td></tr>
+          <tr><td><kbd>N</kbd></td><td>Switch uniform / adaptive</td></tr>
+          <tr><td><kbd>T</kbd></td><td>Toggle solids</td></tr>
+          <tr><td><kbd>1</kbd>–<kbd>5</kbd></td><td>Normal, density, velocity, fluidity, resolution</td></tr>
+          <tr><td><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></td><td>Move camera</td></tr>
+          <tr><td>Drag</td><td>Orbit camera</td></tr>
+          <tr><td>Wheel</td><td>Move camera back and forth</td></tr>
+        </table>
+      </details>
+    </aside>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

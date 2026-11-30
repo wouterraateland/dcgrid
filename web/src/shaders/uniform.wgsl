@@ -1,0 +1,302 @@
+// Port of uniformgrid/*.cu. Constants N (cells) and MIP (cells incl. mipmaps) are injected.
+
+@group(0) @binding(1) var<storage, read_write> density: array<f32>;
+@group(0) @binding(2) var<storage, read_write> velocity: array<f32>;
+@group(0) @binding(3) var<storage, read_write> fluidity: array<f32>;
+@group(0) @binding(4) var<storage, read_write> pressure: array<f32>;
+// temp aliases: t_velocity [0, 3N), t_density [0, N), t_pressure [0, MIP), divergence [MIP, 2 MIP)
+@group(0) @binding(5) var<storage, read_write> temp: array<f32>;
+
+fn densityAt(i: u32) -> f32 { return density[i]; }
+fn fluidityAt(i: u32) -> f32 { return fluidity[i]; }
+fn velocityAt(i: u32) -> vec3f { return vec3f(velocity[3u * i], velocity[3u * i + 1u], velocity[3u * i + 2u]); }
+
+fn idx3(x: i32, y: i32, z: i32) -> u32 { return u32((z * params.gy + y) * params.gx + x); }
+
+fn mipmapIdx(x: i32, y: i32, z: i32, scale: i32) -> u32 {
+  let n = u32(params.gx) * u32(params.gy) * u32(params.gz);
+  var offset = 0u;
+  for (var s = 1u; s < u32(scale); s *= 2u) { offset += n / (s * s * s); }
+  return offset + u32((z * (params.gy / scale) + y) * (params.gx / scale) + x);
+}
+
+struct Sample {
+  x0: i32, y0: i32, z0: i32,
+  i: array<u32, 8>,
+  w: array<f32, 8>,
+  wAcc: f32,
+}
+
+// INIT_SAMPLE; order 000, 001, 010, 011, 100, 101, 110, 111 (xyz)
+fn initSample(pos: vec3f) -> Sample {
+  var s: Sample;
+  let p = pos - .5;
+  let f = floor(p);
+  let p0 = vec3i(f);
+  let c0 = clampPos(p0);
+  let c1 = clampPos(p0 + 1);
+  let d = p - f;
+  let D = 1.0 - d;
+  s.x0 = p0.x; s.y0 = p0.y; s.z0 = p0.z;
+  s.i[0] = idx3(c0.x, c0.y, c0.z);
+  s.i[1] = idx3(c0.x, c0.y, c1.z);
+  s.i[2] = idx3(c0.x, c1.y, c0.z);
+  s.i[3] = idx3(c0.x, c1.y, c1.z);
+  s.i[4] = idx3(c1.x, c0.y, c0.z);
+  s.i[5] = idx3(c1.x, c0.y, c1.z);
+  s.i[6] = idx3(c1.x, c1.y, c0.z);
+  s.i[7] = idx3(c1.x, c1.y, c1.z);
+  s.w[0] = fluidity[s.i[0]] * D.x * D.y * D.z;
+  s.w[1] = fluidity[s.i[1]] * D.x * D.y * d.z;
+  s.w[2] = fluidity[s.i[2]] * D.x * d.y * D.z;
+  s.w[3] = fluidity[s.i[3]] * D.x * d.y * d.z;
+  s.w[4] = fluidity[s.i[4]] * d.x * D.y * D.z;
+  s.w[5] = fluidity[s.i[5]] * d.x * D.y * d.z;
+  s.w[6] = fluidity[s.i[6]] * d.x * d.y * D.z;
+  s.w[7] = fluidity[s.i[7]] * d.x * d.y * d.z;
+  s.wAcc = 0.0;
+  for (var k = 0; k < 8; k++) { s.wAcc += s.w[k]; }
+  let wInv = 1.0 / s.wAcc;
+  for (var k = 0; k < 8; k++) { s.w[k] *= wInv; }
+  return s;
+}
+
+fn cornerOffset(k: u32) -> vec3i { return vec3i(i32((k >> 2u) & 1u), i32((k >> 1u) & 1u), i32(k & 1u)); }
+
+fn advectVelocity(pos: vec3f) -> vec3f {
+  let s = initSample(pos);
+  if (s.wAcc < 1e-6) { return vec3f(0.0); }
+  var v = vec3f(0.0);
+  for (var k = 0u; k < 8u; k++) {
+    let o = cornerOffset(k);
+    v += velocityBndCond(velocityAt(s.i[k]), s.x0 + o.x, s.y0 + o.y, s.z0 + o.z, 1) * s.w[k];
+  }
+  return v;
+}
+
+fn advectDensity(pos: vec3f) -> f32 {
+  let s = initSample(pos);
+  if (s.wAcc < 1e-6) { return 0.0; }
+  var q = 0.0;
+  for (var k = 0u; k < 8u; k++) {
+    let o = cornerOffset(k);
+    q += densityBndCond(density[s.i[k]], s.x0 + o.x, s.y0 + o.y, s.z0 + o.z, 1) * s.w[k];
+  }
+  return q;
+}
+
+fn inDomain(g: vec3u) -> bool {
+  return g.x < u32(params.gx) && g.y < u32(params.gy) && g.z < u32(params.gz);
+}
+
+fn inLevel(g: vec3u, level: u32) -> bool {
+  return g.x < (u32(params.gx) >> level) && g.y < (u32(params.gy) >> level) &&
+    g.z < (u32(params.gz) >> level);
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn set_fluidity(@builtin(global_invocation_id) g: vec3u) {
+  let level = args.a;
+  if (!inLevel(g, level)) { return; }
+  let scale = 1 << level;
+  let p = vec3i(g);
+  fluidity[mipmapIdx(p.x, p.y, p.z, scale)] = getCellFluidity(p.x, p.y, p.z, scale);
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn advect_velocity(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let idx = idx3(p.x, p.y, p.z);
+  let back = vec3f(g) + .5 - velocityAt(idx) * params.dt * params.rdx;
+  let v = advectVelocity(back);
+  temp[3u * idx] = v.x;
+  temp[3u * idx + 1u] = v.y;
+  temp[3u * idx + 2u] = v.z;
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn advect_density(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let idx = idx3(p.x, p.y, p.z);
+  let back = vec3f(g) + .5 - velocityAt(idx) * params.dt * params.rdx;
+  temp[idx] = advectDensity(back);
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn calc_divergence(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let x = i32(g.x);
+  let y = i32(g.y);
+  let z = i32(g.z);
+  let idx = idx3(x, y, z);
+  let sy = u32(params.gx);
+  let sz = u32(params.gx * params.gy);
+  let il = select(idx, idx - 1u, x > 0);
+  let ir = select(idx, idx + 1u, x < params.gx - 1);
+  let id = select(idx, idx - sy, y > 0);
+  let iu = select(idx, idx + sy, y < params.gy - 1);
+  let ib = select(idx, idx - sz, z > 0);
+  let jf = select(idx, idx + sz, z < params.gz - 1);
+
+  pressure[idx] = 0.0;
+  temp[idx] = 0.0;
+
+  let vl = velocityBndCond(velocityAt(il), x - 1, y, z, 1);
+  let vr = velocityBndCond(velocityAt(ir), x + 1, y, z, 1);
+  let vd = velocityBndCond(velocityAt(id), x, y - 1, z, 1);
+  let vu = velocityBndCond(velocityAt(iu), x, y + 1, z, 1);
+  let vb = velocityBndCond(velocityAt(ib), x, y, z - 1, 1);
+  let vf = velocityBndCond(velocityAt(jf), x, y, z + 1, 1);
+
+  temp[MIP + idx] = .5 * params.rdx *
+    (fluidity[ir] * vr.x - fluidity[il] * vl.x + fluidity[iu] * vu.y - fluidity[id] * vd.y +
+     fluidity[jf] * vf.z - fluidity[ib] * vb.z);
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn restrict_divergence(@builtin(global_invocation_id) g: vec3u) {
+  let level = args.a;
+  if (!inLevel(g, level)) { return; }
+  let p = vec3i(g);
+  let scale = 1 << level;
+  let childScale = scale / 2;
+  let w = u32(params.gx / childScale);
+  let h = u32(params.gy / childScale);
+  let idx = mipmapIdx(p.x, p.y, p.z, scale);
+  let i000 = mipmapIdx(p.x * 2, p.y * 2, p.z * 2, childScale);
+
+  pressure[idx] = 0.0;
+  temp[idx] = 0.0;
+  temp[MIP + idx] = .125 * (
+    temp[MIP + i000] + temp[MIP + i000 + 1u] +
+    temp[MIP + i000 + w] + temp[MIP + i000 + w + 1u] +
+    temp[MIP + i000 + w * h] + temp[MIP + i000 + w * h + 1u] +
+    temp[MIP + i000 + w * h + w] + temp[MIP + i000 + w * h + w + 1u]);
+}
+
+fn readP(i: u32, fromTemp: bool) -> f32 {
+  if (fromTemp) { return temp[i]; }
+  return pressure[i];
+}
+
+// args.a = level, args.b = 0: pressure -> t_pressure, 1: t_pressure -> pressure
+@compute @workgroup_size(8, 8, 4)
+fn jacobi(@builtin(global_invocation_id) g: vec3u) {
+  let level = args.a;
+  if (!inLevel(g, level)) { return; }
+  let x = i32(g.x);
+  let y = i32(g.y);
+  let z = i32(g.z);
+  let scale = 1 << level;
+  let idx = mipmapIdx(x, y, z, scale);
+  let alpha = params.dx * params.dx * f32(scale * scale);
+  let w = params.gx / scale;
+  let h = params.gy / scale;
+  let d = params.gz / scale;
+  let uw = u32(w);
+  let uwh = u32(w * h);
+  let fromTemp = args.b == 1u;
+
+  let pl = readP(select(idx, idx - 1u, x > 0), fromTemp);
+  let pr = readP(select(idx, idx + 1u, x < w - 1), fromTemp);
+  let pd = readP(select(idx, idx - uw, y > 0), fromTemp);
+  let pu = readP(select(idx, idx + uw, y < h - 1), fromTemp);
+  let pb = readP(select(idx, idx - uwh, z > 0), fromTemp);
+  let pf = readP(select(idx, idx + uwh, z < d - 1), fromTemp);
+
+  let result = (pl + pr + pd + pu + pb + pf - alpha * temp[MIP + idx]) / 6.0;
+  if (fromTemp) { pressure[idx] = result; } else { temp[idx] = result; }
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn prolongate(@builtin(global_invocation_id) g: vec3u) {
+  let level = args.a;
+  if (!inLevel(g, level)) { return; }
+  let x = i32(g.x);
+  let y = i32(g.y);
+  let z = i32(g.z);
+  let scale = 1 << level;
+  let w = params.gx / scale;
+  let h = params.gy / scale;
+  let d = params.gz / scale;
+  let idx = mipmapIdx(x, y, z, scale);
+  let i000 = i32(mipmapIdx(x / 2, y / 2, z / 2, 2 * scale));
+
+  let sx = select(2 * (x % 2) - 1, 0, x == 0 || x == w - 1);
+  let sy = select(2 * (y % 2) - 1, 0, y == 0 || y == h - 1);
+  let sz = select(2 * (z % 2) - 1, 0, z == 0 || z == d - 1);
+
+  let i001 = i000 + sx;
+  let i010 = i000 + sy * w / 2;
+  let i011 = i010 + sx;
+  let i100 = i000 + sz * (w / 2) * (h / 2);
+  let i101 = i100 + sx;
+  let i110 = i100 + sy * (w / 2);
+  let i111 = i110 + sx;
+
+  pressure[idx] = (27.0 * pressure[i000] +
+    9.0 * (pressure[i001] + pressure[i010] + pressure[i100]) +
+    3.0 * (pressure[i011] + pressure[i101] + pressure[i110]) + pressure[i111]) / 64.0;
+}
+
+@compute @workgroup_size(8, 8, 4)
+fn apply_pressure(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let x = i32(g.x);
+  let y = i32(g.y);
+  let z = i32(g.z);
+  let idx = idx3(x, y, z);
+  let sy = u32(params.gx);
+  let sz = u32(params.gx * params.gy);
+  let il = select(idx, idx - 1u, x > 0);
+  let ir = select(idx, idx + 1u, x < params.gx - 1);
+  let id = select(idx, idx - sy, y > 0);
+  let iu = select(idx, idx + sy, y < params.gy - 1);
+  let ib = select(idx, idx - sz, z > 0);
+  let jf = select(idx, idx + sz, z < params.gz - 1);
+
+  let alpha = .5 * params.rdx;
+  let p = pressure[idx];
+  velocity[3u * idx] -= alpha * (fluidity[ir] * (pressure[ir] - p) + fluidity[il] * (p - pressure[il]));
+  velocity[3u * idx + 1u] -= alpha * (fluidity[iu] * (pressure[iu] - p) + fluidity[id] * (p - pressure[id]));
+  velocity[3u * idx + 2u] -= alpha * (fluidity[jf] * (pressure[jf] - p) + fluidity[ib] * (p - pressure[ib]));
+}
+
+// Raymarch sampling (sampleCoarse / samplePrecise)
+fn sampleGrid(pos: vec3f) -> Aux {
+  var aux: Aux;
+  aux.scale = 1;
+  if (params.renderPrecise == 0u) {
+    aux.ipos = clampPos(vec3i(floor(pos)));
+    let i = idx3(aux.ipos.x, aux.ipos.y, aux.ipos.z);
+    for (var k = 0u; k < 8u; k++) { aux.ci[k] = i; }
+    aux.density = density[i];
+    return aux;
+  }
+  let p = pos - .5;
+  let f = floor(p);
+  aux.ipos = vec3i(f);
+  aux.fraction = p - f;
+  let c = clampPos(aux.ipos);
+  let xs = select(0u, 1u, aux.ipos.x < params.gx - 1);
+  let ys = select(0u, u32(params.gx), aux.ipos.y < params.gy - 1);
+  let zs = select(0u, u32(params.gx * params.gy), aux.ipos.z < params.gz - 1);
+  aux.ci[0] = idx3(c.x, c.y, c.z);
+  aux.ci[1] = aux.ci[0] + zs;
+  aux.ci[2] = aux.ci[0] + ys;
+  aux.ci[3] = aux.ci[1] + ys;
+  aux.ci[4] = aux.ci[0] + xs;
+  aux.ci[5] = aux.ci[4] + zs;
+  aux.ci[6] = aux.ci[4] + ys;
+  aux.ci[7] = aux.ci[6] + zs;
+  aux.density = interpDensity(aux);
+  return aux;
+}
+
+// Terrain hooks; weather scenes only run on DCGrid
+fn terrainHeightCells(x: f32, z: f32) -> f32 { return 0.0; }
+fn terrainOverlap(x: i32, y: i32, z: i32, scale: i32) -> f32 { return 0.0; }
+fn terrainColor(p: vec3f) -> vec3f { return vec3f(.5); }
+fn terrainNormal(p: vec3f) -> vec3f { return vec3f(0.0, 1.0, 0.0); }
