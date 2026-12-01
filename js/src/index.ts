@@ -104,6 +104,16 @@ export interface Placement {
   rotation?: [number, number, number, number];
 }
 
+/**
+ * A solid's placement and rigid motion: velocity of the box center in m/s and angular velocity in
+ * rad/s about it. The fluid is pushed along where the solid moves into it; move the solid yourself
+ * (placeSolid) as it goes.
+ */
+export interface Solid extends Placement {
+  velocity?: Vec3;
+  angularVelocity?: Vec3;
+}
+
 export type Field = "density" | "velocity" | "fluidity" | "cell_size";
 const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size"];
 
@@ -523,14 +533,15 @@ export class Simulation {
 
   /**
    * Solid `index` (below MAX_SOLIDS): a signed distance volume in meters (negative inside) filling
-   * `placement` (by default the whole domain); null removes it. Solids combine as their union.
+   * its placement (by default the whole domain), with an optional rigid motion; null removes it.
+   * Solids combine as their union.
    *
    * A 3D GPUTexture of yours (r16float, or r32float with the float32-filterable feature; TEXTURE_BINDING)
    * is referenced instead of copied: write into it with your own passes, then call `placeSolid` so
    * the cells' fluidity follows. Do not destroy it while it is set.
    */
-  setSolid(index: number, sdf: Volume | GPUTexture | null, placement?: Placement): void {
-    this.setSlot(1, index, sdf, placement);
+  setSolid(index: number, sdf: Volume | GPUTexture | null, solid?: Solid): void {
+    this.setSlot(1, index, sdf, solid);
   }
 
   /** Overwrites part of a solid set from a Volume: `region` at voxel `offset`. */
@@ -538,9 +549,9 @@ export class Simulation {
     this.updateSlot(1, index, offset, region);
   }
 
-  /** Moves a solid that is set, without uploading its volume again. */
-  placeSolid(index: number, placement: Placement): void {
-    this.placeSlot(1, index, placement);
+  /** Moves a solid that is set (placement and motion), without uploading its volume again. */
+  placeSolid(index: number, solid: Solid): void {
+    this.placeSlot(1, index, solid);
   }
 
   /**

@@ -152,6 +152,15 @@ DCGridPlacement placementFromJson(const json& j) {
   return p;
 }
 
+/** A solid from JSON: a placement plus velocity and angularVelocity. */
+DCGridSolid solidFromJson(const json& j) {
+  DCGridSolid s{placementFromJson(j)};
+  if (j.is_null()) return s;
+  readArray(j, "velocity", s.velocity);
+  readArray(j, "angularVelocity", s.angularVelocity);
+  return s;
+}
+
 char* toJs(const json& j) {
   const std::string s = j.dump();
   char* out = static_cast<char*>(std::malloc(s.size() + 1));
@@ -291,7 +300,7 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetSlot(DCGridSimulation* sim, int sol
   return guarded([&] {
     DCGridHostVolume v{{nx, ny, nz}, channels, data};
     const json j = json::parse(placement);
-    DCGridSolid s{placementFromJson(j)};
+    DCGridSolid s = solidFromJson(j);
     if (solid) return dcgridSetSolid(sim, index, data ? &v : nullptr, j.is_null() ? nullptr : &s);
     return dcgridSetSource(sim, index, data ? &v : nullptr, j.is_null() ? nullptr : &s.placement);
   });
@@ -302,7 +311,7 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetSlotTexture(DCGridSimulation* sim, 
                                                          WGPUTexture texture, const char* placement) {
   return guarded([&] {
     const json j = json::parse(placement);
-    DCGridSolid s{placementFromJson(j)};
+    DCGridSolid s = solidFromJson(j);
     if (solid) return dcgridSetSolidTextureWebGPU(sim, index, texture, j.is_null() ? nullptr : &s);
     return dcgridSetSourceTextureWebGPU(sim, index, texture, j.is_null() ? nullptr : &s.placement);
   });
@@ -320,7 +329,7 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsUpdateSlot(DCGridSimulation* sim, int 
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsPlaceSlot(DCGridSimulation* sim, int solid, uint32_t index, const char* placement) {
   return guarded([&] {
     const json j = json::parse(placement);
-    DCGridSolid s{placementFromJson(j)};
+    DCGridSolid s = solidFromJson(j);
     return solid ? dcgridPlaceSolid(sim, index, &s) : dcgridPlaceSource(sim, index, &s.placement);
   });
 }

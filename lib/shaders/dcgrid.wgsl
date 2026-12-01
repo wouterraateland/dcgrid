@@ -377,11 +377,18 @@ fn calc_divergence(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) n
   if (local.y == BW - 1) { vu = velocityBndCond(vu, o.x, o.y + 1, o.z, scale); }
   if (local.z == BW - 1) { vf = velocityBndCond(vf, o.x, o.y, o.z + 1, scale); }
 
+  // Moving solids push through the faces of the cells they fill
+  let fl = fluidityAt(il);
+  let fr = fluidityAt(ir);
+  let fd = fluidityAt(id);
+  let fu = fluidityAt(iu);
+  let fb = fluidityAt(ib);
+  let ff = fluidityAt(jf);
   let alpha = .5 * params.rdx / f32(scale);
   cellData[DIV + c.cellIndex] = alpha * (
-    fluidityAt(ir) * vr.x - fluidityAt(il) * vl.x +
-    fluidityAt(iu) * vu.y - fluidityAt(id) * vd.y +
-    fluidityAt(jf) * vf.z - fluidityAt(ib) * vb.z);
+    fr * vr.x + solidFlux(fr, o.x + 1, o.y, o.z, scale).x - fl * vl.x - solidFlux(fl, o.x - 1, o.y, o.z, scale).x +
+    fu * vu.y + solidFlux(fu, o.x, o.y + 1, o.z, scale).y - fd * vd.y - solidFlux(fd, o.x, o.y - 1, o.z, scale).y +
+    ff * vf.z + solidFlux(ff, o.x, o.y, o.z + 1, scale).z - fb * vb.z - solidFlux(fb, o.x, o.y, o.z - 1, scale).z);
 }
 
 @compute @workgroup_size(64)

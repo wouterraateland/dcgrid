@@ -34,6 +34,9 @@ struct SceneFlags {
   std::array<float, 12 * DCGRID_MAX_SOLIDS> solidXform{};
   /** Per solid: the box extent in finest cells. */
   std::array<float, 4 * DCGRID_MAX_SOLIDS> solidExtent{};
+  /** Bit per solid that moves; per solid: velocity (m/s), angular velocity (rad/s), center (cells). */
+  uint32_t movingSolidMask = 0;
+  std::array<float, 12 * DCGRID_MAX_SOLIDS> solidMotion{};
   std::array<float, 12 * DCGRID_MAX_SOURCES> sourceXform{};
   /** Bit per face with an inflow map. */
   uint32_t faceMapped = 0;

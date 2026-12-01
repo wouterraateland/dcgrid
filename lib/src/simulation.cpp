@@ -326,8 +326,22 @@ void FluidSimulation::solidsChanged() {
   }
 }
 
-void FluidSimulation::placeSolidRows(uint32_t index, const DCGridPlacement& placement) {
-  placementRows(placement, desc_, &flags_.solidXform[12 * index], &flags_.solidExtent[4 * index]);
+void FluidSimulation::placeSolidRows(uint32_t index, const DCGridSolid& solid) {
+  const DCGridPlacement& p = solid.placement;
+  placementRows(p, desc_, &flags_.solidXform[12 * index], &flags_.solidExtent[4 * index]);
+  float* motion = &flags_.solidMotion[12 * index];
+  const bool whole = p.size[0] == 0 && p.size[1] == 0 && p.size[2] == 0;
+  bool moving = false;
+  for (int i = 0; i < 3; i++) {
+    motion[i] = solid.velocity[i];
+    motion[4 + i] = solid.angularVelocity[i];
+    motion[8 + i] = whole ? .5f * desc_.size[i] : p.center[i] / desc_.cellSize;
+    moving |= solid.velocity[i] != 0 || solid.angularVelocity[i] != 0;
+  }
+  if (moving)
+    flags_.movingSolidMask |= 1u << index;
+  else
+    flags_.movingSolidMask &= ~(1u << index);
 }
 
 void FluidSimulation::placeSourceRows(uint32_t index, const DCGridPlacement& placement) {
@@ -340,10 +354,11 @@ void FluidSimulation::storeSolid(uint32_t index, const DCGridHostVolume* sdf, co
   slot.clear();
   if (sdf) {
     slot.owned = uploadVolume(ctx_, *sdf, 1);
-    placeSolidRows(index, solid ? solid->placement : DCGridPlacement{});
+    placeSolidRows(index, solid ? *solid : DCGridSolid{});
     flags_.solidMask |= 1u << index;
   } else {
     flags_.solidMask &= ~(1u << index);
+    flags_.movingSolidMask &= ~(1u << index);
   }
 }
 
@@ -375,7 +390,7 @@ void FluidSimulation::setSolid(uint32_t index, const DCGridHostVolume* sdf, cons
 
 void FluidSimulation::placeSolid(uint32_t index, const DCGridSolid& solid) {
   if (!solids_[index].set()) throw std::invalid_argument("Solid " + std::to_string(index) + " is not set");
-  placeSolidRows(index, solid.placement);
+  placeSolidRows(index, solid);
   solidsChanged();
 }
 
@@ -423,7 +438,7 @@ bool FluidSimulation::referenceTexture(SceneVolume& slot, WGPUTexture texture, b
 void FluidSimulation::setSolidTexture(uint32_t index, WGPUTexture sdf, const DCGridSolid* solid) {
   submitBeforeReplacingSceneTextures();
   referenceTexture(solids_[index], sdf, true);
-  placeSolidRows(index, solid ? solid->placement : DCGridPlacement{});
+  placeSolidRows(index, solid ? *solid : DCGridSolid{});
   flags_.solidMask |= 1u << index;
   rebuildSceneGroup();
   solidsChanged();

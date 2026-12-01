@@ -41,6 +41,10 @@ struct Params {
   solidMask: u32, sourceMask: u32, sourceVelocityMask: u32,
   solidXform: array<vec4f, 24>,
   solidExtent: array<vec4f, 8>,
+  // Moving solids: a bit per solid; per solid velocity (m/s), angular velocity (rad/s) and the
+  // center it turns about (finest cells)
+  movingSolidMask: u32,
+  solidMotion: array<vec4f, 24>,
   sourceXform: array<vec4f, 12>,
 }
 
@@ -181,19 +185,44 @@ fn solidDistanceOf(i: u32, local: vec3f, outside: f32) -> f32 {
   return select(d, max(outside, d - outside), outside > 0.0);
 }
 
-// Distance to the union of the solids in finest cells (FLT_MAX without solids). Not capped: the
-// soft-shadow march grows its steps with the distance and must not see a far-away cap as a solid.
-fn solidDistance(p: vec3f) -> f32 {
-  var d = FLT_MAX;
+struct NearestSolid { d: f32, i: u32 }
+
+// The nearest solid to p and the distance to it in finest cells (FLT_MAX and MAX_SOLIDS without
+// solids). Not capped: the soft-shadow march grows its steps with the distance and must not see a
+// far-away cap as a solid.
+fn nearestSolid(p: vec3f) -> NearestSolid {
+  var r = NearestSolid(FLT_MAX, MAX_SOLIDS);
   for (var i = 0u; i < MAX_SOLIDS; i++) {
     if (((params.solidMask >> i) & 1u) == 0u) { continue; }
     let local = solidLocal(i, p);
     let outside = solidBoxDistance(i, local);
     // The box distance bounds the solid's: skip the texture when it cannot be nearer
-    if (outside >= d) { continue; }
-    d = min(d, solidDistanceOf(i, local, outside));
+    if (outside >= r.d) { continue; }
+    let d = solidDistanceOf(i, local, outside);
+    if (d < r.d) { r = NearestSolid(d, i); }
   }
-  return d;
+  return r;
+}
+
+// Distance to the union of the solids in finest cells
+fn solidDistance(p: vec3f) -> f32 { return nearestSolid(p).d; }
+
+// Velocity in m/s of the solid nearest to p (finest cells): its rigid motion, zero if it is still
+fn solidVelocity(p: vec3f) -> vec3f {
+  if (params.movingSolidMask == 0u) { return vec3f(0.0); }
+  let i = nearestSolid(p).i;
+  if (i >= MAX_SOLIDS || ((params.movingSolidMask >> i) & 1u) == 0u) { return vec3f(0.0); }
+  let m = 3u * i;
+  let arm = (p - params.solidMotion[m + 2u].xyz) * params.dx;
+  return params.solidMotion[m].xyz + cross(params.solidMotion[m + 1u].xyz, arm);
+}
+
+// What a neighbor cell (x, y, z) of fluidity f at a level of cell size `scale` adds to the flux
+// through the face between it and a cell, besides f × its fluid velocity: the velocity of the
+// solid that fills the rest of it. Zero unless a solid moves.
+fn solidFlux(f: f32, x: i32, y: i32, z: i32, scale: i32) -> vec3f {
+  if (params.movingSolidMask == 0u || f >= 1.0) { return vec3f(0.0); }
+  return (1.0 - f) * solidVelocity((vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale));
 }
 
 fn sceneSDF(p: vec3f) -> f32 {

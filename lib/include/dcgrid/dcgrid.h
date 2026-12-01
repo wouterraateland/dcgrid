@@ -200,6 +200,13 @@ typedef struct DCGridPlacement {
 
 typedef struct DCGridSolid {
   DCGridPlacement placement;
+  /**
+   * Rigid motion: velocity of the box center in m/s and angular velocity in rad/s about it. The
+   * fluid is pushed along where the solid moves into it. The library does not move the solid: move
+   * it with dcgridPlaceSolid as it goes.
+   */
+  float velocity[3];
+  float angularVelocity[3];
 } DCGridSolid;
 
 /**

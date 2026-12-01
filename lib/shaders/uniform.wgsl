@@ -164,9 +164,17 @@ fn calc_divergence(@builtin(global_invocation_id) g: vec3u) {
   let vb = velocityBndCond(velocityAt(ib), x, y, z - 1, 1);
   let vf = velocityBndCond(velocityAt(jf), x, y, z + 1, 1);
 
+  // Moving solids push through the faces of the cells they fill
+  let fl = fluidity[il];
+  let fr = fluidity[ir];
+  let fd = fluidity[id];
+  let fu = fluidity[iu];
+  let fb = fluidity[ib];
+  let ff = fluidity[jf];
   temp[MIP + idx] = .5 * params.rdx *
-    (fluidity[ir] * vr.x - fluidity[il] * vl.x + fluidity[iu] * vu.y - fluidity[id] * vd.y +
-     fluidity[jf] * vf.z - fluidity[ib] * vb.z);
+    (fr * vr.x + solidFlux(fr, x + 1, y, z, 1).x - fl * vl.x - solidFlux(fl, x - 1, y, z, 1).x +
+     fu * vu.y + solidFlux(fu, x, y + 1, z, 1).y - fd * vd.y - solidFlux(fd, x, y - 1, z, 1).y +
+     ff * vf.z + solidFlux(ff, x, y, z + 1, 1).z - fb * vb.z - solidFlux(fb, x, y, z - 1, 1).z);
 }
 
 @compute @workgroup_size(8, 8, 4)

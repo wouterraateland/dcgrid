@@ -26,7 +26,10 @@ void validatePlacement(const DCGridPlacement& p) {
     throw std::invalid_argument("A placement's size is positive along every axis, or zero for the whole domain");
 }
 
-void validateSolid(const DCGridSolid& s) { validatePlacement(s.placement); }
+void validateSolid(const DCGridSolid& s) {
+  validatePlacement(s.placement);
+  if (!finite(s.velocity, 3) || !finite(s.angularVelocity, 3)) throw std::invalid_argument("Solid velocities need finite numbers");
+}
 
 void setLastError(const std::string& message) { lastError = message; }
 

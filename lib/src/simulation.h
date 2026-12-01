@@ -162,7 +162,8 @@ class FluidSimulation {
   void solidsChanged();
   void storeSolid(uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid);
   void storeSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement);
-  void placeSolidRows(uint32_t index, const DCGridPlacement& placement);
+  /** Stores a solid's placement and motion in the uniform's tables. */
+  void placeSolidRows(uint32_t index, const DCGridSolid& solid);
   void placeSourceRows(uint32_t index, const DCGridPlacement& placement);
   /** Checks and references a caller's texture for a slot; returns whether it holds vectors. */
   bool referenceTexture(SceneVolume& slot, WGPUTexture texture, bool solid);

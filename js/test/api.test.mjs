@@ -181,6 +181,19 @@ test("places solids and sources", async () => {
   fluid = await readVolume(scalar, 1);
   assert.ok(at(fluid, 4800, 3200, 3200) > 0.99 && at(fluid, 4800, 1600, 3200) < 0.01, "a moved solid");
   assert.throws(() => sim.placeSolid(2, { center: [0, 0, 0] }), (e) => e.code === "invalid_argument");
+
+  // Moving solid 5 along +x pushes the air ahead of it
+  sim.setSolid(0, null);
+  sim.setSource(1, null);
+  await sim.reset();
+  sim.placeSolid(5, { center: [3200, 3200, 3200], size: [2400, 2400, 2400], velocity: [50, 0, 0] });
+  for (let i = 0; i < 5; i++) sim.step();
+  await sim.idle();
+  const vector = volumeTexture(32, "rgba32float");
+  await sim.sampleField("velocity", vector);
+  const vel = await readVolume(vector, 4);
+  const ahead = vel[4 * ((16 * 32 + 16) * 32 + 21)];
+  assert.ok(ahead > 20, `the air ahead of a moving solid moves along (${ahead})`);
   assert.throws(() => sim.setSolid(8, null), (e) => e.code === "invalid_argument");
   sim.destroy();
 });

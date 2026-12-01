@@ -90,6 +90,8 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"sourceVelocityMask", scene.sourceVelocityMask},
       {"solidXform", scene.solidXform},
       {"solidExtent", scene.solidExtent},
+      {"movingSolidMask", weather ? 0u : scene.movingSolidMask},
+      {"solidMotion", scene.solidMotion},
       {"sourceXform", scene.sourceXform},
   };
   if (tables) {

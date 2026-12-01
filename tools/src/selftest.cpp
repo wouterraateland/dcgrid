@@ -297,6 +297,72 @@ void testSlots(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+/** Moving solids push the fluid: translation and rotation. */
+void testMovingSolids(const Device& gpu, DCGridGrid grid) {
+  std::printf("%s grid: moving solids\n", grid == DCGRID_GRID_ADAPTIVE ? "Adaptive" : "Uniform");
+  const GpuContext& ctx = gpu.ctx;
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.grid = grid;
+  desc.size[0] = desc.size[1] = desc.size[2] = 64;
+  desc.cellSize = 100;
+  desc.maxBlocks = 4096 + 512 + 64 + 8 + 1;
+  desc.dt = 1;
+  desc.criterion = DCGRID_CRITERION_STATIC;
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  waitReady(gpu, sim);
+  const uint32_t n = 32;
+  Texture vector = fieldTexture(ctx, n, WGPUTextureFormat_RGBA32Float);
+  auto vx = [&](const std::vector<float>& v, float x, float y, float z) {
+    auto i = [&](float m) { return std::min(n - 1, uint32_t(m / 200)); };
+    return v[4 * ((size_t(i(z)) * n + i(y)) * n + i(x))];
+  };
+  auto maxSpeed = [](const std::vector<float>& v) {
+    float m = 0;
+    for (size_t i = 0; i < v.size(); i += 4) m = std::max(m, std::hypot(v[i], v[i + 1], v[i + 2]));
+    return m;
+  };
+
+  // A ball of radius 960 m at the center moving along +x at 50 m/s
+  const std::vector<float> ball = sdfVolume(16, 2400, [](float x, float y, float z) {
+    return std::sqrt((x - .5f) * (x - .5f) + (y - .5f) * (y - .5f) + (z - .5f) * (z - .5f)) - .4f;
+  });
+  DCGridHostVolume ballVolume{{16, 16, 16}, 1, ball.data()};
+  DCGridSolid still{box(3200, 3200, 3200, 2400)};
+  check(dcgridSetSolid(sim, 0, &ballVolume, &still));
+  steps(gpu, sim, 1);
+  expect(maxSpeed(sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4)) < 1e-3f, "a still solid leaves the air still");
+  DCGridSolid moving = still;
+  moving.velocity[0] = 50;
+  check(dcgridPlaceSolid(sim, 0, &moving));
+  // The projection is approximate per step; the flow settles over a few
+  steps(gpu, sim, 5);
+  auto v = sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4);
+  const float front = vx(v, 3200 + 1100, 3200, 3200), side = vx(v, 3200, 3200 + 1500, 3200);
+  // Potential flow past a sphere: 50 m/s × (960 / 1100)³ ≈ 33 m/s at the sampled point
+  expect(front > 20 && front < 50, "the air ahead moves with the solid (v.x " + std::to_string(front) + ", about 33 expected)");
+  expect(side < 0, "the air flows back around it (v.x " + std::to_string(side) + ")");
+
+  // A slab in the yz plane turning about y: its +z half moves along +x, its -z half along -x
+  check(dcgridReset(sim));
+  waitReady(gpu, sim);
+  const std::vector<float> slab = sdfVolume(16, 3200, [](float x, float, float) { return std::abs(x - .5f) - .1f; });
+  DCGridHostVolume slabVolume{{16, 16, 16}, 1, slab.data()};
+  DCGridSolid turning{box(3200, 3200, 3200, 3200)};
+  turning.angularVelocity[1] = .05f;
+  check(dcgridSetSolid(sim, 0, &slabVolume, &turning));
+  steps(gpu, sim, 5);
+  v = sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4);
+  const float pushed = vx(v, 3200 + 700, 3200, 3200 + 1000), pulled = vx(v, 3200 + 700, 3200, 3200 - 1000);
+  expect(pushed > 5 && pulled < -5, "a turning solid pushes on one side and pulls on the other (" + std::to_string(pushed) + ", " +
+                                        std::to_string(pulled) + ")");
+  DCGridSolid fast = turning;
+  fast.velocity[0] = INFINITY;
+  expect(dcgridPlaceSolid(sim, 0, &fast) == DCGRID_ERROR_INVALID_ARGUMENT, "infinite velocities are rejected");
+  dcgridDestroy(sim);
+}
+
 /** IEEE half of a float in the normal range (test data only). */
 uint16_t toHalf(float f) {
   uint32_t x;
@@ -441,6 +507,8 @@ int runSelfTest() {
     testSlots(gpu, DCGRID_GRID_UNIFORM);
     testTextures(gpu, DCGRID_GRID_ADAPTIVE);
     testTextures(gpu, DCGRID_GRID_UNIFORM);
+    testMovingSolids(gpu, DCGRID_GRID_ADAPTIVE);
+    testMovingSolids(gpu, DCGRID_GRID_UNIFORM);
     testErrors(gpu);
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());
