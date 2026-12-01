@@ -3,7 +3,9 @@
 import { Pane, type BladeApi } from "tweakpane";
 import * as EssentialsPlugin from "@tweakpane/plugin-essentials";
 import type { ButtonGridApi } from "@tweakpane/plugin-essentials";
-import { DCGrid, orbitCamera, sceneOrbit, type Criterion, type Orbit, type RenderChannel, type RenderSettings, type Renderer, type Simulation, type Vec3 } from "dcgrid";
+import { DCGrid, DCGridError, orbitCamera, sceneOrbit, type Criterion, type Orbit, type RenderChannel, type RenderSettings, type Renderer, type Simulation, type Vec3 } from "dcgrid";
+import wasmUrl from "dcgrid/dcgrid.wasm?url";
+import { DeviceLostError, DownloadError, Loading, setEnvironment, showError as showErrorDialog } from "./status";
 
 type GridType = "adaptive" | "uniform";
 
@@ -31,12 +33,98 @@ const normalize = (a: Vec3): Vec3 => {
   return [a[0] / l, a[1] / l, a[2] / l];
 };
 
+// ------------------------------------------------------------------ startup
+
+const loading = new Loading();
+/** Errors before the first frame end the start; later ones leave the demo running where they can. */
+let started = false;
+
+function showError(e: unknown) {
+  if (!started) loading.fail();
+  showErrorDialog(e, { phase: started ? "run" : "start", smaller: smallerGrid() });
+}
+
+/** Reloads with the smallest grid sizes (the GPU may have run out of memory), or undefined if they are in use. */
+function smallerGrid(): (() => void) | undefined {
+  const SMALLEST = { uniformRes: "64", dcgridRes: "128", dcgridBlocks: "20000" };
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (Object.entries(SMALLEST).every(([k, v]) => params.get(k) === v)) return undefined;
+  return () => {
+    for (const [k, v] of Object.entries(SMALLEST)) params.set(k, v);
+    location.hash = params.toString();
+    location.reload();
+  };
+}
+
+/** Downloads dcgrid.wasm, reporting progress to the loading screen. */
+async function downloadWasm(): Promise<ArrayBuffer> {
+  let response: Response;
+  try {
+    response = await fetch(wasmUrl);
+  } catch (e) {
+    throw new DownloadError(`Could not download ${wasmUrl}: ${e instanceof Error ? e.message : e}`);
+  }
+  if (!response.ok) throw new DownloadError(`Downloading ${wasmUrl} failed: HTTP ${response.status}`);
+  // Content-Length counts compressed bytes, the stream yields decompressed ones
+  const encoding = response.headers.get("content-encoding");
+  const total = encoding && encoding !== "identity" ? 0 : Number(response.headers.get("content-length")) || 0;
+  if (!response.body) return response.arrayBuffer();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.byteLength;
+    loading.downloaded(received, total);
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const c of chunks) {
+    bytes.set(c, offset);
+    offset += c.byteLength;
+  }
+  return bytes.buffer;
+}
+
+/** The adapter's description, for error reports. */
+let adapterInfo: GPUAdapterInfo | null = null;
+
+async function requestDevice(): Promise<GPUDevice> {
+  if (!navigator.gpu) throw new DCGridError("WebGPU is not available", "unsupported");
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) throw new DCGridError("No WebGPU adapter found", "unsupported");
+  adapterInfo = adapter.info ?? null;
+  return DCGrid.requestDevice(adapter);
+}
+
 // ------------------------------------------------------------------ app
 
 async function main() {
-  const [device, dcgrid] = await Promise.all([DCGrid.requestDevice(), DCGrid.load()]);
-  device.lost.then((info) => console.error("WebGPU device lost:", info.message));
+  loading.start("download");
+  const devicePromise = requestDevice();
+  // Reported when the download has failed first
+  devicePromise.catch(() => {});
+  const dcgrid = await DCGrid.load({ wasm: await downloadWasm() });
+  loading.start("gpu");
+  const device = await devicePromise;
+  loading.start("build");
+  device.lost.then((info) => {
+    if (info.reason !== "destroyed") showError(new DeviceLostError(`WebGPU device lost: ${info.message || "no reason given"}`));
+  });
   device.addEventListener("uncapturederror", (e) => console.error((e as GPUUncapturedErrorEvent).error.message));
+  setEnvironment(() => {
+    const L = device.limits;
+    const info = adapterInfo;
+    return [
+      `GPU: ${info ? [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" / ") || "(not disclosed)" : "(unknown)"}`,
+      `Limits: maxBufferSize ${L.maxBufferSize}, maxStorageBufferBindingSize ${L.maxStorageBufferBindingSize}, maxStorageBuffersPerShaderStage ${L.maxStorageBuffersPerShaderStage}`,
+      `Settings: scene ${dcgrid.scenes[settings.scene]}, ${settings.grid} grid, ` +
+        (settings.grid === "uniform" ? `resolution ${settings.uniformRes}` : `finest level ${settings.dcgridRes}, ${settings.dcgridBlocks} blocks`),
+      `Startup: ${Math.round(performance.now())} ms after page load`,
+    ];
+  });
   const canvas = $<HTMLCanvasElement>("canvas");
   const context = canvas.getContext("webgpu")!;
   context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
@@ -577,6 +665,11 @@ async function main() {
         if (dirty && renderer?.ready && !renderer.busy) {
           dirty = false;
           renderer.render(orbitCamera(camera), render, context, { scale: settings.renderScale });
+          if (!started) {
+            started = true;
+            loading.start("render");
+            device.queue.onSubmittedWorkDone().then(() => loading.hide());
+          }
           renderFps = renderFps * 0.9 + (1000 / Math.max(1, now - lastRender)) * 0.1;
           lastRender = now;
         }
@@ -637,13 +730,6 @@ async function main() {
 
   loadUrl();
   requestAnimationFrame(frame);
-}
-
-function showError(e: unknown) {
-  console.error(e);
-  const el = $("error");
-  el.hidden = false;
-  el.textContent = e instanceof Error ? e.message : String(e);
 }
 
 main().catch(showError);

@@ -9,7 +9,33 @@
   </head>
   <body>
     <canvas id="canvas" aria-label="Smoke simulation. Drag to orbit, right-drag or shift-drag to pan, wheel or pinch to zoom."></canvas>
-    <div id="error" role="alert" hidden></div>
+    <!-- In the HTML so it shows before any script has loaded; src/status.ts drives it -->
+    <div id="loading">
+      <div class="card">
+        <h1>DCGrid</h1>
+        <p class="lede">Adaptive-grid smoke simulation on your GPU</p>
+        <div id="loading-bar" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+        <ol>
+          <li data-stage="download" data-state="active"><span class="label">Downloading the simulation engine</span><span class="detail"></span></li>
+          <li data-stage="gpu"><span class="label">Connecting to the graphics card</span><span class="detail"></span></li>
+          <li data-stage="build"><span class="label">Compiling shaders and building the grid</span><span class="detail"></span></li>
+          <li data-stage="render"><span class="label">Drawing the first frame</span><span class="detail"></span></li>
+        </ol>
+        <p id="loading-hint" hidden>The browser compiles the simulation's shaders for this GPU once per visit. On phones and integrated graphics this can take up to a minute.</p>
+        <noscript><p>The demo needs JavaScript.</p></noscript>
+      </div>
+    </div>
+    <div id="error" role="alertdialog" aria-labelledby="error-title" aria-describedby="error-body" hidden>
+      <div class="card">
+        <h1 id="error-title"></h1>
+        <div id="error-body"></div>
+        <div id="error-actions"></div>
+        <details id="error-details">
+          <summary>Technical details</summary>
+          <pre id="error-details-text"></pre>
+        </details>
+      </div>
+    </div>
     <aside id="panel">
       <div id="pane"></div>
       <details id="help">
