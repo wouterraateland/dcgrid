@@ -107,6 +107,9 @@ void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
   p->dt = d.dt;
   p->criterion = d.criterion;
   std::copy(d.focus, d.focus + 4, p->focus);
+  p->focusCount = d.focusCount;
+  std::copy(&d.focusPoints[0][0], &d.focusPoints[0][0] + 4 * DCGRID_MAX_FOCUS_POINTS, &p->focusPoints[0][0]);
+  std::copy(d.criterionWeights, d.criterionWeights + DCGRID_CRITERION_COUNT, p->criterionWeights);
   p->densityScale = d.densityScale;
   std::copy(d.faces, d.faces + 6, p->faces);
   std::copy(d.weather.wind, d.weather.wind + 2, p->wind);
@@ -173,9 +176,9 @@ DCGridResult dcgridSetSourceField(DCGridSimulation* sim, uint32_t index, uint32_
   return guard([&] {
     if (!sim) throw std::invalid_argument("No simulation");
     if (index >= DCGRID_MAX_SOURCES) throw std::invalid_argument("Sources are numbered 0 to " + std::to_string(DCGRID_MAX_SOURCES - 1));
-    if (field > sim->desc().scalarCount)
+    if (field > sim->desc().scalarCount && field != DCGRID_SOURCE_FIELD_SCORE)
       throw std::invalid_argument("Source fields are 0 (density) to " + std::to_string(sim->desc().scalarCount) +
-                                  " (the extra scalar fields)");
+                                  " (the extra scalar fields), or DCGRID_SOURCE_FIELD_SCORE");
     sim->setSourceField(index, field);
   });
 }

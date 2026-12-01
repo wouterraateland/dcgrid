@@ -712,14 +712,14 @@ fn apply_vorticity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) n
   setVelocity(c.cellIndex, velocityAt(c.cellIndex) + cross(grad, w) * params.vortConfinement * params.dt);
 }
 
-fn cellScore(cellIndex: u32) -> f32 {
-  if (params.criterion == CRITERION_USER) {
+fn cellScore(criterion: u32, cellIndex: u32) -> f32 {
+  if (criterion == CRITERION_USER) {
     let bp = blockPos[cellIndex / BV];
     let p = (vec3f(bp.xyz | cellOffset(cellIndex % BV)) + .5) * f32(1 << u32(bp.w)) * params.dx;
     let s = userScore(p, velocityAt(cellIndex), cellData[cellIndex]);
     return select(0.0, s, s > 0.0);
   }
-  if (params.criterion == CRITERION_SMOKE) {
+  if (criterion == CRITERION_SMOKE) {
     if (isWeather()) {
       return 1e3 * (wGet(W_CLOUD, cellIndex) + wGet(W_ICE, cellIndex) + wGet(W_RAIN, cellIndex)) +
         1e2 * wGet(W_ASH, cellIndex) + cellData[cellIndex] / params.densityScale;
@@ -728,6 +728,28 @@ fn cellScore(cellIndex: u32) -> f32 {
   }
   let b = TEMP + 3u * cellIndex;
   return length(vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]));
+}
+
+// Distance to a focus point (the active code path in the CUDA version)
+fn focusScore(p: vec3f, focus: vec4f) -> f32 {
+  let g = vec3f(f32(params.gx), f32(params.gy), f32(params.gz));
+  let d = length(p - focus.xyz * g);
+  return select(f32(params.gx) / d, 0.0, d < focus.w * f32(params.gx));
+}
+
+fn criterionScore(criterion: u32, subblockIndex: u32, bp: vec4i) -> f32 {
+  if (criterion == CRITERION_STATIC) {
+    let o = vec3f(f32((subblockIndex >> 2u) & 1u), f32((subblockIndex >> 1u) & 1u), f32(subblockIndex & 1u));
+    let p = f32(1 << u32(bp.w)) * (vec3f(bp.xyz) + 2.0 * o + 1.0);
+    if (params.focusCount == 0u) { return focusScore(p, params.focus); }
+    var s = 0.0;
+    for (var i = 0u; i < params.focusCount; i++) { s = max(s, focusScore(p, params.focusPoints[i])); }
+    return s;
+  }
+  // Sum over the subblock's cells (the commented-out code path in the CUDA version)
+  var score = 0.0;
+  for (var i = 0u; i < 8u; i++) { score += cellScore(criterion, 8u * subblockIndex + i); }
+  return score;
 }
 
 @compute @workgroup_size(64)
@@ -741,19 +763,23 @@ fn calc_subblock_scores(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgrou
     return;
   }
 
-  if (params.criterion == CRITERION_STATIC) {
-    // Distance to the scene's focus point (the active code path in the CUDA version)
-    let o = vec3f(f32((subblockIndex >> 2u) & 1u), f32((subblockIndex >> 1u) & 1u), f32(subblockIndex & 1u));
-    let p = f32(1 << u32(bp.w)) * (vec3f(bp.xyz) + 2.0 * o + 1.0);
-    let g = vec3f(f32(params.gx), f32(params.gy), f32(params.gz));
-    let d = length(p - params.focus.xyz * g);
-    scores[subblockIndex] = select(f32(params.gx) / d, 0.0, d < params.focus.w * f32(params.gx));
-    return;
-  }
-
-  // Sum over the subblock's cells (the commented-out code path in the CUDA version)
   var score = 0.0;
-  for (var i = 0u; i < 8u; i++) { score += cellScore(8u * subblockIndex + i); }
+  if (all(params.criterionWeights == vec4f(0.0))) {
+    score = criterionScore(params.criterion, subblockIndex, bp);
+  } else {
+    for (var c = 0u; c < 4u; c++) {
+      let w = params.criterionWeights[c];
+      if (w != 0.0) { score += w * criterionScore(c, subblockIndex, bp); }
+    }
+  }
+  if (params.scoreSourceMask != 0u) {
+    let scale = 1 << u32(bp.w);
+    for (var i = 0u; i < 8u; i++) {
+      let cell = 8u * subblockIndex + i;
+      let p = (vec3f(bp.xyz | cellOffset(cell % BV)) + .5) * f32(scale);
+      score += scoreSourceAt(p);
+    }
+  }
   scores[subblockIndex] = score;
 }
 

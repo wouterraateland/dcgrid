@@ -30,6 +30,11 @@ void validateDesc(const DCGridDesc& d) {
   for (float x : d.userParams)
     if (!std::isfinite(x)) fail("User parameters need finite numbers");
   if (d.advection > DCGRID_ADVECTION_MACCORMACK) fail("Unknown advection scheme");
+  if (d.focusCount > DCGRID_MAX_FOCUS_POINTS) fail("At most " + std::to_string(DCGRID_MAX_FOCUS_POINTS) + " focus points");
+  for (int i = 0; i < 4 * DCGRID_MAX_FOCUS_POINTS; i++)
+    if (!std::isfinite(d.focusPoints[i / 4][i % 4])) fail("Focus points need finite numbers");
+  for (float w : d.criterionWeights)
+    if (!std::isfinite(w)) fail("Criterion weights need finite numbers");
   for (const DCGridFace& f : d.faces) {
     if (f.type > DCGRID_FACE_WIND) fail("Unknown face type");
     if (f.type == DCGRID_FACE_WIND && !(d.extensions & DCGRID_EXTENSION_WEATHER))
@@ -64,7 +69,11 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
   }
   std::array<float, 4> scalarDecay{}, scalarBuoyancy{};
   std::array<float, 4 * DCGRID_MAX_SCALARS> scalarColors{};
-  uint32_t renderScalars = 0;
+  uint32_t renderScalars = 0, scoreSourceMask = 0;
+  for (uint32_t i = 0; i < DCGRID_MAX_SOURCES; i++)
+    if ((scene.sourceMask >> i) & 1 && scene.sourceField[i] == DCGRID_SOURCE_FIELD_SCORE) scoreSourceMask |= 1u << i;
+  std::array<float, 4 * DCGRID_MAX_FOCUS_POINTS> focusPoints{};
+  for (int i = 0; i < 4 * DCGRID_MAX_FOCUS_POINTS; i++) focusPoints[i] = d.focusPoints[i / 4][i % 4];
   for (uint32_t i = 0; i < DCGRID_MAX_SCALARS; i++) {
     scalarDecay[i] = float(std::exp(-double(d.scalars[i].dissipation) * d.dt));
     if (i < d.scalarCount) scalarBuoyancy[i] = d.scalars[i].buoyancy;
@@ -118,6 +127,11 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"weather", weather},
       {"criterion", uint32_t(d.criterion)},
       {"focus", std::array<float, 4>{d.focus[0], d.focus[1], d.focus[2], d.focus[3]}},
+      {"focusCount", d.focusCount},
+      {"focusPoints", focusPoints},
+      {"criterionWeights", std::array<float, 4>{d.criterionWeights[0], d.criterionWeights[1], d.criterionWeights[2],
+                                                d.criterionWeights[3]}},
+      {"scoreSourceMask", scoreSourceMask},
       {"wind", std::array<float, 2>{d.weather.wind[0], d.weather.wind[1]}},
       {"vortConfinement", d.vorticityConfinement},
       {"emitHeat", d.weather.emitHeat},

@@ -982,6 +982,64 @@ void testUserCode(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+void testRefinementScores(const Device& gpu) {
+  std::printf("Refinement scores\n");
+  DCGridSimulation* sim = smallSim(gpu, DCGRID_GRID_ADAPTIVE, 64, [](DCGridDesc& d) { d.criterion = DCGRID_CRITERION_DENSITY; });
+  const uint32_t n = 32;
+  // One step at a time: the grid adapts from score readbacks that arrive between steps
+  auto adapt = [&](int count) {
+    for (int i = 0; i < count; i++) steps(gpu, sim, 1);
+  };
+  Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+  auto sizeAt = [&](const std::vector<float>& f, float x, float y, float z) {
+    return f[(size_t(z * n) * n + size_t(y * n)) * n + size_t(x * n)];
+  };
+  // Smoke in one corner (density criterion), a focus point (a camera, say) in another
+  const std::vector<float> rate(8, .05f);
+  DCGridHostVolume v{{2, 2, 2}, 1, rate.data()};
+  const DCGridPlacement corner = box(1200, 1200, 1200, 1200);
+  check(dcgridSetSource(sim, 0, &v, &corner));
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  p.criterionWeights[DCGRID_CRITERION_STATIC] = 1;
+  p.criterionWeights[DCGRID_CRITERION_DENSITY] = .01f;
+  p.focusCount = 1;
+  const float camera[4] = {.8f, .8f, .8f, 0};
+  std::copy(camera, camera + 4, p.focusPoints[0]);
+  check(dcgridSetStepParams(sim, &p));
+  adapt(30);
+  auto size = sample(gpu, sim, DCGRID_FIELD_CELL_SIZE, scalar, 1);
+  expect(sizeAt(size, .19f, .19f, .19f) == 1 && sizeAt(size, .8f, .8f, .8f) == 1 && sizeAt(size, .8f, .2f, .8f) > 1,
+         "the smoke and the focus point are refined at once (cell sizes " + std::to_string(sizeAt(size, .19f, .19f, .19f)) +
+             ", " + std::to_string(sizeAt(size, .8f, .8f, .8f)) + "; elsewhere " + std::to_string(sizeAt(size, .8f, .2f, .8f)) + ")");
+  // The focus moves; the refinement follows it while the smoke keeps its own
+  p.focusPoints[0][1] = .2f;
+  check(dcgridSetStepParams(sim, &p));
+  adapt(30);
+  size = sample(gpu, sim, DCGRID_FIELD_CELL_SIZE, scalar, 1);
+  expect(sizeAt(size, .8f, .2f, .8f) == 1 && sizeAt(size, .8f, .8f, .8f) > 1 && sizeAt(size, .19f, .19f, .19f) == 1,
+         "moving the focus point moves the refinement");
+
+  // A score volume in a third place, next to the density criterion alone
+  std::fill(p.criterionWeights, p.criterionWeights + DCGRID_CRITERION_COUNT, 0.f);
+  p.focusCount = 0;
+  check(dcgridSetStepParams(sim, &p));
+  const std::vector<float> score(8, 100);
+  DCGridHostVolume s{{2, 2, 2}, 1, score.data()};
+  const DCGridPlacement region = box(1200, 5000, 5000, 1600);
+  check(dcgridSetSource(sim, 1, &s, &region));
+  check(dcgridSetSourceField(sim, 1, DCGRID_SOURCE_FIELD_SCORE));
+  adapt(30);
+  size = sample(gpu, sim, DCGRID_FIELD_CELL_SIZE, scalar, 1);
+  const auto rho = sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1);
+  expect(sizeAt(size, .19f, .78f, .78f) == 1 && sizeAt(size, .19f, .19f, .19f) == 1,
+         "a score volume refines its region next to the smoke");
+  expect(sizeAt(rho, .19f, .78f, .78f) == 0, "and adds nothing to the fluid");
+  p.focusCount = DCGRID_MAX_FOCUS_POINTS + 1;
+  expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "too many focus points are rejected");
+  dcgridDestroy(sim);
+}
+
 void testLimits(const Device& gpu) {
   std::printf("Limits\n");
   DCGridDesc desc;
@@ -1071,6 +1129,7 @@ int runSelfTest() {
     testUserCode(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
+    testRefinementScores(gpu);
     testLimits(gpu);
     testErrors(gpu);
   } catch (const std::exception& e) {

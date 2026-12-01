@@ -63,6 +63,29 @@ void facesFromJson(const json& j, DCGridFace* faces) {
   }
 }
 
+json weightsToJson(const float* w) {
+  json out = json::object();
+  for (int c = 0; c < DCGRID_CRITERION_COUNT; c++) out[CRITERIA[c]] = w[c];
+  return out;
+}
+
+void weightsFromJson(const json& j, float* w) {
+  for (int c = 0; c < DCGRID_CRITERION_COUNT; c++) w[c] = j.is_object() && j.contains(CRITERIA[c]) ? float(j[CRITERIA[c]]) : 0.f;
+}
+
+json focusToJson(uint32_t count, const float (*points)[4]) {
+  json out = json::array();
+  for (uint32_t i = 0; i < count; i++) out.push_back(array(points[i]));
+  return out;
+}
+
+void focusFromJson(const json& j, uint32_t& count, float (*points)[4]) {
+  if (j.size() > DCGRID_MAX_FOCUS_POINTS) throw std::invalid_argument("At most 8 focus points");
+  count = uint32_t(j.size());
+  for (uint32_t i = 0; i < DCGRID_MAX_FOCUS_POINTS; i++)
+    for (int c = 0; c < 4; c++) points[i][c] = i < count && size_t(c) < j[i].size() ? float(j[i][c]) : 0.f;
+}
+
 json scalarsToJson(const DCGridScalar* scalars) {
   json out = json::array();
   for (int i = 0; i < DCGRID_MAX_SCALARS; i++)
@@ -84,6 +107,8 @@ json descToJson(const DCGridDesc& d) {
             {"maxBlocks", d.maxBlocks},
             {"criterion", CRITERIA[d.criterion]},
             {"focus", array(d.focus)},
+            {"focusPoints", focusToJson(d.focusCount, d.focusPoints)},
+            {"criterionWeights", weightsToJson(d.criterionWeights)},
             {"densityScale", d.densityScale},
             {"dt", d.dt},
             {"faces", facesToJson(d.faces)},
@@ -115,6 +140,8 @@ DCGridDesc descFromJson(const json& j) {
   if (j.contains("maxBlocks")) d.maxBlocks = j["maxBlocks"];
   if (j.contains("criterion")) d.criterion = DCGridCriterion(lookup(CRITERIA, j["criterion"], "criterion"));
   readArray(j, "focus", d.focus);
+  if (j.contains("focusPoints")) focusFromJson(j["focusPoints"], d.focusCount, d.focusPoints);
+  if (j.contains("criterionWeights")) weightsFromJson(j["criterionWeights"], d.criterionWeights);
   if (j.contains("densityScale")) d.densityScale = j["densityScale"];
   if (j.contains("dt")) d.dt = j["dt"];
   if (j.contains("faces")) facesFromJson(j["faces"], d.faces);
@@ -309,6 +336,8 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
   return toJs({{"dt", p.dt},
                {"criterion", CRITERIA[p.criterion]},
                {"focus", array(p.focus)},
+               {"focusPoints", focusToJson(p.focusCount, p.focusPoints)},
+               {"criterionWeights", weightsToJson(p.criterionWeights)},
                {"densityScale", p.densityScale},
                {"faces", facesToJson(p.faces)},
                {"wind", array(p.wind)},
@@ -332,6 +361,8 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, c
     if (j.contains("dt")) p.dt = j["dt"];
     if (j.contains("criterion")) p.criterion = DCGridCriterion(lookup(CRITERIA, j["criterion"], "criterion"));
     readArray(j, "focus", p.focus);
+    if (j.contains("focusPoints")) focusFromJson(j["focusPoints"], p.focusCount, p.focusPoints);
+    if (j.contains("criterionWeights")) weightsFromJson(j["criterionWeights"], p.criterionWeights);
     if (j.contains("densityScale")) p.densityScale = j["densityScale"];
     if (j.contains("faces")) facesFromJson(j["faces"], p.faces);
     readArray(j, "wind", p.wind);

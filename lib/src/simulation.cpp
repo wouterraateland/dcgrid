@@ -265,7 +265,8 @@ std::string FluidSimulation::userSource() const {
 }
 
 void FluidSimulation::checkUserCriterion(const DCGridDesc& d) const {
-  if (d.criterion == DCGRID_CRITERION_USER && !userScore_)
+  const bool weighted = std::any_of(d.criterionWeights, d.criterionWeights + DCGRID_CRITERION_COUNT, [](float w) { return w != 0; });
+  if ((weighted ? d.criterionWeights[DCGRID_CRITERION_USER] != 0 : d.criterion == DCGRID_CRITERION_USER) && !userScore_)
     throw std::invalid_argument("The user criterion needs a userScore function in the description's userCode");
 }
 
@@ -274,6 +275,9 @@ void FluidSimulation::setStepParams(const DCGridStepParams& p) {
   d.dt = p.dt;
   d.criterion = p.criterion;
   std::copy(p.focus, p.focus + 4, d.focus);
+  d.focusCount = p.focusCount;
+  std::copy(&p.focusPoints[0][0], &p.focusPoints[0][0] + 4 * DCGRID_MAX_FOCUS_POINTS, &d.focusPoints[0][0]);
+  std::copy(p.criterionWeights, p.criterionWeights + DCGRID_CRITERION_COUNT, d.criterionWeights);
   d.densityScale = p.densityScale;
   std::copy(p.faces, p.faces + 6, d.faces);
   std::copy(p.wind, p.wind + 2, d.weather.wind);

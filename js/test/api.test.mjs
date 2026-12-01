@@ -92,6 +92,36 @@ test("rejects invalid descriptions", () => {
   assert.throws(() => dcgrid.create(device, { size: [64, 64, 64], cellSize: 10, faces: { "-x": { type: "wall" } } }), /Unknown face type/);
 });
 
+test("refines around focus points next to the smoke, and where a score source says", async () => {
+  const sim = dcgrid.create(device, {
+    size: [64, 64, 64],
+    cellSize: 100,
+    dt: 1,
+    maxBlocks: 1500,
+    criterion: "density",
+    criterionWeights: { static: 1, density: 0.01 },
+    focusPoints: [[0.8, 0.8, 0.8, 0]],
+  });
+  await sim.whenReady();
+  assert.deepEqual(sim.getStepParams().focusPoints, [[0.800000011920929, 0.800000011920929, 0.800000011920929, 0]]);
+  const small = { size: [2, 2, 2], data: new Float32Array(8).fill(0.05) };
+  sim.setSource(0, small, { center: [1200, 1200, 1200], size: [1200, 1200, 1200] });
+  sim.setSource(1, { size: [2, 2, 2], data: new Float32Array(8).fill(5) }, { center: [1200, 5000, 5000], size: [1600, 1600, 1600] }, "score");
+  // One step at a time: the grid adapts from score readbacks that arrive between steps
+  for (let i = 0; i < 40; i++) {
+    sim.step();
+    await sim.idle();
+  }
+  const scalar = volumeTexture(32, "r32float");
+  await sim.sampleField("cell_size", scalar);
+  const size = await readVolume(scalar, 1);
+  const at = (x, y, z) => size[(Math.floor(z * 32) * 32 + Math.floor(y * 32)) * 32 + Math.floor(x * 32)];
+  assert.deepEqual([at(0.19, 0.19, 0.19), at(0.8, 0.8, 0.8), at(0.19, 0.78, 0.78), at(0.8, 0.2, 0.8)], [1, 1, 1, 2],
+    "smoke, focus point and score source refined; elsewhere not");
+  assert.throws(() => sim.setStepParams({ focusPoints: new Array(9).fill([0, 0, 0, 0]) }), (e) => e.code === "invalid_argument");
+  sim.destroy();
+});
+
 test("reports the levels a size gets and the device's largest grid", () => {
   const l = dcgrid.queryLimits(device, { size: [100, 60, 100], cellSize: 100 });
   assert.equal(l.levels, 3);

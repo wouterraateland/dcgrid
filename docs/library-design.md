@@ -77,7 +77,7 @@ The C API is in [lib/include/dcgrid/dcgrid.h](../lib/include/dcgrid/dcgrid.h) an
 
 ## Phase 4 results: CUDA backend
 
-- `dcgridCreateCUDA` runs `cuda/src` behind the same API: solid and source volumes as CUDA textures, per-face boundaries with inflow maps, the static, vorticity and density criteria (the original only used the static one), field output into device memory. It also takes the pressure solver's iteration counts and density dissipation. The weather extension, the render module, extra scalar fields, buoyancy, vorticity confinement, MacCormack advection and WGSL hooks report `DCGRID_ERROR_UNSUPPORTED`. The CUDA app uses the C API and the preset scenes.
+- `dcgridCreateCUDA` runs `cuda/src` behind the same API: solid and source volumes as CUDA textures, per-face boundaries with inflow maps, the static, vorticity and density criteria (the original only used the static one), field output into device memory. It also takes the pressure solver's iteration counts and density dissipation. The weather extension, the render module, extra scalar fields, focus points, criterion weights, score sources, buoyancy, vorticity confinement, MacCormack advection and WGSL hooks report `DCGRID_ERROR_UNSUPPORTED`. The CUDA app uses the C API and the preset scenes.
 - Two fixes in the original: the block score summed a ninth subblock from the next block, and blocks with a zero score could never move (they can on WebGPU).
 - **Not run.** There is no NVIDIA GPU here. Every changed CUDA file compiles with clang's CUDA mode against CUDA 12.6 headers (device code to PTX, host code to objects); linking needs nvcc, which CI's CUDA job provides.
 

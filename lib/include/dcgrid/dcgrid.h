@@ -64,6 +64,16 @@ typedef enum DCGridCriterion {
   DCGRID_CRITERION_USER = 3,
 } DCGridCriterion;
 
+/** Criteria (DCGridDesc.criterionWeights), and focus points of the static criterion (focusPoints). */
+#define DCGRID_CRITERION_COUNT 4
+#define DCGRID_MAX_FOCUS_POINTS 8
+/**
+ * dcgridSetSourceField: a scalar source that adds to the adaptive grid's refinement score instead of
+ * a field. It adds its value at each cell's center to the scores the criteria give (a score of 1 per
+ * cell compares with the density criterion's densityScale per cell), and nothing to the fluid.
+ */
+#define DCGRID_SOURCE_FIELD_SCORE 255u
+
 typedef enum DCGridFaceType {
   /** Wall: zero velocity, no density. */
   DCGRID_FACE_NO_SLIP = 0,
@@ -165,6 +175,18 @@ typedef struct DCGridDesc {
   DCGridCriterion criterion;
   /** Static criterion: focus point (fraction of the domain) and a radius without refinement (fraction of size[0]). */
   float focus[4];
+  /**
+   * Static criterion with several focus points (focusCount above 0, in place of `focus`): each as
+   * `focus`; a subblock scores by its nearest point.
+   */
+  uint32_t focusCount;
+  float focusPoints[DCGRID_MAX_FOCUS_POINTS][4];
+  /**
+   * Several criteria at once (adaptive grid): weights per DCGridCriterion; the scores add up,
+   * weighted. All zero: `criterion` alone. The static criterion scores about size[0] / distance per
+   * subblock, the density criterion density / densityScale per cell, vorticity |ω| (1/s) per cell.
+   */
+  float criterionWeights[DCGRID_CRITERION_COUNT];
   /** Density at which the density criterion scores 1 per cell. */
   float densityScale;
   /** Time step in seconds. */
@@ -252,6 +274,9 @@ typedef struct DCGridStepParams {
   float focus[4];
   float densityScale;
   DCGridFace faces[6];
+  uint32_t focusCount;
+  float focusPoints[DCGRID_MAX_FOCUS_POINTS][4];
+  float criterionWeights[DCGRID_CRITERION_COUNT];
   /** Weather extension only. */
   float wind[2];
   float emitHeat;
@@ -321,7 +346,7 @@ DCGridResult dcgridSetSource(DCGridSimulation* sim, uint32_t index, const DCGrid
                              const DCGridPlacement* placement);
 /**
  * The field scalar source `index` adds to: 0 for the density (the default), 1 + i for extra scalar
- * field i. Vector sources always add velocity. Kept when the slot's volume changes; removing the
+ * field i, or DCGRID_SOURCE_FIELD_SCORE for the refinement score. Vector sources always add velocity. Kept when the slot's volume changes; removing the
  * source resets it to the density.
  */
 DCGridResult dcgridSetSourceField(DCGridSimulation* sim, uint32_t index, uint32_t field);

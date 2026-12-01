@@ -41,8 +41,14 @@ struct Params {
   // Weather extension: 0 or 1
   weather: u32,
   criterion: u32,
-  // Static refinement focus (xyz as a fraction of the domain, w: radius without refinement / gx)
+  // Static refinement focus (xyz as a fraction of the domain, w: radius without refinement / gx), or
+  // focusCount points like it; weights per criterion (all zero: criterion alone); a bit per source
+  // that adds to the score
   focus: vec4f,
+  focusCount: u32,
+  focusPoints: array<vec4f, 8>,
+  criterionWeights: vec4f,
+  scoreSourceMask: u32,
   // Weather extension
   wind: vec2f, vortConfinement: f32, emitHeat: f32,
   emitRelativeHumidity: f32,
@@ -306,7 +312,7 @@ fn sourceAt(x: i32, y: i32, z: i32, scale: i32) -> SourceRates {
     if (((params.sourceMask >> i) & 1u) == 0u) { continue; }
     var rows = array<vec4f, 3>(params.sourceXform[3u * i], params.sourceXform[3u * i + 1u], params.sourceXform[3u * i + 2u]);
     let local = xform(&rows, p);
-    if (any(local < vec3f(0.0)) || any(local > vec3f(1.0))) { continue; }
+    if (any(local < vec3f(0.0)) || any(local > vec3f(1.0)) || ((params.scoreSourceMask >> i) & 1u) != 0u) { continue; }
     let s = sampleSource(i, volumeCoords(local, sourceDims(i)));
     if (((params.sourceVelocityMask >> i) & 1u) != 0u) {
       r.velocity += s.xyz;
@@ -399,6 +405,19 @@ fn smokeLift(density: f32, i: u32) -> f32 {
   var a = params.densityBuoyancy * density;
   for (var k = 0u; k < params.scalarCount; k++) { a += params.scalarBuoyancy[k] * scalarAt(k, i); }
   return a;
+}
+
+// Refinement score the score sources add at p (finest cells)
+fn scoreSourceAt(p: vec3f) -> f32 {
+  var r = 0.0;
+  for (var i = 0u; i < MAX_SOURCES; i++) {
+    if (((params.scoreSourceMask >> i) & 1u) == 0u) { continue; }
+    var rows = array<vec4f, 3>(params.sourceXform[3u * i], params.sourceXform[3u * i + 1u], params.sourceXform[3u * i + 2u]);
+    let local = xform(&rows, p);
+    if (any(local < vec3f(0.0)) || any(local > vec3f(1.0))) { continue; }
+    r += sampleSource(i, volumeCoords(local, sourceDims(i))).r;
+  }
+  return r;
 }
 
 // Extra scalar field k next to a cell (walls hold 0)

@@ -71,6 +71,12 @@ struct Volume {
   }
 };
 
+/** Focus points and criterion weights are WebGPU only. */
+void checkRefinement(uint32_t focusCount, const float* weights) {
+  if (focusCount != 0 || std::any_of(weights, weights + DCGRID_CRITERION_COUNT, [](float w) { return w != 0; }))
+    throw Unsupported("Focus points and criterion weights are WebGPU only");
+}
+
 void validateVolume(const DCGridHostVolume& v, bool vector) {
   if (!v.data || v.size[0] == 0 || v.size[1] == 0 || v.size[2] == 0)
     throw std::invalid_argument("A volume needs data and a nonzero size");
@@ -88,6 +94,7 @@ class CudaSimulation : public DCGridSimulation {
     if (desc.advection != DCGRID_ADVECTION_SEMI_LAGRANGIAN) throw Unsupported("MacCormack advection is WebGPU only");
     if ((desc.userCode && *desc.userCode) || desc.criterion == DCGRID_CRITERION_USER)
       throw Unsupported("WGSL hooks are WebGPU only");
+    checkRefinement(desc.focusCount, desc.criterionWeights);
     cudaCheck(cudaSetDevice(device), "Selecting the CUDA device");
     params_ = SimParams::defaultParams();
     params_.gx = int(desc.size[0]);
@@ -157,6 +164,7 @@ class CudaSimulation : public DCGridSimulation {
     if (p.densityBuoyancy != 0) throw Unsupported("Buoyancy is WebGPU only");
     if (p.advection != DCGRID_ADVECTION_SEMI_LAGRANGIAN) throw Unsupported("MacCormack advection is WebGPU only");
     if (p.criterion == DCGRID_CRITERION_USER) throw Unsupported("WGSL hooks are WebGPU only");
+    checkRefinement(p.focusCount, p.criterionWeights);
     if (!(d.dt > 0)) throw std::invalid_argument("The time step must be positive");
     if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100)
       throw std::invalid_argument("At most 100 pressure iterations per level");

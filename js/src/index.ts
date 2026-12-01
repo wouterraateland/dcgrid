@@ -84,6 +84,17 @@ export interface SimulationDesc {
   criterion?: Criterion;
   /** Static criterion: focus (fraction of the domain) and a radius without refinement (fraction of size[0]). */
   focus?: [number, number, number, number];
+  /**
+   * Static criterion with several focus points (up to 8, in place of `focus`; each like it): a
+   * subblock scores by its nearest point. Empty: `focus`.
+   */
+  focusPoints?: [number, number, number, number][];
+  /**
+   * Several criteria at once (adaptive grid): the scores add up, weighted. None (or all zero):
+   * `criterion` alone. The static criterion scores about size[0] / distance per subblock, density
+   * density / densityScale per cell, vorticity |ω| (1/s) per cell.
+   */
+  criterionWeights?: Partial<Record<Criterion, number>>;
   /** Density at which the density criterion scores 1 per cell. */
   densityScale?: number;
   /** Time step in seconds. */
@@ -134,6 +145,8 @@ export interface StepParams {
   dt: number;
   criterion: Criterion;
   focus: [number, number, number, number];
+  focusPoints: [number, number, number, number][];
+  criterionWeights: Record<Criterion, number>;
   densityScale: number;
   faces: Record<FaceName, Required<Face>>;
   /** Weather extension only. */
@@ -203,8 +216,11 @@ export interface TerrainMap {
 export type ScalarField = "scalar0" | "scalar1" | "scalar2" | "scalar3";
 export type Field = "density" | "velocity" | "fluidity" | "cell_size" | ScalarField;
 const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size", "scalar0", "scalar1", "scalar2", "scalar3"];
-/** What a scalar source adds to. */
-export type SourceField = "density" | ScalarField;
+/**
+ * What a scalar source adds to: the density, an extra scalar field, or the adaptive grid's
+ * refinement score ("score": its value per cell adds to the criteria's scores, and nothing to the fluid).
+ */
+export type SourceField = "density" | ScalarField | "score";
 
 /** What a device and a domain size allow (DCGrid.queryLimits). */
 export interface Limits {
@@ -694,7 +710,7 @@ export class Simulation {
    * rgba32float for velocity (32-bit formats need the float32-filterable feature).
    */
   setSource(index: number, volume: Volume | GPUTexture | null, placement?: Placement, field: SourceField = "density"): void {
-    const f = field === "density" ? 0 : field.startsWith("scalar") ? FIELDS.indexOf(field) - 3 : -1;
+    const f = field === "density" ? 0 : field === "score" ? 255 : field.startsWith("scalar") ? FIELDS.indexOf(field) - 3 : -1;
     if (f < 0) throw new DCGridError(`Unknown source field "${field}"`, "invalid_argument");
     // The field first (checked against the scalar fields), so a bad one leaves the slot as it was
     if (volume) this.dcgrid.check(this.m._dcgridSetSourceField(this.ptr, index, f));

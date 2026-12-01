@@ -334,7 +334,10 @@ void AdaptiveGrid::project() {
 
 std::shared_ptr<AdaptiveGrid::PendingScores> AdaptiveGrid::requestScores() {
   const BufferLayout& L = *L_;
-  if (desc_.criterion == DCGRID_CRITERION_VORTICITY) run("calc_vorticity", M_);
+  const float* w = desc_.criterionWeights;
+  const bool weighted = std::any_of(w, w + DCGRID_CRITERION_COUNT, [](float x) { return x != 0; });
+  if (weighted ? w[DCGRID_CRITERION_VORTICITY] != 0 : desc_.criterion == DCGRID_CRITERION_VORTICITY)
+    run("calc_vorticity", M_);
   run("calc_subblock_scores", iDivUp(8 * M_, 64));
   run("accumulate_subblock_scores", iDivUp(M_, 64));
   auto p = std::make_shared<PendingScores>();
