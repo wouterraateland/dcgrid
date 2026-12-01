@@ -203,6 +203,8 @@ class FluidSimulation {
   const GpuContext& ctx_;
   /** DCGridDesc.userCode, owned (desc_.userCode points into it). */
   std::string userCode_;
+  /** The weather extension's description, owned (desc_.nextInChain points to it with the extension). */
+  DCGridWeatherDesc weatherCopy_{};
   DCGridDesc desc_;
   Runner runner_;
   Buffer paramsBuffer_;

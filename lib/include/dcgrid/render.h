@@ -79,6 +79,8 @@ typedef struct DCGridCamera {
 } DCGridCamera;
 
 typedef struct DCGridRenderSettings {
+  /** Extension structs (none yet). */
+  const DCGridChainedStruct* nextInChain;
   DCGridRenderChannel channel;
   uint32_t solids, shadows;
   /** Trilinear sampling (otherwise nearest). */

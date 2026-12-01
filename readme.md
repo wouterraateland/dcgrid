@@ -62,7 +62,7 @@ while (!dcgridIsReady(sim)) dcgridPoll(sim);         /* a browser polls once per
 dcgridStep(sim);
 ```
 
-`dcgridReadField(sim, field, size, callback, userdata)` reads a field back to host memory; `dcgridPoll` calls the callback when it arrives. `dcgridSetFields` sets initial conditions, and `dcgridSaveState` and `dcgridLoadState` checkpoint a run and resume or branch from it. Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failures. `dcgridQueryLimitsWebGPU(device, &desc, &limits)` reports the levels a size gets (and a padded size that gets more) and the largest `maxBlocks` or cell count the device allows. WebGPU's default limits suffice (the adaptive grid binds 8 storage buffers per stage); large grids need the adapter's storage buffer sizes, and creation reports which limit is missing.
+Extensions chain to the descriptions as in WebGPU: the weather extension is a `DCGridWeatherDesc` in `desc.nextInChain` (`dcgridWeatherDescDefaults` fills one). `dcgridReadField(sim, field, size, callback, userdata)` reads a field back to host memory; `dcgridPoll` calls the callback when it arrives. `dcgridSetFields` sets initial conditions, and `dcgridSaveState` and `dcgridLoadState` checkpoint a run and resume or branch from it. Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failures. `dcgridQueryLimitsWebGPU(device, &desc, &limits)` reports the levels a size gets (and a padded size that gets more) and the largest `maxBlocks` or cell count the device allows. WebGPU's default limits suffice (the adaptive grid binds 8 storage buffers per stage); large grids need the adapter's storage buffer sizes, and creation reports which limit is missing.
 
 ## Running in the browser
 

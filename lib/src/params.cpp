@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "api.h"
 #include "gpu.h"
 #include "layout.h"
 
@@ -54,6 +55,7 @@ size_t paramsSize() { return paramsLayout().size; }
 
 void validateDesc(const DCGridDesc& d) {
   auto fail = [](const std::string& message) { throw std::invalid_argument(message); };
+  findChained(d.nextInChain, DCGRID_STYPE_WEATHER_DESC, {DCGRID_STYPE_WEATHER_DESC}, "DCGridDesc");
   for (uint32_t s : d.size)
     if (s < 8 || s > 4096) fail("Each grid dimension needs 8 to 4096 cells");
   if (!(d.cellSize > 0)) fail("The cell size must be positive");
@@ -70,7 +72,7 @@ void validateDesc(const DCGridDesc& d) {
     if (!std::isfinite(w)) fail("Criterion weights need finite numbers");
   for (const DCGridFace& f : d.faces) {
     if (f.type > DCGRID_FACE_WIND) fail("Unknown face type");
-    if (f.type == DCGRID_FACE_WIND && !(d.extensions & DCGRID_EXTENSION_WEATHER))
+    if (f.type == DCGRID_FACE_WIND && !hasWeather(d))
       fail("Wind faces need the weather extension");
   }
   if (!(d.densityDissipation >= 0) || !std::isfinite(d.densityDissipation)) fail("Dissipation is zero or positive");
@@ -83,8 +85,8 @@ void validateDesc(const DCGridDesc& d) {
   }
   if (!std::isfinite(d.densityBuoyancy)) fail("Buoyancy needs a finite number");
   if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100) fail("At most 100 pressure iterations per level");
-  if (d.extensions & ~uint32_t(DCGRID_EXTENSION_WEATHER)) fail("Unknown extension");
-  if ((d.extensions & DCGRID_EXTENSION_WEATHER) && d.grid != DCGRID_GRID_ADAPTIVE)
+  if (hasWeather(d) && weatherOf(d).terrain > DCGRID_TERRAIN_MOUNTAIN) fail("Unknown terrain");
+  if (hasWeather(d) && d.grid != DCGRID_GRID_ADAPTIVE)
     fail("The weather extension needs the adaptive grid");
 }
 
@@ -136,7 +138,8 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
     for (int c = 0; c < 4; c++) scalarColors[4 * i + c] = r.scalarColors[i][c];
     if (i < d.scalarCount && r.scalarColors[i][3] > 0) renderScalars |= 1u << i;
   }
-  const bool weather = d.extensions & DCGRID_EXTENSION_WEATHER;
+  const bool weather = hasWeather(d);
+  const DCGridWeatherDesc& w = weatherOf(d);
   std::unordered_map<std::string, StructValue> values = {
       {"gx", d.size[0]},
       {"gy", d.size[1]},
@@ -206,10 +209,10 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"criterionWeights", std::array<float, 4>{d.criterionWeights[0], d.criterionWeights[1], d.criterionWeights[2],
                                                 d.criterionWeights[3]}},
       {"scoreSourceMask", scoreSourceMask},
-      {"wind", std::array<float, 2>{d.weather.wind[0], d.weather.wind[1]}},
+      {"wind", std::array<float, 2>{w.wind[0], w.wind[1]}},
       {"vortConfinement", d.vorticityConfinement},
-      {"emitHeat", d.weather.emitHeat},
-      {"emitRelativeHumidity", d.weather.emitRelativeHumidity},
+      {"emitHeat", w.emitHeat},
+      {"emitRelativeHumidity", w.emitRelativeHumidity},
       {"sunColor", vec3(r.sunColor)},
       {"phase", std::array<float, 4>{r.phaseAnisotropy[0], r.phaseAnisotropy[1], r.phaseBlend, r.phaseStrength}},
       {"phaseBase", r.phaseBase},

@@ -173,7 +173,7 @@ void testGrid(const Device& gpu, DCGridGrid grid) {
     expect(minSize == 1 && maxSize == 1, "uniform cells are size 1");
 
   // Inflow faces: a map on an inflow face; errors on other faces
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   expect(dcgridSetInflowMap(sim, DCGRID_FACE_NEGATIVE_X, std::vector<float>(4 * 64 * 64, 1).data()) ==
              DCGRID_ERROR_INVALID_ARGUMENT,
@@ -373,14 +373,34 @@ void testWeatherScene(const Device& gpu) {
   DCGridDesc desc;
   dcgridDescDefaults(&desc);
   desc.maxBlocks = 4096 + 512 + 64 + 8 + 1;
+  // The scene fills a weather struct of ours
+  DCGridWeatherDesc weather;
+  dcgridWeatherDescDefaults(&weather);
+  desc.nextInChain = &weather.chain;
   check(dcgridSceneDescribe(wildfire, 64, &desc, nullptr));
+  expect(desc.nextInChain == &weather.chain && weather.ignite == 1, "the scene fills the weather struct in the chain");
   expect(desc.faces[DCGRID_FACE_NEGATIVE_X].type == DCGRID_FACE_WIND && desc.faces[DCGRID_FACE_NEGATIVE_Y].type == DCGRID_FACE_FREE_SLIP,
          "the preset blows its wind through wind faces");
-  desc.weather.wind[0] = 10;
+  weather.wind[0] = 10;
   DCGridSimulation* sim = nullptr;
   check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  weather.wind[0] = 99;  // copied at creation
   check(dcgridSceneApply(sim, wildfire));
   waitReady(gpu, sim);
+  {
+    DCGridWeatherStepParams ws{};
+    ws.chain.sType = DCGRID_STYPE_WEATHER_STEP_PARAMS;
+    DCGridStepParams p{};
+    p.nextInChain = &ws.chain;
+    dcgridGetStepParams(sim, &p);
+    expect(p.nextInChain == &ws.chain && ws.wind[0] == 10 && ws.emitHeat == weather.emitHeat,
+           "step params fill the weather struct in their chain");
+    p.nextInChain = nullptr;
+    check(dcgridSetStepParams(sim, &p));
+    p.nextInChain = &ws.chain;
+    dcgridGetStepParams(sim, &p);
+    expect(ws.wind[0] == 10, "without it the weather settings stay");
+  }
   const uint32_t n = 32;
   const float cell = 10000.f / 64;  // meters
   Texture scalar = fieldTexture(ctx, n, WGPUTextureFormat_R32Float);
@@ -418,7 +438,7 @@ void testWeatherScene(const Device& gpu) {
   const double windy = meanX(sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4));
 
   // The same scene with no-slip sides: the wind no longer blows in
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   for (int f : {DCGRID_FACE_NEGATIVE_X, DCGRID_FACE_POSITIVE_X, DCGRID_FACE_NEGATIVE_Z, DCGRID_FACE_POSITIVE_Z})
     p.faces[f] = {DCGRID_FACE_NO_SLIP, {0, 0, 0}, 0};
@@ -641,7 +661,7 @@ void testSolver(const Device& gpu, DCGridGrid grid) {
   check(dcgridSetSource(sim, 0, &v, nullptr));
   Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
   auto divergenceWith = [&](uint32_t smoothing, uint32_t coarse) {
-    DCGridStepParams p;
+    DCGridStepParams p{};
     dcgridGetStepParams(sim, &p);
     p.pressureSmoothing = smoothing;
     p.pressureCoarseSmoothing = coarse;
@@ -655,7 +675,7 @@ void testSolver(const Device& gpu, DCGridGrid grid) {
   expect(std::isfinite(few) && std::isfinite(many), "divergence is finite");
   expect(many < few * .8, "more iterations leave less divergence (" + std::to_string(few) + " with 1, " +
                               std::to_string(many) + " with 40)");
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   p.pressureSmoothing = 101;
   expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "too many iterations are rejected");
@@ -678,7 +698,7 @@ void testDissipation(const Device& gpu, DCGridGrid grid) {
   Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
   // Totals after 20 and 30 steps under the constant source
   auto growth = [&](float dissipation) {
-    DCGridStepParams p;
+    DCGridStepParams p{};
     dcgridGetStepParams(sim, &p);
     p.densityDissipation = dissipation;
     check(dcgridSetStepParams(sim, &p));
@@ -696,7 +716,7 @@ void testDissipation(const Device& gpu, DCGridGrid grid) {
   const auto [a1, b1] = growth(.5f);
   expect(a1 > 0 && std::abs(b1 - a1) < .02 * a1,
          "with dissipation it settles (" + std::to_string(a1) + " to " + std::to_string(b1) + ")");
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   p.densityDissipation = -1;
   expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "negative dissipation is rejected");
@@ -737,7 +757,7 @@ void testVorticityConfinement(const Device& gpu, DCGridGrid grid) {
   check(dcgridSetSolids(sim, &solid));
   Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
   auto vorticityWith = [&](float strength) {
-    DCGridStepParams p;
+    DCGridStepParams p{};
     dcgridGetStepParams(sim, &p);
     p.vorticityConfinement = strength;
     check(dcgridSetStepParams(sim, &p));
@@ -750,7 +770,7 @@ void testVorticityConfinement(const Device& gpu, DCGridGrid grid) {
   expect(std::isfinite(on) && on > off * 1.1,
          "confinement strengthens the swirls (" + std::to_string(off) + " without, " + std::to_string(on) + " with)");
   expect(again == off, "strength 0 reproduces the run without confinement");
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   p.vorticityConfinement = -1;
   expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "negative confinement is rejected");
@@ -788,7 +808,7 @@ void testScalars(const Device& gpu, DCGridGrid grid) {
          "the inflow face brings in its scalar 1 (" + std::to_string(at(b, 3200, 6300, 3200)) + ")");
 
   // Dissipation per field
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   p.scalars[0].dissipation = 2;
   check(dcgridSetStepParams(sim, &p));
@@ -828,7 +848,7 @@ void testBuoyancy(const Device& gpu, DCGridGrid grid) {
     return std::pair{above, mass > 0 ? height / mass : 0.};
   };
   auto run = [&](float densityBuoyancy, float heatBuoyancy) {
-    DCGridStepParams p;
+    DCGridStepParams p{};
     dcgridGetStepParams(sim, &p);
     p.densityBuoyancy = densityBuoyancy;
     p.scalars[0].buoyancy = heatBuoyancy;
@@ -856,7 +876,7 @@ void testBuoyancy(const Device& gpu, DCGridGrid grid) {
   run(-.2f, 0);
   const auto [down, rho] = rise(DCGRID_FIELD_DENSITY);
   expect(rho < stay - .5, "density with negative buoyancy sinks (centroid at texel " + std::to_string(rho) + ")");
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   p.densityBuoyancy = NAN;
   expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "non-finite buoyancy is rejected");
@@ -879,7 +899,7 @@ void testAdvection(const Device& gpu, DCGridGrid grid) {
   const DCGridPlacement at = box(2000, 3200, 3200, 1600);
   // A puff of density and of scalar 0, carried 10 cells downwind: its peak and Σρ²/Σρ (sharpness)
   auto carry = [&](DCGridAdvection scheme) {
-    DCGridStepParams p;
+    DCGridStepParams p{};
     dcgridGetStepParams(sim, &p);
     p.advection = scheme;
     check(dcgridSetStepParams(sim, &p));
@@ -909,7 +929,7 @@ void testAdvection(const Device& gpu, DCGridGrid grid) {
   expect(mac[3] > semi[3] * 1.1, "and the scalar field (" + std::to_string(semi[3]) + ", " + std::to_string(mac[3]) + ")");
   const auto again = carry(DCGRID_ADVECTION_SEMI_LAGRANGIAN);
   expect(again == semi, "switching back reproduces the semi-Lagrangian run");
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   p.advection = DCGridAdvection(2);
   expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "unknown schemes are rejected");
@@ -935,7 +955,7 @@ void testUserCode(const Device& gpu, DCGridGrid grid) {
   const uint32_t n = 32;
   Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
   auto swirl = [&](float strength) {
-    DCGridStepParams p;
+    DCGridStepParams p{};
     dcgridGetStepParams(sim, &p);
     p.userParams[0] = strength;
     check(dcgridSetStepParams(sim, &p));
@@ -1000,7 +1020,7 @@ void testRefinementScores(const Device& gpu) {
   DCGridHostVolume v{{2, 2, 2}, 1, rate.data()};
   const DCGridPlacement corner = box(1200, 1200, 1200, 1200);
   check(dcgridSetSource(sim, 0, &v, &corner));
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim, &p);
   p.criterionWeights[DCGRID_CRITERION_STATIC] = 1;
   p.criterionWeights[DCGRID_CRITERION_DENSITY] = .01f;
@@ -1281,9 +1301,21 @@ void testErrors(const Device& gpu) {
          std::string("too small a grid is rejected: ") + dcgridGetLastError());
   dcgridDescDefaults(&desc);
   desc.grid = DCGRID_GRID_UNIFORM;
-  desc.extensions = DCGRID_EXTENSION_WEATHER;
+  DCGridWeatherDesc weather;
+  dcgridWeatherDescDefaults(&weather);
+  desc.nextInChain = &weather.chain;
   expect(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim) == DCGRID_ERROR_INVALID_ARGUMENT,
          std::string("weather on the uniform grid is rejected: ") + dcgridGetLastError());
+  DCGridChainedStruct unknown{nullptr, DCGridSType(99)};
+  desc.grid = DCGRID_GRID_ADAPTIVE;
+  desc.nextInChain = &unknown;
+  expect(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim) == DCGRID_ERROR_INVALID_ARGUMENT,
+         std::string("an unknown chained struct is rejected: ") + dcgridGetLastError());
+  DCGridWeatherDesc twice = weather;
+  weather.chain.next = &twice.chain;
+  desc.nextInChain = &weather.chain;
+  expect(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim) == DCGRID_ERROR_INVALID_ARGUMENT,
+         std::string("a struct chained twice is rejected: ") + dcgridGetLastError());
   dcgridDescDefaults(&desc);
   desc.maxBlocks = 0;
   expect(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim) == DCGRID_ERROR_INVALID_ARGUMENT,

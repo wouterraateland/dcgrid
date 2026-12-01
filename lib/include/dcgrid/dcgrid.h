@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 #define DCGRID_VERSION_MAJOR 0
-#define DCGRID_VERSION_MINOR 2
+#define DCGRID_VERSION_MINOR 3
 #define DCGRID_VERSION_PATCH 0
 
 typedef enum DCGridResult {
@@ -85,7 +85,7 @@ typedef enum DCGridFaceType {
   /** Zero gradient: velocity and density continue past the face. */
   DCGRID_FACE_OUTFLOW = 3,
   /**
-   * Weather extension only: the horizontal wind (DCGridWeather.wind) blows through the face; vertical
+   * Weather extension only: the horizontal wind (DCGridWeatherDesc.wind) blows through the face; vertical
    * velocity and density continue past it.
    */
   DCGRID_FACE_WIND = 4,
@@ -138,24 +138,39 @@ typedef struct DCGridScalar {
   float buoyancy;
 } DCGridScalar;
 
-/** Extensions (DCGridDesc.extensions). */
-enum {
-  /**
-   * Weather: temperature, vapor, clouds, ice, rain and ash over a terrain height map. The terrain
-   * joins the solids, and faces and sources apply as in other scenes (density sources add smoke);
-   * the preset weather scenes blow their wind through the sides with DCGRID_FACE_WIND faces.
-   * Adaptive grid on WebGPU only: its kernels use DCGrid's blocks and terrain surface buffer and
-   * have not been ported to the uniform grid.
-   */
-  DCGRID_EXTENSION_WEATHER = 1u << 0,
-};
+/*
+ * Extensions: DCGridDesc, DCGridStepParams and DCGridRenderSettings start with a nextInChain pointer
+ * to a list of extension structs, each headed by a DCGridChainedStruct naming its type (as in
+ * WebGPU). New settings arrive as new chained structs, so the core structs keep their size; a chain
+ * with a type the library does not know is rejected (DCGRID_ERROR_INVALID_ARGUMENT).
+ */
+typedef enum DCGridSType {
+  /** DCGridWeatherDesc, in DCGridDesc's chain. */
+  DCGRID_STYPE_WEATHER_DESC = 1,
+  /** DCGridWeatherStepParams, in DCGridStepParams' chain. */
+  DCGRID_STYPE_WEATHER_STEP_PARAMS = 2,
+} DCGridSType;
+
+typedef struct DCGridChainedStruct {
+  struct DCGridChainedStruct* next;
+  DCGridSType sType;
+} DCGridChainedStruct;
 
 typedef enum DCGridTerrain {
   DCGRID_TERRAIN_HILL = 0,
   DCGRID_TERRAIN_MOUNTAIN = 1,
 } DCGridTerrain;
 
-typedef struct DCGridWeather {
+/**
+ * The weather extension, chained to DCGridDesc: temperature, vapor, clouds, ice, rain and ash over a
+ * terrain height map. The terrain joins the solids, and faces and sources apply as in other scenes
+ * (density sources add smoke); the preset weather scenes blow their wind through the sides with
+ * DCGRID_FACE_WIND faces. Adaptive grid on WebGPU only: its kernels use DCGrid's blocks and terrain
+ * surface buffer and have not been ported to the uniform grid.
+ */
+typedef struct DCGridWeatherDesc {
+  /** sType DCGRID_STYPE_WEATHER_DESC (dcgridWeatherDescDefaults sets it). */
+  DCGridChainedStruct chain;
   DCGridTerrain terrain;
   /** Start a fire on the terrain. */
   uint32_t ignite;
@@ -163,9 +178,23 @@ typedef struct DCGridWeather {
   float wind[2];
   float emitHeat;
   float emitRelativeHumidity;
-} DCGridWeather;
+} DCGridWeatherDesc;
+
+/** Fills a weather description with defaults: hills, no fire, no wind, ground heat 2 and humidity 1. */
+void dcgridWeatherDescDefaults(DCGridWeatherDesc* weather);
+
+/** Weather settings that may change between steps (chained to DCGridStepParams). */
+typedef struct DCGridWeatherStepParams {
+  /** sType DCGRID_STYPE_WEATHER_STEP_PARAMS. */
+  DCGridChainedStruct chain;
+  float wind[2];
+  float emitHeat;
+  float emitRelativeHumidity;
+} DCGridWeatherStepParams;
 
 typedef struct DCGridDesc {
+  /** Extension structs (DCGridWeatherDesc); copied at creation. */
+  const DCGridChainedStruct* nextInChain;
   /** Cells along x, y, z at the finest resolution. */
   uint32_t size[3];
   /** Cell size in meters. */
@@ -193,9 +222,6 @@ typedef struct DCGridDesc {
   /** Time step in seconds. */
   float dt;
   DCGridFace faces[6];
-  /** DCGRID_EXTENSION_* bits. */
-  uint32_t extensions;
-  DCGridWeather weather;
   /**
    * Pressure solver: Jacobi iteration pairs on each multigrid level below the coarsest
    * (pressureSmoothing) and on the coarsest (pressureCoarseSmoothing); 0 for the grid's default
@@ -246,7 +272,7 @@ typedef struct DCGridDesc {
   float userParams[16];
 } DCGridDesc;
 
-/** Fills a description with defaults: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */
+/** Fills a description with defaults: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls, no extensions. */
 void dcgridDescDefaults(DCGridDesc* desc);
 
 typedef struct DCGridSimulation DCGridSimulation;
@@ -268,8 +294,13 @@ DCGridResult dcgridStep(DCGridSimulation* sim);
 /** Submitted steps the GPU has not finished (including the adaptive grid's score readback). */
 uint32_t dcgridStepsInFlight(DCGridSimulation* sim);
 
-/** Settings that may change between steps. */
+/**
+ * Settings that may change between steps. Its chain may hold a DCGridWeatherStepParams:
+ * dcgridGetStepParams fills it, dcgridSetStepParams applies it (without one, the weather settings
+ * stay as they are). Set nextInChain (to NULL or a chain) before dcgridGetStepParams, which reads it.
+ */
 typedef struct DCGridStepParams {
+  DCGridChainedStruct* nextInChain;
   float dt;
   DCGridCriterion criterion;
   float focus[4];
@@ -278,10 +309,6 @@ typedef struct DCGridStepParams {
   uint32_t focusCount;
   float focusPoints[DCGRID_MAX_FOCUS_POINTS][4];
   float criterionWeights[DCGRID_CRITERION_COUNT];
-  /** Weather extension only. */
-  float wind[2];
-  float emitHeat;
-  float emitRelativeHumidity;
   /** As in DCGridDesc. */
   uint32_t pressureSmoothing, pressureCoarseSmoothing;
   float densityDissipation;
@@ -420,7 +447,7 @@ typedef struct DCGridTerrainMap {
 } DCGridTerrainMap;
 
 /**
- * Replaces the weather terrain (NULL: back to DCGridWeather.terrain). The ground starts over
+ * Replaces the weather terrain (NULL: back to DCGridWeatherDesc.terrain). The ground starts over
  * (temperature, humidity, fuel, water); the air keeps its state. Kept across resets.
  */
 DCGridResult dcgridSetTerrain(DCGridSimulation* sim, const DCGridTerrainMap* terrain);
@@ -493,7 +520,9 @@ typedef struct DCGridSceneView {
 
 /**
  * Description of a preset scene with `resolution` cells per 10 km (the grid is shape × resolution
- * cells). Keeps desc->grid and desc->maxBlocks.
+ * cells). Keeps desc->grid and desc->maxBlocks. Weather scenes fill a DCGridWeatherDesc in
+ * desc->nextInChain, or point it at one the library owns (constant: copy it to change it); other
+ * scenes leave the chain empty.
  */
 DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc* desc, DCGridSceneView* view);
 /**

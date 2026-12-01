@@ -57,7 +57,7 @@ Session::Session(const SessionSettings& settings, const SimParams& render)
   params.floor_color = render.floor_color;
   params.smoke_color = render.smoke_color;
   params.scene_color = render.scene_color;
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim_, &p);
   for (const DCGridFace& f : p.faces)
     if (f.type == DCGRID_FACE_INFLOW)
@@ -78,7 +78,7 @@ void Session::setSolids(bool solids) {
 }
 
 void Session::setEmission(float speed) {
-  DCGridStepParams p;
+  DCGridStepParams p{};
   dcgridGetStepParams(sim_, &p);
   const float dt = params.dt;
   for (DCGridFace& f : p.faces) {

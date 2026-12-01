@@ -126,18 +126,23 @@ json descToJson(const DCGridDesc& d) {
             {"userParams", array(d.userParams)},
             {"scalarCount", d.scalarCount},
             {"scalars", scalarsToJson(d.scalars)}};
-  if (d.extensions & DCGRID_EXTENSION_WEATHER)
-    j["weather"] = {{"terrain", d.weather.terrain == DCGRID_TERRAIN_HILL ? "hill" : "mountain"},
-                    {"ignite", d.weather.ignite != 0},
-                    {"wind", array(d.weather.wind)},
-                    {"emitHeat", d.weather.emitHeat},
-                    {"emitRelativeHumidity", d.weather.emitRelativeHumidity}};
+  for (const DCGridChainedStruct* c = d.nextInChain; c; c = c->next) {
+    if (c->sType != DCGRID_STYPE_WEATHER_DESC) continue;
+    const auto& w = *reinterpret_cast<const DCGridWeatherDesc*>(c);
+    j["weather"] = {{"terrain", w.terrain == DCGRID_TERRAIN_HILL ? "hill" : "mountain"},
+                    {"ignite", w.ignite != 0},
+                    {"wind", array(w.wind)},
+                    {"emitHeat", w.emitHeat},
+                    {"emitRelativeHumidity", w.emitRelativeHumidity}};
+  }
   return j;
 }
 
-DCGridDesc descFromJson(const json& j) {
+/** A description from JSON; with "weather", d chains `weather` (which must outlive it). */
+DCGridDesc descFromJson(const json& j, DCGridWeatherDesc& weather) {
   DCGridDesc d;
   dcgridDescDefaults(&d);
+  dcgridWeatherDescDefaults(&weather);
   if (j.contains("size"))
     for (int i = 0; i < 3; i++) d.size[i] = j["size"][i];
   if (j.contains("cellSize")) d.cellSize = j["cellSize"];
@@ -161,12 +166,12 @@ DCGridDesc descFromJson(const json& j) {
   if (j.contains("scalars")) scalarsFromJson(j["scalars"], d.scalars);
   if (j.contains("weather") && !j["weather"].is_null()) {
     const json& w = j["weather"];
-    d.extensions |= DCGRID_EXTENSION_WEATHER;
-    if (w.contains("terrain")) d.weather.terrain = w["terrain"] == "mountain" ? DCGRID_TERRAIN_MOUNTAIN : DCGRID_TERRAIN_HILL;
-    if (w.contains("ignite")) d.weather.ignite = w["ignite"].get<bool>() ? 1 : 0;
-    readArray(w, "wind", d.weather.wind);
-    if (w.contains("emitHeat")) d.weather.emitHeat = w["emitHeat"];
-    if (w.contains("emitRelativeHumidity")) d.weather.emitRelativeHumidity = w["emitRelativeHumidity"];
+    d.nextInChain = &weather.chain;
+    if (w.contains("terrain")) weather.terrain = w["terrain"] == "mountain" ? DCGRID_TERRAIN_MOUNTAIN : DCGRID_TERRAIN_HILL;
+    if (w.contains("ignite")) weather.ignite = w["ignite"].get<bool>() ? 1 : 0;
+    readArray(w, "wind", weather.wind);
+    if (w.contains("emitHeat")) weather.emitHeat = w["emitHeat"];
+    if (w.contains("emitRelativeHumidity")) weather.emitRelativeHumidity = w["emitRelativeHumidity"];
   }
   return d;
 }
@@ -365,7 +370,8 @@ EMSCRIPTEN_KEEPALIVE DCGridSimulation* dcgridJsCreate(WGPUDevice device, const c
   DCGridSimulation* sim = nullptr;
   guarded([&] {
     const json j = json::parse(desc);
-    DCGridDesc d = descFromJson(j);
+    DCGridWeatherDesc weather;
+    DCGridDesc d = descFromJson(j, weather);
     // Alive until the simulation has copied it
     const std::string userCode = j.contains("userCode") && j["userCode"].is_string() ? j["userCode"].get<std::string>() : "";
     if (!userCode.empty()) d.userCode = userCode.c_str();
@@ -378,7 +384,8 @@ EMSCRIPTEN_KEEPALIVE DCGridSimulation* dcgridJsCreate(WGPUDevice device, const c
 EMSCRIPTEN_KEEPALIVE char* dcgridJsQueryLimits(WGPUDevice device, const char* desc) {
   char* out = nullptr;
   guarded([&] {
-    const DCGridDesc d = descFromJson(json::parse(desc));
+    DCGridWeatherDesc weather;
+    const DCGridDesc d = descFromJson(json::parse(desc), weather);
     DCGridLimits l;
     const DCGridResult r = dcgridQueryLimitsWebGPU(device, &d, &l);
     if (r == DCGRID_SUCCESS)
@@ -407,7 +414,9 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDefaults() {
 EMSCRIPTEN_KEEPALIVE char* dcgridJsDescribeScene(uint32_t scene, uint32_t resolution, const char* base) {
   char* out = nullptr;
   guarded([&] {
-    DCGridDesc d = descFromJson(json::parse(base));
+    // Without "weather" in base, weather scenes chain the library's struct
+    DCGridWeatherDesc weather;
+    DCGridDesc d = descFromJson(json::parse(base), weather);
     DCGridSceneView view;
     const DCGridResult r = dcgridSceneDescribe(scene, resolution, &d, &view);
     if (r != DCGRID_SUCCESS) return r;
@@ -423,7 +432,10 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDescribeScene(uint32_t scene, uint32_t resolu
 }
 
 EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
-  DCGridStepParams p;
+  DCGridWeatherStepParams w{};
+  w.chain.sType = DCGRID_STYPE_WEATHER_STEP_PARAMS;
+  DCGridStepParams p{};
+  p.nextInChain = &w.chain;
   dcgridGetStepParams(sim, &p);
   return toJs({{"dt", p.dt},
                {"criterion", CRITERIA[p.criterion]},
@@ -432,10 +444,10 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
                {"criterionWeights", weightsToJson(p.criterionWeights)},
                {"densityScale", p.densityScale},
                {"faces", facesToJson(p.faces)},
-               {"wind", array(p.wind)},
+               {"wind", array(w.wind)},
                {"vorticityConfinement", p.vorticityConfinement},
-               {"emitHeat", p.emitHeat},
-               {"emitRelativeHumidity", p.emitRelativeHumidity},
+               {"emitHeat", w.emitHeat},
+               {"emitRelativeHumidity", w.emitRelativeHumidity},
                {"pressureSmoothing", p.pressureSmoothing},
                {"pressureCoarseSmoothing", p.pressureCoarseSmoothing},
                {"densityDissipation", p.densityDissipation},
@@ -447,7 +459,10 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
 
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, const char* params) {
   return guarded([&] {
-    DCGridStepParams p;
+    DCGridWeatherStepParams w{};
+    w.chain.sType = DCGRID_STYPE_WEATHER_STEP_PARAMS;
+    DCGridStepParams p{};
+    p.nextInChain = &w.chain;
     dcgridGetStepParams(sim, &p);
     const json j = json::parse(params);
     if (j.contains("dt")) p.dt = j["dt"];
@@ -457,10 +472,10 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, c
     if (j.contains("criterionWeights")) weightsFromJson(j["criterionWeights"], p.criterionWeights);
     if (j.contains("densityScale")) p.densityScale = j["densityScale"];
     if (j.contains("faces")) facesFromJson(j["faces"], p.faces);
-    readArray(j, "wind", p.wind);
+    readArray(j, "wind", w.wind);
     if (j.contains("vorticityConfinement")) p.vorticityConfinement = j["vorticityConfinement"];
-    if (j.contains("emitHeat")) p.emitHeat = j["emitHeat"];
-    if (j.contains("emitRelativeHumidity")) p.emitRelativeHumidity = j["emitRelativeHumidity"];
+    if (j.contains("emitHeat")) w.emitHeat = j["emitHeat"];
+    if (j.contains("emitRelativeHumidity")) w.emitRelativeHumidity = j["emitRelativeHumidity"];
     if (j.contains("pressureSmoothing")) p.pressureSmoothing = j["pressureSmoothing"];
     if (j.contains("pressureCoarseSmoothing")) p.pressureCoarseSmoothing = j["pressureCoarseSmoothing"];
     if (j.contains("densityDissipation")) p.densityDissipation = j["densityDissipation"];

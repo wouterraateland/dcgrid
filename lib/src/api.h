@@ -6,6 +6,7 @@
 #include "../include/dcgrid/dcgrid.h"
 
 #include <nlohmann/json.hpp>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -100,6 +101,18 @@ DCGridResult guard(F&& f) {
     return DCGRID_ERROR_DEVICE;
   }
 }
+
+/**
+ * The struct of `type` in an extension chain, or null. Throws std::invalid_argument for a type not
+ * in `allowed` or twice (`what` names the struct the chain belongs to).
+ */
+const DCGridChainedStruct* findChained(const DCGridChainedStruct* chain, DCGridSType type,
+                                       std::initializer_list<DCGridSType> allowed, const char* what);
+/** The weather extension's description (a validated chain), or null. */
+const DCGridWeatherDesc* weatherDesc(const DCGridDesc& d);
+inline bool hasWeather(const DCGridDesc& d) { return weatherDesc(d) != nullptr; }
+/** Its settings, or the defaults without the extension. */
+const DCGridWeatherDesc& weatherOf(const DCGridDesc& d);
 
 /** Throws std::invalid_argument for a field the simulation does not have. */
 void validateField(const DCGridDesc& desc, DCGridField field);

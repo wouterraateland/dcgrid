@@ -7,6 +7,7 @@
 #include <limits>
 #include <numeric>
 
+#include "api.h"
 #include "weather.h"
 
 namespace {
@@ -64,7 +65,7 @@ DCGridLimits AdaptiveGrid::limits(const DCGridDesc& desc, uint64_t maxBuffer) {
   l.minBlocks = coarseBlocks(desc.size, l.levels);
   // Blocks the largest buffer can hold: its words per block from the layout at M = 1 and 2
   const auto json = nlohmann::json::parse(embeddedFile("dcgrid_layout.json"));
-  const bool weather = desc.extensions & DCGRID_EXTENSION_WEATHER;
+  const bool weather = hasWeather(desc);
   auto layout = [&](uint64_t M) {
     return BufferLayout(json, {{"M", M}, {"NC", M * BV}, {"SNC", desc.scalarCount * M * BV}}, weather);
   };
@@ -125,8 +126,8 @@ AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
   }
 
   const uint64_t M = M_;
-  weather_ = desc.extensions & DCGRID_EXTENSION_WEATHER;
-  weatherInit_ = desc.weather;
+  weather_ = hasWeather(desc);
+  weatherInit_ = weatherOf(desc);
   mip2_ = uint32_t(mipmapCells2d(size_[0], size_[2]));
   L_.emplace(nlohmann::json::parse(embeddedFile("dcgrid_layout.json")),
              std::unordered_map<std::string, uint64_t>{{"M", M}, {"NC", M * BV}, {"SNC", desc.scalarCount * M * BV}},

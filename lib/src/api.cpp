@@ -31,6 +31,37 @@ void validateSolid(const DCGridSolid& s) {
   if (!finite(s.velocity, 3) || !finite(s.angularVelocity, 3)) throw std::invalid_argument("Solid velocities need finite numbers");
 }
 
+const DCGridChainedStruct* findChained(const DCGridChainedStruct* chain, DCGridSType type,
+                                       std::initializer_list<DCGridSType> allowed, const char* what) {
+  const DCGridChainedStruct* found = nullptr;
+  int length = 0;
+  for (const DCGridChainedStruct* c = chain; c; c = c->next) {
+    if (++length > 64) throw std::invalid_argument(std::string("The chain of ") + what + " is too long (a loop?)");
+    if (std::find(allowed.begin(), allowed.end(), c->sType) == allowed.end())
+      throw std::invalid_argument(std::string(what) + " cannot chain a struct of sType " + std::to_string(uint32_t(c->sType)));
+    if (c->sType != type) continue;
+    if (found) throw std::invalid_argument(std::string(what) + " chains sType " + std::to_string(uint32_t(type)) + " twice");
+    found = c;
+  }
+  return found;
+}
+
+const DCGridWeatherDesc* weatherDesc(const DCGridDesc& d) {
+  for (const DCGridChainedStruct* c = d.nextInChain; c; c = c->next)
+    if (c->sType == DCGRID_STYPE_WEATHER_DESC) return reinterpret_cast<const DCGridWeatherDesc*>(c);
+  return nullptr;
+}
+
+const DCGridWeatherDesc& weatherOf(const DCGridDesc& d) {
+  static const DCGridWeatherDesc defaults = [] {
+    DCGridWeatherDesc w;
+    dcgridWeatherDescDefaults(&w);
+    return w;
+  }();
+  const DCGridWeatherDesc* w = weatherDesc(d);
+  return w ? *w : defaults;
+}
+
 void validateField(const DCGridDesc& desc, DCGridField field) {
   if (field < DCGRID_FIELD_SCALAR_0) return;
   if (field < DCGRID_FIELD_SCALAR_0 + DCGRID_MAX_SCALARS) {
@@ -39,7 +70,7 @@ void validateField(const DCGridDesc& desc, DCGridField field) {
     return;
   }
   if (field >= DCGRID_FIELD_TEMPERATURE && field <= DCGRID_FIELD_RAIN) {
-    if (!(desc.extensions & DCGRID_EXTENSION_WEATHER)) throw std::invalid_argument("Weather fields need the weather extension");
+    if (!hasWeather(desc)) throw std::invalid_argument("Weather fields need the weather extension");
     return;
   }
   throw std::invalid_argument("Unknown field " + std::to_string(uint32_t(field)));
@@ -60,6 +91,15 @@ void checked(DCGridResult result) {
 
 extern "C" {
 
+void dcgridWeatherDescDefaults(DCGridWeatherDesc* w) {
+  if (!w) return;
+  *w = DCGridWeatherDesc{};
+  w->chain.sType = DCGRID_STYPE_WEATHER_DESC;
+  w->terrain = DCGRID_TERRAIN_HILL;
+  w->emitHeat = 2;
+  w->emitRelativeHumidity = 1;
+}
+
 void dcgridDescDefaults(DCGridDesc* d) {
   if (!d) return;
   *d = DCGridDesc{};
@@ -73,7 +113,6 @@ void dcgridDescDefaults(DCGridDesc* d) {
   d->densityScale = .002f;
   d->dt = 3;
   for (DCGridFace& f : d->faces) f = {DCGRID_FACE_NO_SLIP, {0, 0, 0}, 0};
-  d->weather = {DCGRID_TERRAIN_HILL, 0, {0, 0}, 2, 1};
 }
 
 const char* dcgridGetLastError(void) { return lastError.c_str(); }
@@ -117,7 +156,18 @@ uint32_t dcgridStepsInFlight(DCGridSimulation* sim) { return sim ? sim->stepsInF
 void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
   if (!sim || !p) return;
   const DCGridDesc& d = sim->desc();
+  DCGridChainedStruct* chain = p->nextInChain;
   *p = DCGridStepParams{};
+  p->nextInChain = chain;
+  // Fills the chained structs it knows
+  for (DCGridChainedStruct* c = chain; c; c = c->next) {
+    if (c->sType != DCGRID_STYPE_WEATHER_STEP_PARAMS) continue;
+    auto* w = reinterpret_cast<DCGridWeatherStepParams*>(c);
+    const DCGridWeatherDesc& weather = weatherOf(d);
+    std::copy(weather.wind, weather.wind + 2, w->wind);
+    w->emitHeat = weather.emitHeat;
+    w->emitRelativeHumidity = weather.emitRelativeHumidity;
+  }
   p->dt = d.dt;
   p->criterion = d.criterion;
   std::copy(d.focus, d.focus + 4, p->focus);
@@ -126,14 +176,11 @@ void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
   std::copy(d.criterionWeights, d.criterionWeights + DCGRID_CRITERION_COUNT, p->criterionWeights);
   p->densityScale = d.densityScale;
   std::copy(d.faces, d.faces + 6, p->faces);
-  std::copy(d.weather.wind, d.weather.wind + 2, p->wind);
   p->vorticityConfinement = d.vorticityConfinement;
   std::copy(d.scalars, d.scalars + DCGRID_MAX_SCALARS, p->scalars);
   p->densityBuoyancy = d.densityBuoyancy;
   p->advection = d.advection;
   std::copy(d.userParams, d.userParams + 16, p->userParams);
-  p->emitHeat = d.weather.emitHeat;
-  p->emitRelativeHumidity = d.weather.emitRelativeHumidity;
   p->pressureSmoothing = d.pressureSmoothing;
   p->pressureCoarseSmoothing = d.pressureCoarseSmoothing;
   p->densityDissipation = d.densityDissipation;
@@ -227,7 +274,7 @@ DCGridResult dcgridUpdateSource(DCGridSimulation* sim, uint32_t index, const uin
 DCGridResult dcgridSetTerrain(DCGridSimulation* sim, const DCGridTerrainMap* t) {
   return guard([&] {
     if (!sim) throw std::invalid_argument("No simulation");
-    if (!(sim->desc().extensions & DCGRID_EXTENSION_WEATHER)) throw std::invalid_argument("Terrains need the weather extension");
+    if (!hasWeather(sim->desc())) throw std::invalid_argument("Terrains need the weather extension");
     if (t) {
       if (!t->height) throw std::invalid_argument("A terrain needs heights");
       if (t->size[0] < 2 || t->size[1] < 2 || t->size[0] > 8192 || t->size[1] > 8192)

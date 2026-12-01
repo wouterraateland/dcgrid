@@ -98,7 +98,7 @@ TerrainMaps resampleTerrain(const DCGridTerrainMap& map, int gx, int gz) {
   return {resample(map.height), resample(map.fuel), resample(map.humidity), resample(map.heat)};
 }
 
-std::vector<float> buildSurface(const DCGridWeather& w, int gx, int gz, int d, const TerrainMaps* custom) {
+std::vector<float> buildSurface(const DCGridWeatherDesc& w, int gx, int gz, int d, const TerrainMaps* custom) {
   const int mip = mipmapCells2d(gx, gz);
   std::vector<float> data(size_t(S_FIELDS) * mip);
   auto field = [&](int f) { return data.data() + size_t(f) * mip; };

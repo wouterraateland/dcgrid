@@ -49,7 +49,7 @@ class Session {
   const SessionOptions& options() const { return options_; }
   const DCGridSceneView& view() const { return view_; }
   DCGridRenderSettings settings;
-  DCGridStepParams stepParams;
+  DCGridStepParams stepParams{};
 
  private:
   const Device& gpu_;

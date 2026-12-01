@@ -87,7 +87,8 @@ void validateVolume(const DCGridHostVolume& v, bool vector) {
 class CudaSimulation : public DCGridSimulation {
  public:
   CudaSimulation(int device, const DCGridDesc& desc) : desc_(desc) {
-    if (desc.extensions & DCGRID_EXTENSION_WEATHER) throw Unsupported("The weather extension is WebGPU only");
+    if (desc.nextInChain) throw Unsupported("Extensions (the weather extension) are WebGPU only");
+    desc_.nextInChain = nullptr;
     if (desc.vorticityConfinement != 0) throw Unsupported("Vorticity confinement is WebGPU only");
     if (desc.scalarCount != 0) throw Unsupported("Extra scalar fields are WebGPU only");
     if (desc.densityBuoyancy != 0) throw Unsupported("Buoyancy is WebGPU only");
@@ -151,6 +152,8 @@ class CudaSimulation : public DCGridSimulation {
   const DCGridDesc& desc() const override { return desc_; }
 
   void setStepParams(const DCGridStepParams& p) override {
+    // Weather step params change nothing here (no weather), but the chain must be valid
+    findChained(p.nextInChain, DCGRID_STYPE_WEATHER_STEP_PARAMS, {DCGRID_STYPE_WEATHER_STEP_PARAMS}, "DCGridStepParams");
     DCGridDesc d = desc_;
     d.dt = p.dt;
     d.criterion = p.criterion;

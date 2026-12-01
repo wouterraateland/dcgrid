@@ -155,16 +155,33 @@ DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc
       }
     d.vorticityConfinement = s.value("vorticityConfinement", 0.f);
     if (s.contains("weather")) {
-      const json& w = s["weather"];
-      const std::string terrain = w.at("terrain");
-      if (terrain != "hill" && terrain != "mountain") throw std::invalid_argument("Unknown terrain \"" + terrain + "\"");
-      d.extensions |= DCGRID_EXTENSION_WEATHER;
-      d.weather.terrain = terrain == "hill" ? DCGRID_TERRAIN_HILL : DCGRID_TERRAIN_MOUNTAIN;
-      d.weather.ignite = w.at("ignite") ? 1 : 0;
-      d.weather.wind[0] = w.at("wind")[0];
-      d.weather.wind[1] = w.at("wind")[1];
-      d.weather.emitHeat = w.at("emitHeat");
-      d.weather.emitRelativeHumidity = w.at("emitRelativeHumidity");
+      // The caller's weather struct, or the library's (constant per scene)
+      static const std::vector<DCGridWeatherDesc> presets = [] {
+        std::vector<DCGridWeatherDesc> out(scenes().size());
+        for (size_t i = 0; i < out.size(); i++) {
+          dcgridWeatherDescDefaults(&out[i]);
+          if (!scenes()[i].contains("weather")) continue;
+          const json& w = scenes()[i]["weather"];
+          const std::string terrain = w.at("terrain");
+          if (terrain != "hill" && terrain != "mountain") throw std::invalid_argument("Unknown terrain \"" + terrain + "\"");
+          out[i].terrain = terrain == "hill" ? DCGRID_TERRAIN_HILL : DCGRID_TERRAIN_MOUNTAIN;
+          out[i].ignite = w.at("ignite") ? 1 : 0;
+          out[i].wind[0] = w.at("wind")[0];
+          out[i].wind[1] = w.at("wind")[1];
+          out[i].emitHeat = w.at("emitHeat");
+          out[i].emitRelativeHumidity = w.at("emitRelativeHumidity");
+        }
+        return out;
+      }();
+      if (const DCGridWeatherDesc* own = weatherDesc(*desc)) {
+        auto* target = const_cast<DCGridWeatherDesc*>(own);
+        DCGridChainedStruct* next = target->chain.next;
+        *target = presets[scene];
+        target->chain.next = next;
+        d.nextInChain = desc->nextInChain;
+      } else {
+        d.nextInChain = &presets[scene].chain;
+      }
     }
     *desc = d;
     if (view) {

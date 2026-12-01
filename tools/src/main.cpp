@@ -98,7 +98,7 @@ bool isWeather(uint32_t scene) {
   DCGridDesc d;
   dcgridDescDefaults(&d);
   dcgridSceneDescribe(scene, 64, &d, nullptr);
-  return d.extensions & DCGRID_EXTENSION_WEATHER;
+  return d.nextInChain != nullptr;  // a DCGridWeatherDesc
 }
 
 class App {
@@ -313,7 +313,13 @@ void App::applyStepSettings() {
   DCGridStepParams& p = session_->stepParams;
   p.dt = settings.dt;
   p.criterion = settings.criterion;
-  p.wind[0] = settings.wind;
+  // The wind is a weather setting (ignored by other scenes)
+  DCGridWeatherStepParams weather{};
+  weather.chain.sType = DCGRID_STYPE_WEATHER_STEP_PARAMS;
+  DCGridStepParams current{};
+  current.nextInChain = &weather.chain;
+  dcgridGetStepParams(session_->sim(), &current);
+  weather.wind[0] = settings.wind;
   // Inflow directions come from the scene, so an emission of 0 can be raised again
   DCGridDesc scene;
   dcgridDescDefaults(&scene);
@@ -324,7 +330,10 @@ void App::applyStepSettings() {
     if (p.faces[i].type != DCGRID_FACE_INFLOW || v == 0) continue;
     for (int c = 0; c < 3; c++) p.faces[i].velocity[c] = dir[c] * settings.emission / v;
   }
-  check(dcgridSetStepParams(session_->sim(), &p));
+  p.nextInChain = &weather.chain;
+  const DCGridResult result = dcgridSetStepParams(session_->sim(), &p);
+  p.nextInChain = nullptr;
+  check(result);
 }
 
 /** Uploads the scene's solids and inflow maps (from the current step parameters). */
@@ -340,10 +349,10 @@ void App::selectScene(uint32_t id) {
   dcgridDescDefaults(&d);
   check(dcgridSceneDescribe(id, 64, &d, nullptr));
   settings.dt = d.dt;
-  settings.wind = d.weather.wind[0];
+  settings.wind = d.nextInChain ? reinterpret_cast<const DCGridWeatherDesc*>(d.nextInChain)->wind[0] : 0;
   settings.emission = sceneEmission(d);
   // Weather scenes need DCGrid's terrain surface buffer
-  if (d.extensions & DCGRID_EXTENSION_WEATHER) settings.grid = DCGRID_GRID_ADAPTIVE;
+  if (d.nextInChain) settings.grid = DCGRID_GRID_ADAPTIVE;
   dcgridSceneRenderSettings(id, &render);
   DCGridSceneView view;
   check(dcgridSceneDescribe(id, 64, &d, &view));

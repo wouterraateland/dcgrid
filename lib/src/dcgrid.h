@@ -98,7 +98,7 @@ class AdaptiveGrid : public FluidSimulation {
   /** Weather scenes advect the density field once a source has added smoke (since the reset). */
   bool weatherSmoke_ = false;
   /** Weather settings at creation (the initial terrain surface). */
-  DCGridWeather weatherInit_{};
+  DCGridWeatherDesc weatherInit_{};
   /** A terrain of the caller's (dcgridSetTerrain), resampled to the finest columns. */
   std::optional<TerrainMaps> terrain_;
   uint32_t mip2_ = 0;

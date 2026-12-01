@@ -158,6 +158,12 @@ FluidSimulation::FluidSimulation(const GpuContext& ctx, const DCGridDesc& desc, 
       runner_(ctx),
       paramsBuffer_(ctx, paramsSize(), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, "params") {
   desc_.userCode = userCode_.empty() ? nullptr : userCode_.c_str();
+  desc_.nextInChain = nullptr;
+  if (const DCGridWeatherDesc* w = weatherDesc(desc)) {
+    weatherCopy_ = *w;
+    weatherCopy_.chain.next = nullptr;
+    desc_.nextInChain = &weatherCopy_.chain;
+  }
   // Hooks the user's code defines (outside comments)
   const std::string code = std::regex_replace(userCode_, std::regex(R"(//[^\n]*|/\*[\s\S]*?\*/)"), " ");
   userForce_ = std::regex_search(code, std::regex(R"(\bfn\s+userForce\s*\()"));
@@ -390,20 +396,29 @@ void FluidSimulation::setStepParams(const DCGridStepParams& p) {
   std::copy(p.criterionWeights, p.criterionWeights + DCGRID_CRITERION_COUNT, d.criterionWeights);
   d.densityScale = p.densityScale;
   std::copy(p.faces, p.faces + 6, d.faces);
-  std::copy(p.wind, p.wind + 2, d.weather.wind);
   d.vorticityConfinement = p.vorticityConfinement;
   std::copy(p.scalars, p.scalars + DCGRID_MAX_SCALARS, d.scalars);
   d.densityBuoyancy = p.densityBuoyancy;
   d.advection = p.advection;
-  d.weather.emitHeat = p.emitHeat;
-  d.weather.emitRelativeHumidity = p.emitRelativeHumidity;
   d.pressureSmoothing = p.pressureSmoothing;
   d.pressureCoarseSmoothing = p.pressureCoarseSmoothing;
   d.densityDissipation = p.densityDissipation;
   std::copy(p.userParams, p.userParams + 16, d.userParams);
+  // The weather settings change with a DCGridWeatherStepParams in the chain
+  DCGridWeatherDesc weather = weatherCopy_;
+  if (auto* c = findChained(p.nextInChain, DCGRID_STYPE_WEATHER_STEP_PARAMS, {DCGRID_STYPE_WEATHER_STEP_PARAMS},
+                            "DCGridStepParams")) {
+    const auto* w = reinterpret_cast<const DCGridWeatherStepParams*>(c);
+    std::copy(w->wind, w->wind + 2, weather.wind);
+    weather.emitHeat = w->emitHeat;
+    weather.emitRelativeHumidity = w->emitRelativeHumidity;
+  }
+  if (d.nextInChain) d.nextInChain = &weather.chain;
   validateDesc(d);
   checkUserCriterion(d);
+  weatherCopy_ = weather;
   desc_ = d;
+  if (desc_.nextInChain) desc_.nextInChain = &weatherCopy_.chain;
 }
 
 void FluidSimulation::bindBuffers(const std::vector<const Buffer*>& buffers) {
@@ -770,7 +785,7 @@ nlohmann::json stateIdentity(const DCGridDesc& d, const std::vector<const Buffer
           {"size", {d.size[0], d.size[1], d.size[2]}},
           {"maxBlocks", d.grid == DCGRID_GRID_ADAPTIVE ? d.maxBlocks : 0},
           {"scalarCount", d.scalarCount},
-          {"extensions", d.extensions},
+          {"weather", hasWeather(d)},
           {"buffers", sizes}};
 }
 }  // namespace

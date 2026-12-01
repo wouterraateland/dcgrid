@@ -235,6 +235,7 @@ DCGridResult dcgridRender(DCGridRenderer* renderer, const DCGridCamera* camera, 
                           WGPUTexture target) {
   return guard([&] {
     if (!renderer || !camera || !settings || !target) throw std::invalid_argument("dcgridRender needs a renderer, camera, settings and target");
+    findChained(settings->nextInChain, DCGRID_STYPE_WEATHER_DESC, {}, "DCGridRenderSettings");
     Renderer& r = *renderer->renderer;
     if (!r.error().empty()) throw std::runtime_error("Render shader: " + r.error());
     FluidSimulation& sim = webgpu(renderer->owner).sim();
@@ -251,6 +252,7 @@ DCGridResult dcgridRenderTargets(DCGridRenderer* renderer, const DCGridCamera* c
   return guard([&] {
     if (!renderer || !camera || !settings || !targets || !targets->color)
       throw std::invalid_argument("dcgridRenderTargets needs a renderer, camera, settings and a color target");
+    findChained(settings->nextInChain, DCGRID_STYPE_WEATHER_DESC, {}, "DCGridRenderSettings");
     Renderer& r = *renderer->renderer;
     if (!r.error().empty()) throw std::runtime_error("Render shader: " + r.error());
     FluidSimulation& sim = webgpu(renderer->owner).sim();

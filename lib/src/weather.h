@@ -23,4 +23,4 @@ TerrainMaps resampleTerrain(const DCGridTerrainMap& map, int gx, int gz);
  * Initial surface buffer for a weather scene on a gx × gz grid with base resolution d: the terrain
  * of `custom`, or the procedural one of `w.terrain`.
  */
-std::vector<float> buildSurface(const DCGridWeather& w, int gx, int gz, int d, const TerrainMaps* custom = nullptr);
+std::vector<float> buildSurface(const DCGridWeatherDesc& w, int gx, int gz, int d, const TerrainMaps* custom = nullptr);
