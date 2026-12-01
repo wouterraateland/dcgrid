@@ -1,5 +1,5 @@
 // Renders docs/images/clouds-over-mountains.png (the npm README image) on Dawn for Node: the clouds scene
-// in the default view and the resolution view (cell size as checkerboards), side by side. Needs a GPU
+// in the default view cross-fading into the resolution view (cell size as checkerboards). Needs a GPU
 // and a build of the package:
 //   node scripts/screenshot.mjs ../docs/images/clouds-over-mountains.png [steps] [resolution]
 import { deflateSync, crc32 } from "node:zlib";
@@ -25,7 +25,7 @@ for (let i = 0; i < Number(steps); i++) {
 }
 await sim.idle();
 
-const W = 960, H = 600;
+const W = 1600, H = 800;
 const orbit = sceneOrbit(scene.view); orbit.distance *= 0.8; const camera = orbitCamera(orbit);
 async function shot(settings) {
   const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
@@ -50,16 +50,19 @@ async function shot(settings) {
 const left = await shot({ channel: "fluid", shadows: true });
 const right = await shot({ channel: "cell_size", shadows: false });
 
-const GAP = 8, FW = 2 * W + GAP;
+// The render on the left, the resolution view on the right, blended across the middle third
+const FW = W;
 const raw = Buffer.alloc((FW * 3 + 1) * H);
+const fade = (x) => {
+  const t = Math.min(1, Math.max(0, (x / (W - 1) - 1 / 3) * 3));
+  return t * t * (3 - 2 * t);
+};
 for (let y = 0; y < H; y++) {
   const row = y * (FW * 3 + 1);
   raw[row] = 0;
-  for (let x = 0; x < FW; x++) {
-    const o = row + 1 + 3 * x;
-    const src = x < W ? left : x >= W + GAP ? right : null;
-    const sx = x < W ? x : x - W - GAP;
-    for (let c = 0; c < 3; c++) raw[o + c] = src ? src[(y * W + sx) * 4 + c] : 255;
+  for (let x = 0; x < W; x++) {
+    const t = fade(x), i = (y * W + x) * 4;
+    for (let c = 0; c < 3; c++) raw[row + 1 + 3 * x + c] = Math.round(left[i + c] * (1 - t) + right[i + c] * t);
   }
 }
 const chunk = (type, data) => {
