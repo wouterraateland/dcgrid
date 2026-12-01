@@ -346,6 +346,17 @@ fn advect_density(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   cellData[TEMP + c.cellIndex] = q;
 }
 
+// Buoyancy of the density and the extra scalar fields
+@compute @workgroup_size(64)
+fn apply_smoke_buoyancy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  let i = c.cellIndex;
+  var v = velocityAt(i);
+  v.y += params.dt * smokeLift(cellData[i], i);
+  setVelocity(i, v);
+}
+
 // Extra scalar fields args.a to args.a + args.b - 1 (at most 3) into the temporaries
 @compute @workgroup_size(64)
 fn advect_scalars(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {

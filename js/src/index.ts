@@ -40,6 +40,11 @@ export const MAX_SCALARS = 4;
 export interface ScalarSettings {
   /** Fraction that fades per second, as densityDissipation. */
   dissipation: number;
+  /**
+   * Upward acceleration in m/s² per unit of the field (along the domain's +y). A temperature is a field
+   * with buoyancy > 0 holding the difference from the ambient air in kelvin.
+   */
+  buoyancy: number;
 }
 
 /** What the adaptive grid refines towards: a fixed focus point, vorticity, or smoke density. */
@@ -89,6 +94,8 @@ export interface SimulationDesc {
    * smooths out, especially in coarse adaptive regions.
    */
   vorticityConfinement?: number;
+  /** Upward acceleration in m/s² per unit of density (along the domain's +y; negative sinks). */
+  densityBuoyancy?: number;
   /**
    * Extra scalar fields advected besides the density (0 to MAX_SCALARS; fixed at creation): several
    * smokes, a dye, a temperature. Scalar sources add to them (setSource's `field`), inflow faces bring
@@ -114,6 +121,7 @@ export interface StepParams {
   pressureCoarseSmoothing: number;
   densityDissipation: number;
   vorticityConfinement: number;
+  densityBuoyancy: number;
   /** Per extra scalar field (MAX_SCALARS entries); setStepParams takes partial ones. */
   scalars: ScalarSettings[];
 }

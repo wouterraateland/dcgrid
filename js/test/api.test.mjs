@@ -229,6 +229,23 @@ test("fades density and takes solver settings", async () => {
   sim.destroy();
 });
 
+test("lifts heat with buoyancy", async () => {
+  const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1, scalarCount: 1, scalars: [{ buoyancy: 0.25 }] });
+  await sim.whenReady();
+  assert.equal(sim.getStepParams().scalars[0].buoyancy, 0.25);
+  sim.setSource(0, { size: [2, 2, 2], data: new Float32Array(8).fill(10) }, { center: [3200, 1200, 3200], size: [1200, 1200, 1200] }, "scalar0");
+  for (let i = 0; i < 12; i++) sim.step();
+  await sim.idle();
+  const vector = volumeTexture(32, "rgba32float");
+  await sim.sampleField("velocity", vector);
+  const vel = await readVolume(vector, 4);
+  const up = vel[4 * ((16 * 32 + 10) * 32 + 16) + 1];
+  assert.ok(up > 1, `the air above a heat source rises (${up} m/s)`);
+  sim.setStepParams({ densityBuoyancy: -0.125, scalars: [{ buoyancy: 0 }] });
+  assert.deepEqual([sim.getStepParams().densityBuoyancy, sim.getStepParams().scalars[0].buoyancy], [-0.125, 0]);
+  sim.destroy();
+});
+
 test("emits and renders two colored smokes", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1, scalarCount: 2 });
   const renderer = sim.createRenderer();

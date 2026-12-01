@@ -112,6 +112,7 @@ void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
   std::copy(d.weather.wind, d.weather.wind + 2, p->wind);
   p->vorticityConfinement = d.vorticityConfinement;
   std::copy(d.scalars, d.scalars + DCGRID_MAX_SCALARS, p->scalars);
+  p->densityBuoyancy = d.densityBuoyancy;
   p->emitHeat = d.weather.emitHeat;
   p->emitRelativeHumidity = d.weather.emitRelativeHumidity;
   p->pressureSmoothing = d.pressureSmoothing;

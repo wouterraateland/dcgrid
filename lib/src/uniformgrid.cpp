@@ -77,6 +77,7 @@ void UniformGrid::recordStep() {
   // advectVelocity
   runLevel("advect_velocity", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[1], 0, 12ull * numCells_);
+  if (smokeBuoyancy()) runLevel("apply_smoke_buoyancy", 0, {0});
   if (desc_.vorticityConfinement > 0) {
     phase.emplace("vorticity confinement");
     runLevel("calc_vorticity", 0, {0});

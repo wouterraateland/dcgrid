@@ -104,6 +104,12 @@ typedef struct DCGridFace {
 typedef struct DCGridScalar {
   /** Fraction that fades per second, as DCGridDesc.densityDissipation. */
   float dissipation;
+  /**
+   * Upward acceleration in m/s² per unit of the field (along the domain's +y). A temperature is a
+   * field with buoyancy > 0, holding the difference from the ambient air in kelvin (walls and the
+   * initial air hold 0): β in the Fedkiw smoke model's lift β (T - T_ambient).
+   */
+  float buoyancy;
 } DCGridScalar;
 
 /** Extensions (DCGridDesc.extensions). */
@@ -168,6 +174,12 @@ typedef struct DCGridDesc {
    */
   float vorticityConfinement;
   /**
+   * Upward acceleration in m/s² per unit of density (along the domain's +y; negative sinks): -α in
+   * the Fedkiw smoke model's buoyancy -α ρ + β (T - T_ambient). The extra scalar fields have their
+   * own (DCGridScalar.buoyancy).
+   */
+  float densityBuoyancy;
+  /**
    * Extra scalar fields advected besides the density (0 to DCGRID_MAX_SCALARS; fixed at creation):
    * several smokes, a dye, a temperature. Scalar sources add to them (dcgridSetSourceField), inflow
    * faces bring them in (DCGridFace.scalars), walls hold 0 and outflow faces let them continue. The
@@ -216,6 +228,7 @@ typedef struct DCGridStepParams {
   float densityDissipation;
   float vorticityConfinement;
   DCGridScalar scalars[DCGRID_MAX_SCALARS];
+  float densityBuoyancy;
 } DCGridStepParams;
 
 void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* params);

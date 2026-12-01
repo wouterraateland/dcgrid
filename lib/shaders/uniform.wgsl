@@ -142,6 +142,15 @@ fn advect_density(@builtin(global_invocation_id) g: vec3u) {
   temp[idx] = advectDensity(back) * params.densityDecay;
 }
 
+// Buoyancy of the density and the extra scalar fields
+@compute @workgroup_size(8, 8, 4)
+fn apply_smoke_buoyancy(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let i = idx3(p.x, p.y, p.z);
+  velocity[3u * i + 1u] += params.dt * smokeLift(density[i], i);
+}
+
 // Extra scalar fields args.a to args.a + args.b - 1 (at most 3) into the temporary buffer
 @compute @workgroup_size(8, 8, 4)
 fn advect_scalars(@builtin(global_invocation_id) g: vec3u) {

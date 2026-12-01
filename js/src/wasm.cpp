@@ -64,13 +64,16 @@ void facesFromJson(const json& j, DCGridFace* faces) {
 
 json scalarsToJson(const DCGridScalar* scalars) {
   json out = json::array();
-  for (int i = 0; i < DCGRID_MAX_SCALARS; i++) out.push_back({{"dissipation", scalars[i].dissipation}});
+  for (int i = 0; i < DCGRID_MAX_SCALARS; i++)
+    out.push_back({{"dissipation", scalars[i].dissipation}, {"buoyancy", scalars[i].buoyancy}});
   return out;
 }
 
 void scalarsFromJson(const json& j, DCGridScalar* scalars) {
-  for (size_t i = 0; i < DCGRID_MAX_SCALARS && i < j.size(); i++)
+  for (size_t i = 0; i < DCGRID_MAX_SCALARS && i < j.size(); i++) {
     if (j[i].contains("dissipation")) scalars[i].dissipation = j[i]["dissipation"];
+    if (j[i].contains("buoyancy")) scalars[i].buoyancy = j[i]["buoyancy"];
+  }
 }
 
 json descToJson(const DCGridDesc& d) {
@@ -87,6 +90,7 @@ json descToJson(const DCGridDesc& d) {
             {"pressureCoarseSmoothing", d.pressureCoarseSmoothing},
             {"densityDissipation", d.densityDissipation},
             {"vorticityConfinement", d.vorticityConfinement},
+            {"densityBuoyancy", d.densityBuoyancy},
             {"scalarCount", d.scalarCount},
             {"scalars", scalarsToJson(d.scalars)}};
   if (d.extensions & DCGRID_EXTENSION_WEATHER)
@@ -115,6 +119,7 @@ DCGridDesc descFromJson(const json& j) {
   if (j.contains("pressureCoarseSmoothing")) d.pressureCoarseSmoothing = j["pressureCoarseSmoothing"];
   if (j.contains("densityDissipation")) d.densityDissipation = j["densityDissipation"];
   if (j.contains("vorticityConfinement")) d.vorticityConfinement = j["vorticityConfinement"];
+  if (j.contains("densityBuoyancy")) d.densityBuoyancy = j["densityBuoyancy"];
   if (j.contains("scalarCount")) d.scalarCount = j["scalarCount"];
   if (j.contains("scalars")) scalarsFromJson(j["scalars"], d.scalars);
   if (j.contains("weather") && !j["weather"].is_null()) {
@@ -283,6 +288,7 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
                {"pressureSmoothing", p.pressureSmoothing},
                {"pressureCoarseSmoothing", p.pressureCoarseSmoothing},
                {"densityDissipation", p.densityDissipation},
+               {"densityBuoyancy", p.densityBuoyancy},
                {"scalars", scalarsToJson(p.scalars)}});
 }
 
@@ -304,6 +310,7 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, c
     if (j.contains("pressureCoarseSmoothing")) p.pressureCoarseSmoothing = j["pressureCoarseSmoothing"];
     if (j.contains("densityDissipation")) p.densityDissipation = j["densityDissipation"];
     if (j.contains("scalars")) scalarsFromJson(j["scalars"], p.scalars);
+    if (j.contains("densityBuoyancy")) p.densityBuoyancy = j["densityBuoyancy"];
     return dcgridSetStepParams(sim, &p);
   });
 }

@@ -430,6 +430,7 @@ void AdaptiveGrid::recordStep() {
     run("apply_sources", M_);
   }
   advectVelocity();
+  if (smokeBuoyancy()) run("apply_smoke_buoyancy", M_);
   confineVorticity();
   adaptTopology();
   project();
@@ -460,6 +461,7 @@ void AdaptiveGrid::weatherStep() {
   run("apply_emission", M);
   advectVelocity();
   run("apply_buoyancy", M);
+  if (smokeBuoyancy()) run("apply_smoke_buoyancy", M);
   confineVorticity();
   adaptTopology();
   project();

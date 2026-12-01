@@ -808,6 +808,60 @@ void testScalars(const Device& gpu, DCGridGrid grid) {
          "too many scalar fields are rejected");
 }
 
+void testBuoyancy(const Device& gpu, DCGridGrid grid) {
+  std::printf("Buoyancy (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  DCGridSimulation* sim = smallSim(gpu, grid, 64, [](DCGridDesc& d) { d.scalarCount = 1; });
+  const uint32_t n = 32;
+  Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+  Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
+  // Vertical velocity just above the source, and the height of the field's centroid in texels
+  auto rise = [&](DCGridField field) {
+    const auto v = sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4);
+    const auto f = sample(gpu, sim, field, scalar, 1);
+    double mass = 0, height = 0;
+    for (size_t i = 0; i < f.size(); i++) {
+      mass += f[i];
+      height += f[i] * double((i / n) % n);
+    }
+    const double above = v[4 * ((size_t(n / 2) * n + 10) * n + n / 2) + 1];
+    return std::pair{above, mass > 0 ? height / mass : 0.};
+  };
+  auto run = [&](float densityBuoyancy, float heatBuoyancy) {
+    DCGridStepParams p;
+    dcgridGetStepParams(sim, &p);
+    p.densityBuoyancy = densityBuoyancy;
+    p.scalars[0].buoyancy = heatBuoyancy;
+    check(dcgridSetStepParams(sim, &p));
+    check(dcgridReset(sim));
+    waitReady(gpu, sim);
+    steps(gpu, sim, 12);
+  };
+  // A heat source alone (10 K/s into scalar field 0) low in the domain
+  const std::vector<float> heat(8, 10);
+  DCGridHostVolume v{{2, 2, 2}, 1, heat.data()};
+  const DCGridPlacement low = box(3200, 1200, 3200, 1200);
+  check(dcgridSetSource(sim, 0, &v, &low));
+  check(dcgridSetSourceField(sim, 0, 1));
+  run(0, 0);
+  const auto [still, stay] = rise(DCGridField(DCGRID_FIELD_SCALAR_0));
+  expect(std::abs(still) < 1e-6, "without buoyancy the heat does not move the air");
+  run(0, .2f);
+  const auto [up, height] = rise(DCGridField(DCGRID_FIELD_SCALAR_0));
+  expect(up > 1 && height > stay + .5, "a heat source alone makes a rising plume (v.y " + std::to_string(up) +
+                                         " m/s above it; heat centroid at texel " + std::to_string(height) +
+                                         ", " + std::to_string(stay) + " without buoyancy)");
+  // Heavy smoke sinks
+  check(dcgridSetSourceField(sim, 0, 0));
+  run(-.2f, 0);
+  const auto [down, rho] = rise(DCGRID_FIELD_DENSITY);
+  expect(rho < stay - .5, "density with negative buoyancy sinks (centroid at texel " + std::to_string(rho) + ")");
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  p.densityBuoyancy = NAN;
+  expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "non-finite buoyancy is rejected");
+  dcgridDestroy(sim);
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -853,6 +907,8 @@ int runSelfTest() {
     testVorticityConfinement(gpu, DCGRID_GRID_UNIFORM);
     testScalars(gpu, DCGRID_GRID_ADAPTIVE);
     testScalars(gpu, DCGRID_GRID_UNIFORM);
+    testBuoyancy(gpu, DCGRID_GRID_ADAPTIVE);
+    testBuoyancy(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
     testErrors(gpu);

@@ -36,8 +36,11 @@ void validateDesc(const DCGridDesc& d) {
   if (!(d.vorticityConfinement >= 0) || !std::isfinite(d.vorticityConfinement))
     fail("Vorticity confinement is zero or positive");
   if (d.scalarCount > DCGRID_MAX_SCALARS) fail("At most " + std::to_string(DCGRID_MAX_SCALARS) + " extra scalar fields");
-  for (const DCGridScalar& s : d.scalars)
+  for (const DCGridScalar& s : d.scalars) {
     if (!(s.dissipation >= 0) || !std::isfinite(s.dissipation)) fail("Dissipation is zero or positive");
+    if (!std::isfinite(s.buoyancy)) fail("Buoyancy needs a finite number");
+  }
+  if (!std::isfinite(d.densityBuoyancy)) fail("Buoyancy needs a finite number");
   if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100) fail("At most 100 pressure iterations per level");
   if (d.extensions & ~uint32_t(DCGRID_EXTENSION_WEATHER)) fail("Unknown extension");
   if ((d.extensions & DCGRID_EXTENSION_WEATHER) && d.grid != DCGRID_GRID_ADAPTIVE)
@@ -56,11 +59,12 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
     faceValue[4 * f + 3] = d.faces[f].density;
     for (int i = 0; i < DCGRID_MAX_SCALARS; i++) faceScalars[4 * f + i] = d.faces[f].scalars[i];
   }
-  std::array<float, 4> scalarDecay{};
+  std::array<float, 4> scalarDecay{}, scalarBuoyancy{};
   std::array<float, 4 * DCGRID_MAX_SCALARS> scalarColors{};
   uint32_t renderScalars = 0;
   for (uint32_t i = 0; i < DCGRID_MAX_SCALARS; i++) {
     scalarDecay[i] = float(std::exp(-double(d.scalars[i].dissipation) * d.dt));
+    if (i < d.scalarCount) scalarBuoyancy[i] = d.scalars[i].buoyancy;
     for (int c = 0; c < 4; c++) scalarColors[4 * i + c] = r.scalarColors[i][c];
     if (i < d.scalarCount && r.scalarColors[i][3] > 0) renderScalars |= 1u << i;
   }
@@ -99,6 +103,8 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"faceScalars", faceScalars},
       {"scalarCount", d.scalarCount},
       {"scalarDecay", scalarDecay},
+      {"scalarBuoyancy", scalarBuoyancy},
+      {"densityBuoyancy", d.densityBuoyancy},
       {"scalarColors", scalarColors},
       {"renderScalars", renderScalars},
       {"sourceField", scene.sourceField},

@@ -33,6 +33,9 @@ struct Params {
   scalarCount: u32,
   renderScalars: u32,
   scalarDecay: vec4f,
+  // Buoyancy: upward acceleration (m/s²) per unit of each extra scalar field and of the density
+  scalarBuoyancy: vec4f,
+  densityBuoyancy: f32,
   faceScalars: array<vec4f, 6>,
   scalarColors: array<vec4f, 4>,
   // Weather extension: 0 or 1
@@ -385,6 +388,13 @@ fn densityBndCond(q: f32, x: i32, y: i32, z: i32, scale: i32) -> f32 {
     case FACE_OUTFLOW, FACE_WIND: { return q; }
     default: { return 0.0; }
   }
+}
+
+// Upward acceleration of a cell from the density and the extra scalar fields (buoyancy)
+fn smokeLift(density: f32, i: u32) -> f32 {
+  var a = params.densityBuoyancy * density;
+  for (var k = 0u; k < params.scalarCount; k++) { a += params.scalarBuoyancy[k] * scalarAt(k, i); }
+  return a;
 }
 
 // Extra scalar field k next to a cell (walls hold 0)

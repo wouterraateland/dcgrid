@@ -120,6 +120,12 @@ class FluidSimulation {
   virtual void prepareEmptySpace() = 0;
   virtual const GridTables* tables() const { return nullptr; }
 
+  /** The density or an extra scalar field has buoyancy (apply_smoke_buoyancy runs). */
+  bool smokeBuoyancy() const {
+    bool any = desc_.densityBuoyancy != 0;
+    for (uint32_t k = 0; k < desc_.scalarCount; k++) any |= desc_.scalars[k].buoyancy != 0;
+    return any;
+  }
   /** Recomputes what depends on the solids (fluidity; the render module's light volume). */
   void solidsChanged();
   /** Ready, or resetting with the reset commands recorded (the grid can take updates). */
