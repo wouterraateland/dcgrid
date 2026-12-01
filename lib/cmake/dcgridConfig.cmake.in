@@ -1,0 +1,6 @@
+# find_package(dcgrid): dcgrid::dcgrid_core (C API, preset scenes) and, when built with WebGPU,
+# dcgrid::dcgrid (WebGPU backend and render module). Link a WebGPU implementation (Dawn or
+# wgpu-native) yourself and make its webgpu/webgpu.h visible.
+@PACKAGE_INIT@
+include("${CMAKE_CURRENT_LIST_DIR}/dcgridTargets.cmake")
+check_required_components(dcgrid)

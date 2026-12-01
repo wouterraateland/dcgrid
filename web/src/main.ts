@@ -1,49 +1,61 @@
-// Port of main.cpp, simulation.cpp and simulation_ui.cpp
-import { DCGridSimulation } from "./dcgrid";
-import { initDevice } from "./gpu";
-import { applySceneDefaults, Criterion, defaultParams, packParams, RenderChannel, SCENES, setDomain, type CameraState, type SimParams, type Vec3 } from "./params";
-import blitCode from "./shaders/blit.wgsl?raw";
-import { createRenderLayouts, type FluidSimulation } from "./simulation";
-import { UniformGridSimulation } from "./uniformgrid";
+// The browser demo on the dcgrid package (js/): camera, input, the settings panel and the frame loop.
+import { DCGrid, type Camera, type Criterion, type RenderChannel, type RenderSettings, type Renderer, type SceneInfo, type Simulation, type Vec3 } from "dcgrid";
+import blitCode from "../../lib/shaders/blit.wgsl?raw";
 
-type GridType = "dcgrid" | "uniform";
+type GridType = "adaptive" | "uniform";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const settings = {
   scene: 0,
-  gridType: "dcgrid" as GridType,
+  grid: "adaptive" as GridType,
   uniformRes: 128,
   dcgridRes: 256,
   dcgridBlocks: 40000,
   renderScale: 0.5,
+  criterion: "vorticity" as Criterion,
+  solids: true,
+  // Step settings the panel changes (reset from the scene when it changes)
+  dt: 3,
+  wind: 0,
+  emission: 0,
 };
 
-const params: SimParams = defaultParams();
-applySceneDefaults(params, SCENES[settings.scene]);
-params.shadowSamples = 32;
+async function initDevice(): Promise<GPUDevice> {
+  if (!navigator.gpu) throw new Error("WebGPU is not available in this browser.");
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) throw new Error("No WebGPU adapter found.");
+  const device = await adapter.requestDevice({
+    requiredLimits: {
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      maxBufferSize: adapter.limits.maxBufferSize,
+      // The adaptive grid binds 9 storage buffers (most adapters support 10 or more)
+      maxStorageBuffersPerShaderStage: Math.min(10, adapter.limits.maxStorageBuffersPerShaderStage),
+    },
+  });
+  device.lost.then((info) => console.error("WebGPU device lost:", info.message));
+  device.addEventListener("uncapturederror", (e) => console.error((e as GPUUncapturedErrorEvent).error.message));
+  return device;
+}
 
 // ------------------------------------------------------------------ camera
 
 const camera = { target: [0, 0, 0] as Vec3, distance: 1, yaw: 0, pitch: 0 };
 
-/** Frames the scene's domain like loadScene in main.cpp. */
-function resetCamera() {
-  const scene = SCENES[settings.scene];
-  const domain = scene.shape.map((s) => s * 10000) as Vec3; // meters
+/** Frames the scene's domain like loadScene in the original main.cpp. */
+function frameScene(view: SceneInfo["view"]) {
+  const domain = view.shape.map((s) => s * 10000) as Vec3; // meters
   camera.target = [domain[0] / 2, domain[1] / 2, domain[2] / 2];
-  camera.distance = (scene.camera.zoom * Math.max(domain[0], domain[1])) / Math.sin((50 * Math.PI) / 180);
-  camera.yaw = scene.camera.yaw;
-  camera.pitch = scene.camera.pitch;
+  camera.distance = (view.zoom * Math.max(domain[0], domain[1])) / Math.sin((50 * Math.PI) / 180);
+  camera.yaw = view.yaw;
+  camera.pitch = view.pitch;
 }
-resetCamera();
 
 // Directional light: pitch -2.5, yaw -2.1 (main.cpp), pointing towards the sun
 const SUN_DIR: Vec3 = (() => {
   const p = -2.5,
     y = -2.1;
-  const view = [Math.cos(p) * Math.cos(y), Math.sin(p), Math.cos(p) * Math.sin(y)];
-  return view.map((c) => -c) as Vec3;
+  return [-Math.cos(p) * Math.cos(y), -Math.sin(p), -Math.cos(p) * Math.sin(y)];
 })();
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -53,32 +65,28 @@ const normalize = (a: Vec3): Vec3 => {
   return [a[0] / l, a[1] / l, a[2] / l];
 };
 
-function cameraState(width: number, height: number): CameraState {
+function cameraState(): Camera {
   const cp = Math.cos(camera.pitch);
   const offset: Vec3 = [cp * Math.sin(camera.yaw), Math.sin(camera.pitch), cp * Math.cos(camera.yaw)];
-  const eye: Vec3 = [
-    camera.target[0] + camera.distance * offset[0],
-    camera.target[1] + camera.distance * offset[1],
-    camera.target[2] + camera.distance * offset[2],
-  ];
+  const eye = camera.target.map((t, i) => t + camera.distance * offset[i]) as Vec3;
   const forward = normalize(sub(camera.target, eye));
   const right = normalize(cross(forward, [0, 1, 0]));
   const up = cross(right, forward);
-  return { eye, right, up, forward, sunDir: SUN_DIR, resolution: [width, height], fovScale: Math.sin((50 * Math.PI) / 180) };
+  return { eye, right, up, forward, sunDirection: SUN_DIR, fovScale: Math.sin((50 * Math.PI) / 180) };
 }
 
 // ------------------------------------------------------------------ app
 
 async function main() {
-  const device = await initDevice();
+  const [device, dcgrid] = await Promise.all([initDevice(), DCGrid.load()]);
   const canvas = $<HTMLCanvasElement>("canvas");
   const context = canvas.getContext("webgpu")!;
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: "opaque" });
 
-  const layouts = createRenderLayouts(device);
+  const render: RenderSettings = { ...dcgrid.defaults().render, shadowSamples: 32 };
 
-  // Blit pipeline
+  // Blit of the raymarched image over the background color
   const blitModule = device.createShaderModule({ code: blitCode });
   const blitPipeline = device.createRenderPipeline({
     layout: "auto",
@@ -90,8 +98,8 @@ async function main() {
   const backgroundBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   let outTexture: GPUTexture | null = null;
-  let outView: GPUTextureView;
   let blitBindGroup: GPUBindGroup;
+  let rendered = false;
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio, 2);
@@ -109,7 +117,6 @@ async function main() {
       format: "rgba8unorm",
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
     });
-    outView = outTexture.createView();
     blitBindGroup = device.createBindGroup({
       layout: blitPipeline.getBindGroupLayout(0),
       entries: [
@@ -118,78 +125,77 @@ async function main() {
         { binding: 2, resource: { buffer: backgroundBuffer } },
       ],
     });
+    rendered = false;
+    dirty = true;
   }
-  window.addEventListener("resize", resize);
-  resize();
 
   // ---------------------------------------------------------------- simulation lifecycle
 
-  let sim: FluidSimulation | null = null;
+  let sim: Simulation | null = null;
+  let renderer: Renderer | null = null;
   let paused = false;
   let iteration = 0;
-  let stepping: Promise<void> | null = null;
-  let building = false;
+  /** Steps submitted and not yet seen finished; the next step is recorded while one still runs. */
+  let submitted = 0;
   let stepsPerSecond = 0;
   let lastStepEnd = 0;
+  let dirty = true;
 
-  async function buildSimulation() {
-    building = true;
-    setStatus("Building simulation…");
-    await stepping;
-    const old = sim;
-    sim = null;
-    old?.destroy();
+  const isWeather = (scene: number) => !!dcgrid.describeScene(scene, 64).desc.weather;
+
+  function buildSimulation() {
+    renderer?.destroy();
+    sim?.destroy();
+    renderer = sim = null;
+    submitted = iteration = lastStepEnd = 0;
+    rendered = false;
+    dirty = true;
     try {
-      let s: FluidSimulation;
-      if (settings.gridType === "uniform") {
-        setDomain(params, SCENES[settings.scene], settings.uniformRes);
-        s = await UniformGridSimulation.create(device, params, layouts);
-      } else {
-        setDomain(params, SCENES[settings.scene], settings.dcgridRes);
-        s = await DCGridSimulation.create(device, params, settings.dcgridBlocks, layouts);
-      }
-      writeParams(s);
-      await s.reset();
-      sim = s;
-      iteration = 0;
-      dirty = true;
+      const resolution = settings.grid === "uniform" ? settings.uniformRes : settings.dcgridRes;
+      const scene = dcgrid.describeScene(settings.scene, resolution, {
+        grid: settings.grid,
+        maxBlocks: settings.dcgridBlocks,
+        criterion: settings.criterion,
+      });
+      sim = dcgrid.create(device, scene.desc);
+      applyScene();
+      applyStepSettings();
+      renderer = sim.createRenderer();
     } catch (e) {
       showError(e);
     }
-    building = false;
   }
 
-  function writeParams(s: FluidSimulation) {
-    const cam = cameraState(outTexture!.width, outTexture!.height);
-    device.queue.writeBuffer(s.paramsBuffer, 0, packParams(params, cam, s.tables));
-  }
-
-  function runStep() {
-    if (!sim || stepping || building) return;
-    const s = sim;
-    stepping = s
-      .step()
-      .then(() => {
-        iteration++;
-        dirty = true;
-        const now = performance.now();
-        if (lastStepEnd) stepsPerSecond = stepsPerSecond * 0.9 + (1000 / Math.max(1, now - lastStepEnd)) * 0.1;
-        lastStepEnd = now;
-      })
-      .catch(showError)
-      .finally(() => (stepping = null));
-  }
-
-  async function resetSimulation() {
-    if (!sim || building) return;
-    building = true;
-    await stepping;
-    writeParams(sim);
-    await sim.reset();
-    iteration = 0;
-    lastStepEnd = 0;
+  /** Uploads the scene's solids and inflow maps (from the current step parameters). */
+  function applyScene() {
+    if (!sim) return;
+    sim.applyScene(settings.scene);
+    if (!settings.solids) sim.setSolids(null);
     dirty = true;
-    building = false;
+  }
+
+  /** Copies the panel's step settings into the simulation (emission rebuilds the inflow maps). */
+  function applyStepSettings() {
+    if (!sim) return;
+    const p = sim.getStepParams();
+    let emissionChanged = false;
+    for (const face of Object.values(p.faces)) {
+      if (face.type !== "inflow") continue;
+      const v = Math.hypot(...face.velocity);
+      if (v > 0 && Math.abs(v - settings.emission) > 1e-3) {
+        face.velocity = face.velocity.map((c) => (c * settings.emission) / v) as Vec3;
+        emissionChanged = true;
+      }
+    }
+    sim.setStepParams({ dt: settings.dt, criterion: settings.criterion, wind: [settings.wind, p.wind[1]], faces: p.faces });
+    if (emissionChanged) applyScene();
+  }
+
+  function resetSimulation() {
+    if (!sim) return;
+    sim.reset().catch(showError);
+    submitted = iteration = lastStepEnd = 0;
+    dirty = true;
   }
 
   // ---------------------------------------------------------------- UI
@@ -202,42 +208,57 @@ async function main() {
   playButton.onclick = () => setPaused(!paused);
   $<HTMLButtonElement>("step").onclick = () => {
     setPaused(true);
-    runStep();
+    if (sim?.ready && submitted === 0) {
+      sim.step();
+      submitted++;
+    }
   };
   $<HTMLButtonElement>("reset").onclick = () => resetSimulation();
 
   const sceneSelect = $<HTMLSelectElement>("scene");
-  sceneSelect.innerHTML = SCENES.map((sc) => `<option value="${sc.id}">${sc.name}</option>`).join("");
-  sceneSelect.value = String(settings.scene);
+  sceneSelect.innerHTML = dcgrid.scenes.map((name, i) => `<option value="${i}">${name}</option>`).join("");
   const selectScene = (id: number) => {
     settings.scene = id;
     sceneSelect.value = String(id);
-    applySceneDefaults(params, SCENES[id]);
+    const scene = dcgrid.describeScene(id, 64);
+    settings.dt = scene.desc.dt;
+    settings.wind = scene.desc.weather?.wind[0] ?? 0;
+    const inflow = Object.values(scene.desc.faces).find((f) => f?.type === "inflow");
+    settings.emission = inflow?.velocity ? Math.hypot(...inflow.velocity) : 0;
+    Object.assign(render, {
+      solidColor: scene.render.solidColor,
+      solidColorTop: scene.render.solidColorTop,
+      solidColorHeight: scene.render.solidColorHeight,
+      sunColor: scene.render.sunColor,
+      ambientColor: scene.render.ambientColor,
+    });
     syncGridType();
-    syncSolids();
     syncEmission();
     syncDt();
     syncWind();
-    resetCamera();
+    syncColors();
+    frameScene(scene.view);
     buildSimulation();
   };
   sceneSelect.onchange = () => selectScene(Number(sceneSelect.value));
 
   const criterionSelect = $<HTMLSelectElement>("criterion");
-  criterionSelect.value = String(params.criterion);
-  criterionSelect.onchange = () => (params.criterion = Number(criterionSelect.value) as Criterion);
+  criterionSelect.value = settings.criterion;
+  criterionSelect.onchange = () => {
+    settings.criterion = criterionSelect.value as Criterion;
+    applyStepSettings();
+  };
 
   const gridType = $<HTMLSelectElement>("gridType");
   // Weather scenes need DCGrid's terrain surface buffer
   const syncGridType = () => {
-    const weather = !!SCENES[settings.scene].weather;
-    if (weather) settings.gridType = "dcgrid";
-    gridType.value = settings.gridType;
+    const weather = isWeather(settings.scene);
+    if (weather) settings.grid = "adaptive";
+    gridType.value = settings.grid;
     (gridType.querySelector('option[value="uniform"]') as HTMLOptionElement).disabled = weather;
   };
-  syncGridType();
   gridType.onchange = () => {
-    settings.gridType = gridType.value as GridType;
+    settings.grid = gridType.value as GridType;
     buildSimulation();
   };
 
@@ -246,12 +267,12 @@ async function main() {
     el.value = String(settings[key]);
     el.onchange = () => {
       settings[key] = Number(el.value);
-      if (settings.gridType === rebuildFor) buildSimulation();
+      if (settings.grid === rebuildFor) buildSimulation();
     };
   };
   bindSelect("uniformRes", "uniformRes", "uniform");
-  bindSelect("dcgridRes", "dcgridRes", "dcgrid");
-  bindSelect("dcgridBlocks", "dcgridBlocks", "dcgrid");
+  bindSelect("dcgridRes", "dcgridRes", "adaptive");
+  bindSelect("dcgridBlocks", "dcgridBlocks", "adaptive");
 
   const bindCheck = (id: string, get: () => boolean, set: (v: boolean) => void) => {
     const el = $<HTMLInputElement>(id);
@@ -259,10 +280,17 @@ async function main() {
     el.onchange = () => set(el.checked);
     return () => (el.checked = get());
   };
-  const syncSolids = bindCheck("solids", () => params.enableAdditionalSolids, (v) => (params.enableAdditionalSolids = v));
-  const syncRenderSolids = bindCheck("renderSolids", () => params.renderSolids, (v) => (params.renderSolids = v));
-  const syncShadows = bindCheck("renderShadows", () => params.renderShadows, (v) => (params.renderShadows = v));
-  bindCheck("renderPrecise", () => params.renderPrecise, (v) => (params.renderPrecise = v));
+  bindCheck(
+    "solids",
+    () => settings.solids,
+    (v) => {
+      settings.solids = v;
+      applyScene();
+    },
+  );
+  const syncRenderSolids = bindCheck("renderSolids", () => render.solids, (v) => (render.solids = v));
+  const syncShadows = bindCheck("renderShadows", () => render.shadows, (v) => (render.shadows = v));
+  bindCheck("renderPrecise", () => render.precise, (v) => (render.precise = v));
 
   const bindRange = (id: string, get: () => number, set: (v: number) => void, fmt: (v: number) => string) => {
     const el = $<HTMLInputElement>(id);
@@ -278,11 +306,15 @@ async function main() {
       out.textContent = fmt(get());
     };
   };
-  const syncDt = bindRange("dt", () => params.dt, (v) => (params.dt = v), (v) => `${v.toFixed(0)}s`);
-  const syncWind = bindRange("wind", () => params.windX, (v) => (params.windX = v), (v) => `${v.toFixed(0)} m/s`);
-  const syncEmission = bindRange("emission", () => params.velocityEmissionRate, (v) => (params.velocityEmissionRate = v), (v) => `${v.toFixed(0)} m/s`);
-  bindRange("aa", () => params.aaSamples, (v) => (params.aaSamples = v), (v) => `${v}×${v}`);
-  bindRange("shadowSamples", () => params.shadowSamples, (v) => (params.shadowSamples = v), (v) => `${v}`);
+  const step = (set: (v: number) => void) => (v: number) => {
+    set(v);
+    applyStepSettings();
+  };
+  const syncDt = bindRange("dt", () => settings.dt, step((v) => (settings.dt = Math.max(0.1, v))), (v) => `${v.toFixed(0)}s`);
+  const syncWind = bindRange("wind", () => settings.wind, step((v) => (settings.wind = v)), (v) => `${v.toFixed(0)} m/s`);
+  const syncEmission = bindRange("emission", () => settings.emission, step((v) => (settings.emission = v)), (v) => `${v.toFixed(0)} m/s`);
+  bindRange("aa", () => render.antialiasing, (v) => (render.antialiasing = v), (v) => `${v}×${v}`);
+  bindRange("shadowSamples", () => render.shadowSamples, (v) => (render.shadowSamples = v), (v) => `${v}`);
   bindRange(
     "renderScale",
     () => settings.renderScale,
@@ -294,23 +326,21 @@ async function main() {
   );
 
   const channelInputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="channel"]'));
-  const syncChannel = () => channelInputs.forEach((el) => (el.checked = Number(el.value) === params.renderChannel));
-  channelInputs.forEach((el) => (el.onchange = () => (params.renderChannel = Number(el.value))));
+  const syncChannel = () => channelInputs.forEach((el) => (el.checked = el.value === render.channel));
+  channelInputs.forEach((el) => (el.onchange = () => (render.channel = el.value as RenderChannel)));
   syncChannel();
 
-  const toHex = (c: Vec3) => "#" + c.map((x) => Math.round(x * 255).toString(16).padStart(2, "0")).join("");
+  const toHex = (c: Vec3) => "#" + c.map((x) => Math.round(Math.min(1, x) * 255).toString(16).padStart(2, "0")).join("");
   const fromHex = (h: string): Vec3 => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as Vec3;
-  for (const key of ["backgroundColor", "smokeColor", "sceneColor", "floorColor"] as const) {
-    const el = $<HTMLInputElement>(key);
-    el.value = toHex(params[key]);
-    el.oninput = () => (params[key] = fromHex(el.value));
-  }
+  const colorKeys = ["backgroundColor", "smokeColor", "solidColor", "floorColor"] as const;
+  const syncColors = () => colorKeys.forEach((key) => ($<HTMLInputElement>(key).value = toHex(render[key])));
+  for (const key of colorKeys) $<HTMLInputElement>(key).oninput = (e) => (render[key] = fromHex((e.target as HTMLInputElement).value));
 
-  // Keyboard (Simulation::handleInput)
+  // Keyboard
   const keys = new Set<string>();
   const setChannel = (c: RenderChannel, shadows: boolean) => {
-    params.renderChannel = c;
-    params.renderShadows = shadows;
+    render.channel = c;
+    render.shadows = shadows;
     syncChannel();
     syncShadows();
   };
@@ -322,22 +352,21 @@ async function main() {
       e.preventDefault();
       setPaused(!paused);
     } else if (k === "h") resetSimulation();
-    else if (k === "n" && !SCENES[settings.scene].weather) {
-      settings.gridType = settings.gridType === "dcgrid" ? "uniform" : "dcgrid";
-      gridType.value = settings.gridType;
+    else if (k === "n" && !isWeather(settings.scene)) {
+      settings.grid = settings.grid === "adaptive" ? "uniform" : "adaptive";
+      gridType.value = settings.grid;
       buildSimulation();
     } else if (k === "t") {
-      params.renderSolids = !params.renderSolids;
+      render.solids = !render.solids;
       syncRenderSolids();
-    } else if (k === "1") setChannel(RenderChannel.Fluid, true);
-    else if (k === "2") setChannel(RenderChannel.Density, false);
-    else if (k === "3") setChannel(RenderChannel.Velocity, false);
-    else if (k === "4") setChannel(RenderChannel.Fluidity, false);
-    else if (k === "5") setChannel(RenderChannel.Resolution, false);
+    } else if (k === "1") setChannel("fluid", true);
+    else if (k === "2") setChannel("density", false);
+    else if (k === "3") setChannel("velocity", false);
+    else if (k === "4") setChannel("fluidity", false);
+    else if (k === "5") setChannel("cell_size", false);
   });
   window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
   window.addEventListener("blur", () => keys.clear());
-  syncSolids();
 
   // Mouse orbit and zoom
   let drag: { x: number; y: number } | null = null;
@@ -362,7 +391,7 @@ async function main() {
   );
 
   function moveCamera(dtSec: number) {
-    const cam = cameraState(1, 1);
+    const cam = cameraState();
     const speed = camera.distance * 0.6 * dtSec;
     const move = (dir: Vec3, s: number) => dir.forEach((c, i) => (camera.target[i] += c * s));
     const flat = normalize([cam.forward[0], 0, cam.forward[2]]);
@@ -375,19 +404,11 @@ async function main() {
   // ---------------------------------------------------------------- loop
 
   const statsEl = $("stats");
-  let statusText = "";
-  function setStatus(s: string) {
-    statusText = s;
-  }
-  let rendering = false;
-  let debugSuspended = false;
-  let dirty = true;
-  let presentPending = false;
-  let lastViewKey = "";
   let renderFps = 0;
-  let lastPresent = performance.now();
-  let lightKey = "";
+  let lastRender = 0;
   let lastFrame = performance.now();
+  let lastKey = "";
+  let debugSuspended = false;
 
   function frame(now: number) {
     const dtSec = Math.min(0.1, (now - lastFrame) / 1000);
@@ -395,56 +416,52 @@ async function main() {
     moveCamera(dtSec);
     resize();
 
-    if (sim && !building) {
-      // Settings that affect lighting invalidate the light volume
-      const key = JSON.stringify(params);
-      if (key !== lightKey) {
-        lightKey = key;
-        sim.invalidateLight();
-        dirty = true;
+    try {
+      sim?.poll();
+      const error = sim?.error;
+      if (error) {
+        showError(error);
+        renderer?.destroy();
+        sim?.destroy();
+        renderer = sim = null;
       }
-      const viewKey = JSON.stringify([camera, canvas.width, canvas.height, outTexture!.width]);
-      if (viewKey !== lastViewKey) {
-        lastViewKey = viewKey;
-        dirty = true;
+      if (sim?.ready && !debugSuspended) {
+        for (const inFlight = sim.stepsInFlight; submitted > inFlight; submitted--) {
+          iteration++;
+          dirty = true;
+          if (lastStepEnd) stepsPerSecond = stepsPerSecond * 0.9 + (1000 / Math.max(1, now - lastStepEnd)) * 0.1;
+          lastStepEnd = now;
+        }
+        // Keep a second step queued so the GPU does not idle while the next one is recorded
+        if (!paused && submitted < 2) {
+          sim.step();
+          submitted++;
+        }
+        const key = JSON.stringify([camera, render, outTexture!.width, outTexture!.height]);
+        if (key !== lastKey) {
+          lastKey = key;
+          dirty = true;
+        }
+        // Only raymarch when something changed, and keep at most one raymarch in flight so the queue
+        // never backs up behind rendering
+        if (dirty && renderer?.ready && !renderer.busy) {
+          dirty = false;
+          renderer.render(cameraState(), render, outTexture!);
+          rendered = true;
+          renderFps = renderFps * 0.9 + (1000 / Math.max(1, now - lastRender)) * 0.1;
+          lastRender = now;
+        }
       }
-    }
-    if (sim && !building && !debugSuspended) {
-      if (!paused && !stepping) {
-        writeParams(sim);
-        runStep();
-      }
-      // Only raymarch when something changed (a step, the camera or a setting), and keep at most one
-      // raymarch in flight so the queue never backs up behind rendering
-      if (dirty && !rendering) {
-        dirty = false;
-        rendering = true;
-        writeParams(sim);
-        sim.render(outView, outTexture!.width, outTexture!.height);
-        device.queue.onSubmittedWorkDone().then(() => {
-          rendering = false;
-          presentPending = true;
-        });
-      }
+    } catch (e) {
+      showError(e);
     }
 
-    // Nothing new to show: leave the canvas as it is and let the GPU idle
-    if (!presentPending && !building) {
-      updateStats();
-      requestAnimationFrame(frame);
-      return;
-    }
-    presentPending = false;
-    const nowPresent = performance.now();
-    renderFps = renderFps * 0.9 + (1000 / Math.max(1, nowPresent - lastPresent)) * 0.1;
-    lastPresent = nowPresent;
-    device.queue.writeBuffer(backgroundBuffer, 0, new Float32Array([...params.backgroundColor, 1]));
-
+    device.queue.writeBuffer(backgroundBuffer, 0, new Float32Array([...render.backgroundColor, 1]));
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }],
     });
-    if (sim && !building) {
+    if (rendered) {
       pass.setPipeline(blitPipeline);
       pass.setBindGroup(0, blitBindGroup);
       pass.draw(3);
@@ -457,15 +474,26 @@ async function main() {
   }
 
   function updateStats() {
-    const lines =
-      building || !sim
-        ? [statusText]
-        : [
-            `${sim.name}`,
-            `Iteration ${iteration}${paused ? " (paused)" : ""}`,
-            `${renderFps.toFixed(0)} renders/s · ${paused ? 0 : stepsPerSecond.toFixed(1)} steps/s`,
-            ...sim.stats(),
-          ];
+    if (!sim || !sim.ready || !renderer?.ready) {
+      statsEl.textContent = sim ? "Building simulation…" : "";
+      return;
+    }
+    const s = sim.stats();
+    const lines = [
+      s.grid === "adaptive" ? "DCGrid (adaptive)" : "Uniform grid",
+      `Iteration ${iteration}${paused ? " (paused)" : ""}`,
+      `${renderFps.toFixed(0)} renders/s · ${paused ? 0 : stepsPerSecond.toFixed(1)} steps/s`,
+    ];
+    if (s.grid === "uniform") {
+      lines.push(`Cells: ${s.size.join("×")} = ${(s.cells / 1e6).toFixed(2)}M`, `Multigrid levels: ${s.levels}`);
+    } else {
+      lines.push(
+        `Domain: ${s.size.join("×")} (finest level)`,
+        `Blocks: ${s.blocks} (${(s.cells / 1e6).toFixed(2)}M cells)`,
+        `Last moved / refined: ${s.moved} / ${s.refined} blocks`,
+        ...s.levelBlocks.map((b, l) => `L${l} (${1 << l}×): ${b} / ${s.levelMaxBlocks[l]} blocks`),
+      );
+    }
     statsEl.textContent = lines.join("\n");
   }
 
@@ -474,18 +502,22 @@ async function main() {
     Object.assign(window, {
       __dcgrid: {
         device,
-        params,
+        dcgrid,
+        render,
+        settings,
         get sim() {
           return sim;
         },
+        get renderer() {
+          return renderer;
+        },
         setPaused,
         suspend: (v: boolean) => (debugSuspended = v),
-        render: () => sim?.render(outView, outTexture!.width, outTexture!.height),
       },
     });
   }
 
-  await buildSimulation();
+  selectScene(settings.scene);
   requestAnimationFrame(frame);
 }
 

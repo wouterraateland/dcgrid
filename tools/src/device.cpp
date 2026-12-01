@@ -104,6 +104,7 @@ void Device::create(WGPUSurface surface) {
   device = d.device;
   queue = wgpuDeviceGetQueue(device);
 
+  ctx.instance = instance;
   ctx.device = device;
   ctx.queue = queue;
   ctx.timestamps = timestamps;

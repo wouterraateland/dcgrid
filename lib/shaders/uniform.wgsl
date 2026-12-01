@@ -103,6 +103,19 @@ fn set_fluidity(@builtin(global_invocation_id) g: vec3u) {
   fluidity[mipmapIdx(p.x, p.y, p.z, scale)] = getCellFluidity(p.x, p.y, p.z, scale);
 }
 
+// Source volumes: density and velocity rates per second at each cell's center
+@compute @workgroup_size(8, 8, 4)
+fn apply_sources(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let i = idx3(p.x, p.y, p.z);
+  density[i] += params.dt * sourceDensityAt(p.x, p.y, p.z, 1);
+  let v = params.dt * sourceVelocityAt(p.x, p.y, p.z, 1);
+  velocity[3u * i] += v.x;
+  velocity[3u * i + 1u] += v.y;
+  velocity[3u * i + 2u] += v.z;
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn advect_velocity(@builtin(global_invocation_id) g: vec3u) {
   if (!inDomain(g)) { return; }
@@ -265,10 +278,13 @@ fn apply_pressure(@builtin(global_invocation_id) g: vec3u) {
 }
 
 // Raymarch sampling (sampleCoarse / samplePrecise)
-fn sampleGrid(pos: vec3f) -> Aux {
+fn sampleGrid(pos: vec3f) -> Aux { return sampleGridMode(pos, params.renderPrecise != 0u); }
+
+// trilinear: interpolated; otherwise the value of the cell containing pos
+fn sampleGridMode(pos: vec3f, trilinear: bool) -> Aux {
   var aux: Aux;
   aux.scale = 1;
-  if (params.renderPrecise == 0u) {
+  if (!trilinear) {
     aux.ipos = clampPos(vec3i(floor(pos)));
     let i = idx3(aux.ipos.x, aux.ipos.y, aux.ipos.z);
     for (var k = 0u; k < 8u; k++) { aux.ci[k] = i; }

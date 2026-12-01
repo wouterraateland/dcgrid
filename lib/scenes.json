@@ -1,0 +1,75 @@
+[
+  {
+    "name": "Sphere obstacle",
+    "shape": [1, 2, 1],
+    "solid": { "type": "sphere", "center": [0.5, 0.45, 0.5], "radius": 2000 },
+    "faces": {
+      "-y": { "type": "inflow", "map": { "type": "disk", "radius": 750 }, "velocity": [0, 150, 0], "density": 0.002 }
+    },
+    "focus": [0.5, 0.45, 0.5, 0.2],
+    "camera": { "yaw": 0, "pitch": 0, "zoom": 1 },
+    "render": { "solidColor": [0.4196, 0.6392, 0.8] }
+  },
+  {
+    "name": "Open plume",
+    "shape": [1, 1, 1],
+    "faces": {
+      "-y": { "type": "inflow", "map": { "type": "disk", "radius": 750 }, "velocity": [0, 150, 0], "density": 0.002 }
+    },
+    "focus": [0.5, 0.3, 0.5, 0],
+    "camera": { "yaw": 0.5, "pitch": 0.25, "zoom": 1.1 }
+  },
+  {
+    "name": "Wind over hills",
+    "shape": [2, 0.5, 1],
+    "solid": { "type": "hills" },
+    "faces": {
+      "-x": { "type": "inflow", "map": { "type": "smoke_band" }, "velocity": [40, 0, 0], "density": 0.002 },
+      "+x": { "type": "outflow" },
+      "+y": { "type": "free_slip" },
+      "-z": { "type": "free_slip" },
+      "+z": { "type": "free_slip" }
+    },
+    "focus": [0.35, 0.15, 0.5, 0],
+    "camera": { "yaw": 0.75, "pitch": 0.45, "zoom": 0.85 },
+    "render": { "solidColor": [0.42, 0.55, 0.3], "solidColorTop": [0.698, 0.6196, 0.5294], "solidColorHeight": 0.45 }
+  },
+  {
+    "name": "Wildfire",
+    "shape": [1, 1, 1],
+    "dt": 1,
+    "weather": {
+      "terrain": "hill",
+      "ignite": true,
+      "wind": [2, 0],
+      "vorticityConfinement": 10,
+      "emitHeat": 2,
+      "emitRelativeHumidity": 0.1
+    },
+    "focus": [0.25, 0.15, 0.5, 0],
+    "camera": { "yaw": 0.6, "pitch": 0.35, "zoom": 0.9 },
+    "render": {
+      "sunColor": [0.9372549019607843, 0.6431372549019608, 0.23137254901960785],
+      "ambientColor": [0.45098039215686275, 0.45098039215686275, 0.4627450980392157]
+    }
+  },
+  {
+    "name": "Clouds over mountains",
+    "shape": [4, 1, 1],
+    "dt": 10,
+    "weather": {
+      "terrain": "mountain",
+      "ignite": false,
+      "wind": [5, 0],
+      "vorticityConfinement": 2,
+      "emitHeat": 4,
+      "emitRelativeHumidity": 0.7
+    },
+    "focus": [0.5, 0.2, 0.5, 0],
+    "camera": { "yaw": 0.55, "pitch": 0.4, "zoom": 0.6 },
+    "render": {
+      "sunColor": [1.4166666666666667, 1.2055555555555555, 0.9],
+      "ambientColor": [0.2549019607843137, 0.2980392156862745, 0.39215686274509803]
+    }
+  }
+]

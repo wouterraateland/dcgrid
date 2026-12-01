@@ -74,13 +74,13 @@ int mipmapCells2d(int w, int h) {
   return n;
 }
 
-std::vector<float> buildSurface(const WeatherSettings& w, int gx, int gz, int d) {
+std::vector<float> buildSurface(const DCGridWeather& w, int gx, int gz, int d) {
   const int mip = mipmapCells2d(gx, gz);
   std::vector<float> data(size_t(S_FIELDS) * mip);
   auto field = [&](int f) { return data.data() + size_t(f) * mip; };
   const double f128 = 128.0 / d;  // cells at d = 128 per cell
   const double rdx128 = 128.0 / 10000;
-  const bool mountain = w.terrain == WeatherSettings::Terrain::Mountain;
+  const bool mountain = w.terrain == DCGRID_TERRAIN_MOUNTAIN;
 
   // Height map [m]
   float* height = field(S_HEIGHT);

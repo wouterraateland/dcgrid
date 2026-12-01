@@ -37,6 +37,12 @@ struct RenderOptions {
 /** Offline rendering (dcgrid --render): runs a scene and writes frames to PNG files. */
 int runRender(const RenderOptions& options);
 
+/** dcgrid --golden <dir> [--update]: compares preset renders with reference PNGs; returns the exit code. */
+int runGolden(const std::string& dir, bool update);
+
+/** dcgrid --selftest: checks the public API numerically; returns the exit code. */
+int runSelfTest();
+
 /** Writes an rgba8 texture as a PNG file. */
 struct Texture;
 struct GpuContext;

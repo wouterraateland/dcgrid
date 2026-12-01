@@ -1,0 +1,69 @@
+// Shared implementation of the C API (include/dcgrid/dcgrid.h): the backend interface behind the
+// opaque DCGridSimulation, and error handling.
+#pragma once
+
+// By path: in the CUDA build, dcgrid/dcgrid.h also names the CUDA grid (cuda/src/dcgrid/dcgrid.h)
+#include "../include/dcgrid/dcgrid.h"
+
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+/** A simulation backend (WebGPU or CUDA). */
+struct DCGridSimulation {
+  virtual ~DCGridSimulation() = default;
+  virtual void poll() = 0;
+  virtual bool ready() const = 0;
+  /** The error that stopped the simulation, or empty. */
+  virtual std::string error() const = 0;
+  virtual void reset() = 0;
+  /** Records and submits a step; false if not ready. */
+  virtual bool step() = 0;
+  virtual uint32_t stepsInFlight() = 0;
+  virtual const DCGridDesc& desc() const = 0;
+  virtual void setStepParams(const DCGridStepParams& params) = 0;
+  virtual void setSolids(const DCGridHostVolume* sdf) = 0;
+  virtual void setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity) = 0;
+  virtual void setInflowMap(uint32_t face, const float* values) = 0;
+  virtual void stats(DCGridStats& stats) const = 0;
+};
+
+/** The backend does not implement a feature (DCGRID_ERROR_UNSUPPORTED). */
+struct Unsupported : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+/** Not ready yet (DCGRID_ERROR_NOT_READY). */
+struct NotReady : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+void setLastError(const std::string& message);
+
+/** Runs f, turning exceptions into a result and the last error. */
+template <typename F>
+DCGridResult guard(F&& f) {
+  try {
+    f();
+    return DCGRID_SUCCESS;
+  } catch (const std::invalid_argument& e) {
+    setLastError(e.what());
+    return DCGRID_ERROR_INVALID_ARGUMENT;
+  } catch (const Unsupported& e) {
+    setLastError(e.what());
+    return DCGRID_ERROR_UNSUPPORTED;
+  } catch (const NotReady& e) {
+    setLastError(e.what());
+    return DCGRID_ERROR_NOT_READY;
+  } catch (const std::exception& e) {
+    setLastError(e.what());
+    return DCGRID_ERROR_DEVICE;
+  }
+}
+
+/** Throws if a nested API call failed (keeping its message). */
+void checked(DCGridResult result);
+
+/** The preset scenes (scenes.json). */
+const std::vector<nlohmann::json>& scenes();

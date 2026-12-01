@@ -18,10 +18,8 @@
 #include <stb_image_write.h>
 
 #include "camera.h"
-#include "dcgrid.h"
 #include "device.h"
-#include "simulation.h"
-#include "uniformgrid.h"
+#include "session.h"
 
 #ifdef __APPLE__
 #include <objc/message.h>
@@ -78,26 +76,48 @@ Stats stats(std::vector<double> v) {
   return {at(0.5), at(0.1), at(0.9)};
 }
 
-CameraState camera(const Scene& scene, uint32_t w, uint32_t h) { return cameraState(frameScene(scene), w, h); }
-
 const std::vector<Config> CONFIGS = {
     {"Sphere, DCGrid 256 (40k blocks)", 0, true, 256, 40000},
     {"Sphere, uniform 128", 0, false, 128, 0},
     {"Clouds, DCGrid 256 (40k blocks)", 4, true, 256, 40000},
 };
 
-SimParams benchmarkParams(const Scene& scene, int resolution) {
-  SimParams params;
-  applySceneDefaults(params, scene);
-  params.shadowSamples = 32;
-  setDomain(params, scene, resolution);
-  return params;
+/** A configuration's session, built and reset (blocking), with 32 shadow samples. */
+std::unique_ptr<Session> createSession(const Device& gpu, uint32_t scene, bool dcgrid, uint32_t resolution,
+                                       uint32_t blocks) {
+  SessionOptions o;
+  o.scene = scene;
+  o.grid = dcgrid ? DCGRID_GRID_ADAPTIVE : DCGRID_GRID_UNIFORM;
+  o.resolution = resolution;
+  o.blocks = blocks;
+  auto session = std::make_unique<Session>(gpu, o);
+  session->settings.shadowSamples = 32;
+  return session;
 }
 
-std::unique_ptr<FluidSimulation> createSimulation(const GpuContext& ctx, const RenderLayouts& layouts, bool dcgrid,
-                                                  const SimParams& params, uint32_t blocks) {
-  if (dcgrid) return std::make_unique<DCGridSimulation>(ctx, layouts, params, blocks);
-  return std::make_unique<UniformGridSimulation>(ctx, layouts, params);
+std::string statsLine(DCGridSimulation* sim) {
+  DCGridStats s;
+  dcgridGetStats(sim, &s);
+  char line[256];
+  std::string out;
+  if (s.grid == DCGRID_GRID_UNIFORM) {
+    std::snprintf(line, sizeof line, " Cells: %u×%u×%u = %.2fM; Multigrid levels: %u;", s.size[0], s.size[1], s.size[2],
+                  s.cells / 1e6, s.levels);
+    return line;
+  }
+  std::snprintf(line, sizeof line, " Domain: %u×%u×%u; Blocks: %u (%.2fM cells); Last moved / refined: %u / %u;",
+                s.size[0], s.size[1], s.size[2], s.blocks, s.cells / 1e6, s.moved, s.refined);
+  out = line;
+  for (uint32_t l = 0; l < s.levels; l++) {
+    std::snprintf(line, sizeof line, " L%u (%u×): %u / %u blocks;", l, 1u << l, s.levelBlocks[l], s.levelMaxBlocks[l]);
+    out += line;
+  }
+  return out;
+}
+
+Texture renderTarget(const GpuContext& ctx, uint32_t w, uint32_t h) {
+  return Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, {w, h, 1},
+                 WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc);
 }
 
 double mean(const std::vector<double>& v) {
@@ -170,7 +190,7 @@ void printCpuProfile() {
  * settings, and GPU time per phase and per command from timestamp queries. Each configuration runs
  * in two short bursts (steps, renders) separated by a cooldown.
  */
-int runProfile(const Device& gpu, const RenderLayouts& layouts, const BenchmarkOptions& options) {
+int runProfile(const Device& gpu, const BenchmarkOptions& options) {
   const GpuContext& ctx = gpu.ctx;
   const uint32_t W = 1280, H = 720;
   std::printf("Profile on %s: %d steps and %d renders (%ux%u) per measurement, %.0f s cooldown before each burst\n",
@@ -178,30 +198,24 @@ int runProfile(const Device& gpu, const RenderLayouts& layouts, const BenchmarkO
   if (!ctx.timestamps) std::printf("Warning: the device has no timestamp queries; GPU times are missing\n");
   std::fflush(stdout);
 
-  const WGPUTextureUsage usage =
-      WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc;
-  Texture out(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, {W, H, 1}, usage);
-  Texture half(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, {W / 2, H / 2, 1}, usage);
+  Texture out = renderTarget(ctx, W, H);
+  Texture half = renderTarget(ctx, W / 2, H / 2);
   for (size_t ci = 0; ci < CONFIGS.size(); ci++) {
     if (options.config >= 0 && size_t(options.config) != ci) continue;
     const Config& config = CONFIGS[ci];
-    const Scene& scene = SCENES[config.scene];
-    SimParams params = benchmarkParams(scene, config.resolution);
-    const CameraState cam = camera(scene, W, H);
-    CameraState camHalf = camera(scene, W / 2, H / 2);
-
-    std::printf("\n## %s\n\nDomain %d×%d×%d\n", config.name, params.gx, params.gy, params.gz);
     coolDown(options.cooldownSeconds);
-    auto sim = createSimulation(ctx, layouts, config.dcgrid, params, config.blocks);
-    sim->writeParams(params, cam);
-    sim->reset();
+    auto session = createSession(gpu, uint32_t(config.scene), config.dcgrid, uint32_t(config.resolution), config.blocks);
+    session->waitReady();
+    const DCGridCamera cam = cameraState(frameScene(session->view()));
+    DCGridStats grid;
+    dcgridGetStats(session->sim(), &grid);
+    std::printf("\n## %s\n\nDomain %u×%u×%u\n", config.name, grid.size[0], grid.size[1], grid.size[2]);
     Thermal thermal;
 
     // ---- burst 1: steps
     auto syncStep = [&] {
-      sim->writeParams(params, cam);
-      sim->step();
-      sim->waitIdle();
+      session->step();
+      session->waitIdle();
     };
     for (int i = 0; i < 10 && thermal.check(); i++) syncStep();
     std::vector<double> sync;
@@ -214,21 +228,19 @@ int runProfile(const Device& gpu, const RenderLayouts& layouts, const BenchmarkO
     auto t0 = Clock::now();
     int pipelined = 0;
     for (; pipelined < options.steps && thermal.check(); pipelined++) {
-      sim->writeParams(params, cam);
-      sim->step();
-      sim->stepping();  // runs completion callbacks (score readbacks)
+      session->step();
+      session->poll();  // runs completion callbacks (score readbacks)
     }
-    sim->waitIdle();
+    session->waitIdle();
     const double pipelinedMs = seconds(t0, Clock::now()) * 1000 / std::max(1, pipelined);
     // As the app runs: record the next step while at most one other is still running
     t0 = Clock::now();
     int overlapped = 0;
     for (; overlapped < options.steps && thermal.check(); overlapped++) {
-      while (sim->stepsInFlight() >= 2) std::this_thread::yield();
-      sim->writeParams(params, cam);
-      sim->step();
+      while (dcgridStepsInFlight(session->sim()) >= 2) std::this_thread::yield();
+      session->step();
     }
-    sim->waitIdle();
+    session->waitIdle();
     const double overlappedMs = seconds(t0, Clock::now()) * 1000 / std::max(1, overlapped);
     profiler.clear();
     profiler.enabled = true;
@@ -241,9 +253,7 @@ int runProfile(const Device& gpu, const RenderLayouts& layouts, const BenchmarkO
                 st.median, st.p10, st.p90, overlappedMs, pipelinedMs, pipelined);
     printGpuProfile("Step", "step", profiledSteps, st.median);
     printCpuProfile();
-    std::printf("\nGrid after the run:");
-    for (auto& line : sim->stats()) std::printf(" %s;", line.c_str());
-    std::printf(" thermal %s\n", thermalName(thermal.worst));
+    std::printf("\nGrid after the run:%s thermal %s\n", statsLine(session->sim()).c_str(), thermalName(thermal.worst));
     std::fflush(stdout);
     if (thermal.aborted) continue;
 
@@ -263,18 +273,18 @@ int runProfile(const Device& gpu, const RenderLayouts& layouts, const BenchmarkO
     };
     std::printf("\n| Render variant | ms median (p10–p90) |\n|---|---:|\n");
     double defaultRender = 0;
+    const DCGridRenderSettings base = session->settings;
     for (const RenderVariant& v : variants) {
-      SimParams p = params;
-      p.renderShadows = v.shadows;
-      p.renderPrecise = v.precise;
-      p.renderSolids = v.solids;
+      session->settings = base;
+      session->settings.shadows = v.shadows;
+      session->settings.precise = v.precise;
+      session->settings.solids = v.solids;
       std::vector<double> times;
       for (int i = 0; i < 2 + options.renders && thermal.check(); i++) {
         auto t = Clock::now();
-        if (v.light) sim->invalidateLight();
-        sim->writeParams(p, v.half ? camHalf : cam);
-        sim->render(v.half ? half : out);
-        sim->waitIdle();
+        if (v.light) dcgridRendererInvalidate(session->renderer());
+        session->render(cam, v.half ? half.texture : out.texture);
+        session->waitIdle();
         if (i >= 2) times.push_back(seconds(t, Clock::now()));
       }
       const Stats r = stats(times);
@@ -285,11 +295,11 @@ int runProfile(const Device& gpu, const RenderLayouts& layouts, const BenchmarkO
     profiler.clear();
     profiler.enabled = true;
     int profiledRenders = 0;
+    session->settings = base;
     for (; profiledRenders < options.renders && thermal.check(); profiledRenders++) {
-      sim->invalidateLight();
-      sim->writeParams(params, cam);
-      sim->render(out);
-      sim->waitIdle();
+      dcgridRendererInvalidate(session->renderer());
+      session->render(cam, out.texture);
+      session->waitIdle();
     }
     profiler.enabled = false;
     if (!options.dump.empty()) {
@@ -317,8 +327,7 @@ int runBenchmark(const BenchmarkOptions& options) {
   Device gpu;
   gpu.create();
   const GpuContext& ctx = gpu.ctx;
-  RenderLayouts layouts(ctx);
-  if (options.profile) return runProfile(gpu, layouts, options);
+  if (options.profile) return runProfile(gpu, options);
   const uint32_t W = 1280, H = 720;
 
   std::printf("Benchmark on %s: %d steps and %d renders (%ux%u) per run, %.0f s cooldown\n\n", gpu.adapterName.c_str(),
@@ -327,21 +336,17 @@ int runBenchmark(const BenchmarkOptions& options) {
   std::printf("|---|---:|---:|---:|---|\n");
   std::fflush(stdout);
 
-  Texture out(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, {W, H, 1},
-              WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding);
+  Texture out = renderTarget(ctx, W, H);
   for (size_t ci = 0; ci < CONFIGS.size(); ci++) {
     if (options.config >= 0 && size_t(options.config) != ci) continue;
     const Config& config = CONFIGS[ci];
     coolDown(options.cooldownSeconds);
-    const Scene& scene = SCENES[config.scene];
-    SimParams params = benchmarkParams(scene, config.resolution);
-    const CameraState cam = camera(scene, W, H);
-
+    // Build: from creation until the pipelines are compiled and the grid initialized
     auto t0 = Clock::now();
-    auto sim = createSimulation(ctx, layouts, config.dcgrid, params, config.blocks);
+    auto session = createSession(gpu, uint32_t(config.scene), config.dcgrid, uint32_t(config.resolution), config.blocks);
+    session->waitReady();
     const double build = seconds(t0, Clock::now());
-    sim->writeParams(params, cam);
-    sim->reset();
+    const DCGridCamera cam = cameraState(frameScene(session->view()));
 
     int worstThermal = thermalState();
     bool aborted = false;
@@ -350,7 +355,7 @@ int runBenchmark(const BenchmarkOptions& options) {
       for (int i = 0; i < warmup + count && !aborted; i++) {
         auto start = Clock::now();
         work();
-        sim->waitIdle();
+        session->waitIdle();
         if (i >= warmup) times.push_back(seconds(start, Clock::now()));
         if (i % 10 == 9) {
           worstThermal = std::max(worstThermal, thermalState());
@@ -360,16 +365,12 @@ int runBenchmark(const BenchmarkOptions& options) {
       }
       return times;
     };
-    auto steps = timed(options.steps, 10, [&] {
-      sim->writeParams(params, cam);
-      sim->step();
-    });
+    auto steps = timed(options.steps, 10, [&] { session->step(); });
     auto renders = timed(options.renders, 3, [&] {
-      sim->invalidateLight();
-      sim->writeParams(params, cam);
-      sim->render(out);
+      dcgridRendererInvalidate(session->renderer());
+      session->render(cam, out.texture);
     });
-    sim.reset();
+    session.reset();
 
     Stats st = stats(steps), r = stats(renders);
     std::printf("| %s | %.0f | %.2f (%.2f–%.2f) | %.2f (%.2f–%.2f) | %s%s |\n", config.name, build * 1000, st.median,
@@ -381,51 +382,34 @@ int runBenchmark(const BenchmarkOptions& options) {
 }
 
 int runRender(const RenderOptions& options) {
-  // Scene by index or by (case-insensitive) name prefix
-  const Scene* scene = nullptr;
-  auto lower = [](std::string s) {
-    for (char& c : s) c = char(std::tolower((unsigned char)c));
-    return s;
-  };
-  for (const Scene& s : SCENES)
-    if (std::to_string(s.id) == options.scene || lower(s.name).rfind(lower(options.scene), 0) == 0) {
-      scene = &s;
-      break;
-    }
-  if (!scene) throw std::runtime_error("Unknown scene " + options.scene);
-  if (scene->weather && !options.dcgrid) throw std::runtime_error(scene->name + " runs on DCGrid only");
-
+  const uint32_t scene = findScene(options.scene);
   Device gpu;
   gpu.create();
   const GpuContext& ctx = gpu.ctx;
-  RenderLayouts layouts(ctx);
-  SimParams params = benchmarkParams(*scene, options.resolution);
-  const CameraState cam = camera(*scene, options.width, options.height);
-  Texture out(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, {options.width, options.height, 1},
-              WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc);
+  Texture out = renderTarget(ctx, options.width, options.height);
 
   auto t0 = Clock::now();
-  auto sim = createSimulation(ctx, layouts, options.dcgrid, params, options.blocks);
-  sim->writeParams(params, cam);
-  sim->reset();
-  std::printf("%s on %s, %s: %d×%d×%d, built in %.0f ms\n", scene->name.c_str(), gpu.adapterName.c_str(), sim->name(),
-              params.gx, params.gy, params.gz, seconds(t0, Clock::now()) * 1000);
+  auto session = createSession(gpu, scene, options.dcgrid, uint32_t(options.resolution), options.blocks);
+  session->waitReady();
+  const DCGridCamera cam = cameraState(frameScene(session->view()));
+  DCGridStats grid;
+  dcgridGetStats(session->sim(), &grid);
+  std::printf("%s on %s, %s: %u×%u×%u, built in %.0f ms\n", dcgridSceneName(scene), gpu.adapterName.c_str(),
+              options.dcgrid ? "DCGrid (adaptive)" : "Uniform grid", grid.size[0], grid.size[1], grid.size[2],
+              seconds(t0, Clock::now()) * 1000);
   std::filesystem::create_directories(options.out);
 
   double stepSeconds = 0, renderSeconds = 0;
   int frames = 0;
   for (int i = 1; i <= options.steps; i++) {
     auto s0 = Clock::now();
-    sim->writeParams(params, cam);
-    sim->step();
-    sim->waitIdle();
+    session->step();
+    session->waitIdle();
     stepSeconds += seconds(s0, Clock::now());
     if ((options.every > 0 && i % options.every == 0) || i == options.steps) {
       auto r0 = Clock::now();
-      sim->invalidateLight();
-      sim->writeParams(params, cam);
-      sim->render(out);
-      sim->waitIdle();
+      session->render(cam, out.texture);
+      session->waitIdle();
       renderSeconds += seconds(r0, Clock::now());
       char name[32];
       std::snprintf(name, sizeof name, "%05d.png", i);

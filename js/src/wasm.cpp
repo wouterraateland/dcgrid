@@ -1,0 +1,298 @@
+// WebAssembly shim for the TypeScript wrapper (index.ts): descriptions and settings cross as JSON
+// (so the wrapper never mirrors C struct layouts), handles as pointers. Strings returned to JS are
+// malloc'd; the wrapper frees them.
+#include <dcgrid/render.h>
+#include <dcgrid/webgpu.h>
+#include <emscripten/emscripten.h>
+
+#include <cstdlib>
+#include <cstring>
+#include <nlohmann/json.hpp>
+#include <string>
+
+using nlohmann::json;
+
+namespace {
+const char* FACE_TYPES[] = {"no_slip", "free_slip", "inflow", "outflow"};
+const char* FACE_NAMES[] = {"-x", "+x", "-y", "+y", "-z", "+z"};
+const char* CRITERIA[] = {"static", "vorticity", "density"};
+const char* CHANNELS[] = {"fluid", "density", "velocity", "fluidity", "cell_size"};
+
+template <size_t N>
+uint32_t lookup(const char* (&names)[N], const std::string& name, const char* what) {
+  for (size_t i = 0; i < N; i++)
+    if (name == names[i]) return uint32_t(i);
+  throw std::invalid_argument(std::string("Unknown ") + what + " \"" + name + "\"");
+}
+
+template <size_t N>
+void readArray(const json& j, const char* key, float (&out)[N]) {
+  if (!j.contains(key)) return;
+  const json& a = j[key];
+  for (size_t i = 0; i < N && i < a.size(); i++) out[i] = a[i];
+}
+
+template <size_t N>
+json array(const float (&a)[N]) {
+  return std::vector<float>(a, a + N);
+}
+
+json facesToJson(const DCGridFace* faces) {
+  json out = json::object();
+  for (int f = 0; f < 6; f++)
+    out[FACE_NAMES[f]] = {{"type", FACE_TYPES[faces[f].type]},
+                          {"velocity", array(faces[f].velocity)},
+                          {"density", faces[f].density}};
+  return out;
+}
+
+void facesFromJson(const json& j, DCGridFace* faces) {
+  if (!j.is_object()) return;
+  for (int f = 0; f < 6; f++) {
+    if (!j.contains(FACE_NAMES[f])) continue;
+    const json& face = j[FACE_NAMES[f]];
+    if (face.contains("type")) faces[f].type = DCGridFaceType(lookup(FACE_TYPES, face["type"], "face type"));
+    readArray(face, "velocity", faces[f].velocity);
+    if (face.contains("density")) faces[f].density = face["density"];
+  }
+}
+
+json descToJson(const DCGridDesc& d) {
+  json j = {{"size", std::vector<uint32_t>(d.size, d.size + 3)},
+            {"cellSize", d.cellSize},
+            {"grid", d.grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform"},
+            {"maxBlocks", d.maxBlocks},
+            {"criterion", CRITERIA[d.criterion]},
+            {"focus", array(d.focus)},
+            {"densityScale", d.densityScale},
+            {"dt", d.dt},
+            {"faces", facesToJson(d.faces)}};
+  if (d.extensions & DCGRID_EXTENSION_WEATHER)
+    j["weather"] = {{"terrain", d.weather.terrain == DCGRID_TERRAIN_HILL ? "hill" : "mountain"},
+                    {"ignite", d.weather.ignite != 0},
+                    {"wind", array(d.weather.wind)},
+                    {"vorticityConfinement", d.weather.vorticityConfinement},
+                    {"emitHeat", d.weather.emitHeat},
+                    {"emitRelativeHumidity", d.weather.emitRelativeHumidity}};
+  return j;
+}
+
+DCGridDesc descFromJson(const json& j) {
+  DCGridDesc d;
+  dcgridDescDefaults(&d);
+  if (j.contains("size"))
+    for (int i = 0; i < 3; i++) d.size[i] = j["size"][i];
+  if (j.contains("cellSize")) d.cellSize = j["cellSize"];
+  if (j.contains("grid")) d.grid = j["grid"] == "uniform" ? DCGRID_GRID_UNIFORM : DCGRID_GRID_ADAPTIVE;
+  if (j.contains("maxBlocks")) d.maxBlocks = j["maxBlocks"];
+  if (j.contains("criterion")) d.criterion = DCGridCriterion(lookup(CRITERIA, j["criterion"], "criterion"));
+  readArray(j, "focus", d.focus);
+  if (j.contains("densityScale")) d.densityScale = j["densityScale"];
+  if (j.contains("dt")) d.dt = j["dt"];
+  if (j.contains("faces")) facesFromJson(j["faces"], d.faces);
+  if (j.contains("weather") && !j["weather"].is_null()) {
+    const json& w = j["weather"];
+    d.extensions |= DCGRID_EXTENSION_WEATHER;
+    if (w.contains("terrain")) d.weather.terrain = w["terrain"] == "mountain" ? DCGRID_TERRAIN_MOUNTAIN : DCGRID_TERRAIN_HILL;
+    if (w.contains("ignite")) d.weather.ignite = w["ignite"].get<bool>() ? 1 : 0;
+    readArray(w, "wind", d.weather.wind);
+    if (w.contains("vorticityConfinement")) d.weather.vorticityConfinement = w["vorticityConfinement"];
+    if (w.contains("emitHeat")) d.weather.emitHeat = w["emitHeat"];
+    if (w.contains("emitRelativeHumidity")) d.weather.emitRelativeHumidity = w["emitRelativeHumidity"];
+  }
+  return d;
+}
+
+json settingsToJson(const DCGridRenderSettings& s) {
+  return {{"channel", CHANNELS[s.channel]},
+          {"solids", s.solids != 0},
+          {"shadows", s.shadows != 0},
+          {"precise", s.precise != 0},
+          {"antialiasing", s.antialiasing},
+          {"shadowSamples", s.shadowSamples},
+          {"ambient", s.ambient},
+          {"backgroundColor", array(s.backgroundColor)},
+          {"floorColor", array(s.floorColor)},
+          {"smokeColor", array(s.smokeColor)},
+          {"solidColor", array(s.solidColor)},
+          {"solidColorTop", array(s.solidColorTop)},
+          {"solidColorHeight", s.solidColorHeight},
+          {"sunColor", array(s.sunColor)},
+          {"ambientColor", array(s.ambientColor)}};
+}
+
+DCGridRenderSettings settingsFromJson(const json& j) {
+  DCGridRenderSettings s;
+  dcgridRenderSettingsDefaults(&s);
+  if (j.contains("channel")) s.channel = DCGridRenderChannel(lookup(CHANNELS, j["channel"], "render channel"));
+  if (j.contains("solids")) s.solids = j["solids"].get<bool>();
+  if (j.contains("shadows")) s.shadows = j["shadows"].get<bool>();
+  if (j.contains("precise")) s.precise = j["precise"].get<bool>();
+  if (j.contains("antialiasing")) s.antialiasing = j["antialiasing"];
+  if (j.contains("shadowSamples")) s.shadowSamples = j["shadowSamples"];
+  if (j.contains("ambient")) s.ambient = j["ambient"];
+  readArray(j, "backgroundColor", s.backgroundColor);
+  readArray(j, "floorColor", s.floorColor);
+  readArray(j, "smokeColor", s.smokeColor);
+  readArray(j, "solidColor", s.solidColor);
+  readArray(j, "solidColorTop", s.solidColorTop);
+  if (j.contains("solidColorHeight")) s.solidColorHeight = j["solidColorHeight"];
+  readArray(j, "sunColor", s.sunColor);
+  readArray(j, "ambientColor", s.ambientColor);
+  return s;
+}
+
+char* toJs(const json& j) {
+  const std::string s = j.dump();
+  char* out = static_cast<char*>(std::malloc(s.size() + 1));
+  std::memcpy(out, s.c_str(), s.size() + 1);
+  return out;
+}
+
+/** Runs f, turning exceptions (bad JSON) into DCGRID_ERROR_INVALID_ARGUMENT. */
+thread_local std::string shimError;
+template <typename F>
+DCGridResult guarded(F&& f) {
+  try {
+    shimError.clear();
+    return f();
+  } catch (const std::exception& e) {
+    shimError = e.what();
+    return DCGRID_ERROR_INVALID_ARGUMENT;
+  }
+}
+
+WGPUInstance instance() {
+  static WGPUInstance i = wgpuCreateInstance(nullptr);
+  return i;
+}
+}  // namespace
+
+extern "C" {
+
+/** The instance imported devices hang off (it processes their callbacks). */
+EMSCRIPTEN_KEEPALIVE WGPUInstance dcgridJsInstance() { return instance(); }
+
+EMSCRIPTEN_KEEPALIVE const char* dcgridJsLastError() {
+  return shimError.empty() ? dcgridGetLastError() : shimError.c_str();
+}
+
+/** Returns the simulation, or null (see dcgridJsLastError). */
+EMSCRIPTEN_KEEPALIVE DCGridSimulation* dcgridJsCreate(WGPUDevice device, const char* desc) {
+  DCGridSimulation* sim = nullptr;
+  guarded([&] {
+    const DCGridDesc d = descFromJson(json::parse(desc));
+    return dcgridCreateWebGPU(instance(), device, &d, &sim);
+  });
+  return sim;
+}
+
+EMSCRIPTEN_KEEPALIVE char* dcgridJsDefaults() {
+  DCGridDesc d;
+  dcgridDescDefaults(&d);
+  DCGridRenderSettings s;
+  dcgridRenderSettingsDefaults(&s);
+  return toJs({{"desc", descToJson(d)}, {"render", settingsToJson(s)}});
+}
+
+/** {desc, view, render} of a preset scene, or null. `base` keeps grid, maxBlocks, criterion. */
+EMSCRIPTEN_KEEPALIVE char* dcgridJsDescribeScene(uint32_t scene, uint32_t resolution, const char* base) {
+  char* out = nullptr;
+  guarded([&] {
+    DCGridDesc d = descFromJson(json::parse(base));
+    DCGridSceneView view;
+    const DCGridResult r = dcgridSceneDescribe(scene, resolution, &d, &view);
+    if (r != DCGRID_SUCCESS) return r;
+    DCGridRenderSettings s;
+    dcgridRenderSettingsDefaults(&s);
+    dcgridSceneRenderSettings(scene, &s);
+    out = toJs({{"desc", descToJson(d)},
+                {"view", {{"shape", array(view.shape)}, {"yaw", view.yaw}, {"pitch", view.pitch}, {"zoom", view.zoom}}},
+                {"render", settingsToJson(s)}});
+    return DCGRID_SUCCESS;
+  });
+  return out;
+}
+
+EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  return toJs({{"dt", p.dt},
+               {"criterion", CRITERIA[p.criterion]},
+               {"focus", array(p.focus)},
+               {"densityScale", p.densityScale},
+               {"faces", facesToJson(p.faces)},
+               {"wind", array(p.wind)},
+               {"vorticityConfinement", p.vorticityConfinement},
+               {"emitHeat", p.emitHeat},
+               {"emitRelativeHumidity", p.emitRelativeHumidity}});
+}
+
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, const char* params) {
+  return guarded([&] {
+    DCGridStepParams p;
+    dcgridGetStepParams(sim, &p);
+    const json j = json::parse(params);
+    if (j.contains("dt")) p.dt = j["dt"];
+    if (j.contains("criterion")) p.criterion = DCGridCriterion(lookup(CRITERIA, j["criterion"], "criterion"));
+    readArray(j, "focus", p.focus);
+    if (j.contains("densityScale")) p.densityScale = j["densityScale"];
+    if (j.contains("faces")) facesFromJson(j["faces"], p.faces);
+    readArray(j, "wind", p.wind);
+    if (j.contains("vorticityConfinement")) p.vorticityConfinement = j["vorticityConfinement"];
+    if (j.contains("emitHeat")) p.emitHeat = j["emitHeat"];
+    if (j.contains("emitRelativeHumidity")) p.emitRelativeHumidity = j["emitRelativeHumidity"];
+    return dcgridSetStepParams(sim, &p);
+  });
+}
+
+EMSCRIPTEN_KEEPALIVE char* dcgridJsStats(DCGridSimulation* sim) {
+  DCGridStats s;
+  dcgridGetStats(sim, &s);
+  return toJs({{"grid", s.grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform"},
+               {"size", std::vector<uint32_t>(s.size, s.size + 3)},
+               {"blocks", s.blocks},
+               {"cells", s.cells},
+               {"levels", s.levels},
+               {"levelBlocks", std::vector<uint32_t>(s.levelBlocks, s.levelBlocks + s.levels)},
+               {"levelMaxBlocks", std::vector<uint32_t>(s.levelMaxBlocks, s.levelMaxBlocks + s.levels)},
+               {"moved", s.moved},
+               {"refined", s.refined},
+               {"steps", s.steps}});
+}
+
+/** kind 0: solids (sdf); 1: density source; 2: velocity source. data null removes it. */
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetVolume(DCGridSimulation* sim, int kind, uint32_t nx, uint32_t ny,
+                                                    uint32_t nz, uint32_t channels, const float* data,
+                                                    const float* otherData, uint32_t ox, uint32_t oy, uint32_t oz) {
+  DCGridHostVolume v{{nx, ny, nz}, channels, data};
+  const DCGridHostVolume* vp = data ? &v : nullptr;
+  if (kind == 0) return dcgridSetSolids(sim, vp);
+  // Sources are set together: `other` is the source of the other kind (kept as it was)
+  DCGridHostVolume o{{ox, oy, oz}, kind == 1 ? 4u : 1u, otherData};
+  const DCGridHostVolume* op = otherData ? &o : nullptr;
+  return kind == 1 ? dcgridSetSources(sim, vp, op) : dcgridSetSources(sim, op, vp);
+}
+
+EMSCRIPTEN_KEEPALIVE DCGridRenderer* dcgridJsCreateRenderer(DCGridSimulation* sim) {
+  DCGridRenderer* r = nullptr;
+  dcgridRendererCreate(sim, &r);
+  return r;
+}
+
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRender(DCGridRenderer* renderer, const float* camera, const char* settings,
+                                                 WGPUTexture target) {
+  return guarded([&] {
+    DCGridCamera c;
+    std::memcpy(c.eye, camera, 12);
+    std::memcpy(c.right, camera + 3, 12);
+    std::memcpy(c.up, camera + 6, 12);
+    std::memcpy(c.forward, camera + 9, 12);
+    c.fovScale = camera[12];
+    std::memcpy(c.sunDirection, camera + 13, 12);
+    const DCGridRenderSettings s = settingsFromJson(json::parse(settings));
+    return dcgridRender(renderer, &c, &s, target);
+  });
+}
+
+}  // extern "C"

@@ -26,16 +26,26 @@ inline std::string str(WGPUStringView s) {
 
 /** The device the library records into, provided by the host. */
 struct GpuContext {
+  WGPUInstance instance = nullptr;
   WGPUDevice device = nullptr;
   WGPUQueue queue = nullptr;
   /**
-   * Processes pending WebGPU callbacks (buffer maps, finished submissions). With `wait`, blocks
-   * until the GPU has finished the submitted work. On wgpu-native this is wgpuDevicePoll.
+   * Processes pending WebGPU callbacks (buffer maps, finished submissions, pipelines) without
+   * blocking. The library only calls this with wait = false; with wait = true (native tools only)
+   * it may block until the GPU has made progress.
    */
   std::function<void(bool wait)> poll;
   /** The device was created with the timestamp-query feature (for profiling). */
   bool timestamps = false;
+  /** The device's limits (zero: unknown, not checked). */
+  WGPULimits limits = WGPU_LIMITS_INIT;
 };
+
+/** Polls (blocking) until `done` returns true. Native tools only: a browser cannot block. */
+template <typename Done>
+void waitUntil(const GpuContext& ctx, Done done) {
+  while (!done()) ctx.poll(true);
+}
 
 /** Owning WebGPU handle (released on destruction). */
 template <typename T, void (*Release)(T)>
@@ -161,7 +171,8 @@ struct CpuTimer {
  * Records compute dispatches, copies and buffer writes into a command encoder and submits it. Each
  * dispatch gets its own small uniform (a dynamic offset into one buffer), like CUDA kernel launches
  * with by-value arguments. Buffer writes happen at their place in the command stream. Submissions
- * complete asynchronously; poll() runs their completion callbacks.
+ * complete asynchronously; poll() runs their completion callbacks. Never blocks: destroying a
+ * runner with work in flight is safe (pending callbacks only touch state they keep alive).
  */
 class Runner {
  public:
@@ -172,19 +183,25 @@ class Runner {
   /** Layout of @group(1): the dispatch arguments. */
   WGPUBindGroupLayout argsLayout() const { return argsLayout_; }
 
+  /** groups: bind groups from @group(2) on (null entries are skipped). */
   void dispatch(WGPUComputePipeline pipeline, WGPUBindGroup group0, std::array<uint32_t, 3> workgroups,
-                std::array<uint32_t, 4> args = {}, WGPUBindGroup group2 = nullptr, const char* label = "dispatch");
+                std::array<uint32_t, 4> args = {}, std::initializer_list<WGPUBindGroup> groups = {},
+                const char* label = "dispatch");
   void copy(const Buffer& src, uint64_t srcOffset, const Buffer& dst, uint64_t dstOffset, uint64_t size);
   /** Fills with a 32-bit value (zero by default). */
   void fill(const Buffer& buffer, uint64_t offset = 0, uint64_t size = WGPU_WHOLE_SIZE, uint32_t value = 0);
   /** Writes data at this point in the command stream. */
   void write(const Buffer& buffer, uint64_t offset, const void* data, uint64_t size);
+  /** True if commands were recorded since the last submit. */
+  bool recording() const { return encoder_ != nullptr; }
 
   /** Submits recorded commands; returns an id for done(), or 0 if nothing was recorded. */
   uint64_t submit(std::function<void()> onComplete = {});
   /** Runs completion callbacks of finished submissions. */
   void poll();
   bool done(uint64_t id);
+  bool idle() const { return inFlight_.empty(); }
+  /** Blocks until all submissions finished (native tools only). */
   void waitIdle();
 
  private:
@@ -192,7 +209,6 @@ class Runner {
   WGPUCommandEncoder encoder();
   WGPUComputePassEncoder pass();
   void endPass();
-  void finished(uint64_t id);
 
   const GpuContext& ctx_;
   WGPUCommandEncoder encoder_ = nullptr;
@@ -209,29 +225,42 @@ class Runner {
   WGPUQuerySet queries_ = nullptr;
   std::vector<Profiler::GpuSample> labels_;
 
-  std::vector<std::unique_ptr<Submission>> inFlight_;
+  std::vector<std::shared_ptr<Submission>> inFlight_;
   uint64_t nextId_ = 1;
   uint64_t completed_ = 0;
 };
 
 /**
- * Pipelines for every `@compute` entry point of a WGSL module, each with the layout `layoutFor`
- * returns. Throws with the compiler's message if the module or a pipeline is invalid.
+ * Pipelines being created asynchronously for the `@compute` entry points of a WGSL module that
+ * `include` accepts. Each gets the layout `layoutFor` returns. Callbacks keep this alive.
  */
-std::unordered_map<std::string, ComputePipeline> createComputePipelines(
-    const GpuContext& ctx, const std::string& source, const std::string& label,
-    const std::function<WGPUPipelineLayout(const std::string&)>& layoutFor);
+struct PipelineBuild {
+  std::unordered_map<std::string, ComputePipeline> pipelines;
+  int pending = 0;
+  /** The first pipeline error, or empty. */
+  std::string error;
+  /** Shader compiler errors with line numbers, or empty. */
+  std::string compilerErrors;
+  bool done() const { return pending == 0; }
+  bool failed() const { return !error.empty() || !compilerErrors.empty(); }
+  std::string message() const { return compilerErrors.empty() ? error : compilerErrors; }
+};
 
-/** Blocks (polling) until the buffer is mapped for reading; returns the mapped bytes. */
+std::shared_ptr<PipelineBuild> createComputePipelines(
+    const GpuContext& ctx, const std::string& source, const std::string& label,
+    const std::function<WGPUPipelineLayout(const std::string&)>& layoutFor,
+    const std::function<bool(const std::string&)>& include = {});
+
+/** Blocks (polling) until the buffer is mapped for reading; returns the mapped bytes. Native tools only. */
 const void* mapRead(const GpuContext& ctx, WGPUBuffer buffer, uint64_t offset, uint64_t size);
 
 /**
  * Checks a host struct layout against the device's shader compiler: a generated shader copies every
  * component of a uniform of `struct <name>` to a storage buffer, and the host checks it reads back
- * what it packed at the offsets it computed. Throws on a mismatch. Blocks.
+ * what it packed at the offsets it computed. Throws on a mismatch. Blocks (native tools only).
  */
 void checkStructLayout(const GpuContext& ctx, const StructLayout& layout, const std::string& source,
                        const std::string& name);
 
-/** Copies an rgba8 texture to the host (tightly packed rows). Blocks. */
+/** Copies an rgba8 texture to the host (tightly packed rows). Blocks (native tools only). */
 std::vector<uint8_t> readTexture(const GpuContext& ctx, const Texture& texture);

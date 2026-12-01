@@ -1,0 +1,145 @@
+// Runs the package on Dawn for Node (the `webgpu` package): scenes, building, stepping, field output,
+// sources, solids, errors and the render module.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { create, globals } from "webgpu";
+
+import { DCGrid, DCGridError } from "../dist/index.js";
+
+Object.assign(globalThis, globals);
+// Keep the GPU object alive: Dawn for Node frees its instance when it is garbage collected, even
+// while a device still processes events through it (a segmentation fault)
+const gpu = (globalThis.dcgridTestGpu = create([]));
+const adapter = await gpu.requestAdapter();
+const L = adapter.limits;
+const device = await adapter.requestDevice({
+  requiredLimits: {
+    maxStorageBuffersPerShaderStage: L.maxStorageBuffersPerShaderStage,
+    maxStorageBufferBindingSize: L.maxStorageBufferBindingSize,
+    maxBufferSize: L.maxBufferSize,
+  },
+});
+const dcgrid = await DCGrid.load();
+
+async function readVolume(texture, channels) {
+  const [w, h, d] = [texture.width, texture.height, texture.depthOrArrayLayers];
+  const row = 4 * channels * w, stride = Math.ceil(row / 256) * 256;
+  const buffer = device.createBuffer({ size: stride * h * d, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: stride, rowsPerImage: h }, [w, h, d]);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const bytes = new Uint8Array(buffer.getMappedRange());
+  const out = new Float32Array(channels * w * h * d);
+  for (let z = 0; z < d; z++)
+    for (let y = 0; y < h; y++)
+      out.set(new Float32Array(bytes.slice((z * h + y) * stride, (z * h + y) * stride + row).buffer), (z * h + y) * w * channels);
+  buffer.unmap();
+  return out;
+}
+
+const volumeTexture = (n, format) =>
+  device.createTexture({ size: [n, n, n], dimension: "3d", format, usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+
+test("lists the preset scenes", () => {
+  assert.deepEqual(dcgrid.scenes.slice(0, 2), ["Sphere obstacle", "Open plume"]);
+  const plume = dcgrid.describeScene(1, 64, { grid: "uniform" });
+  assert.deepEqual(plume.desc.size, [64, 64, 64]);
+  assert.equal(plume.desc.grid, "uniform");
+  assert.equal(plume.desc.faces["-y"].type, "inflow");
+});
+
+test("rejects invalid descriptions", () => {
+  assert.throws(() => dcgrid.create(device, { size: [2, 64, 64], cellSize: 10 }), (e) => e instanceof DCGridError && e.code === "invalid_argument");
+  assert.throws(() => dcgrid.create(device, { size: [64, 64, 64], cellSize: 10, faces: { "-x": { type: "wall" } } }), /Unknown face type/);
+});
+
+test("names the device limit a large grid needs", async () => {
+  const small = await (await gpu.requestAdapter()).requestDevice();
+  const scene = dcgrid.describeScene(4, 256, { maxBlocks: 40000 });
+  assert.throws(
+    () => dcgrid.create(small, scene.desc),
+    (e) => e.code === "invalid_argument" && /maxStorage/.test(e.message),
+  );
+  small.destroy();
+});
+
+for (const grid of ["adaptive", "uniform"]) {
+  test(`${grid}: sources, solids and fields`, async () => {
+    const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid, maxBlocks: 1500, dt: 1, criterion: "static" });
+    assert.equal(sim.ready, false);
+    assert.throws(() => sim.step(), (e) => e.code === "not_ready");
+    await sim.whenReady();
+
+    const n = 16, density = new Float32Array(n ** 3), lift = new Float32Array(4 * n ** 3);
+    for (let z = 0; z < n; z++)
+      for (let y = 0; y < n; y++)
+        for (let x = 0; x < n; x++) {
+          const r = Math.hypot(x / (n - 1) - 0.5, y / (n - 1) - 0.5, z / (n - 1) - 0.5);
+          density[(z * n + y) * n + x] = r < 0.2 ? 0.01 : 0;
+          lift[4 * ((z * n + y) * n + x) + 1] = 1;
+        }
+    sim.setSources({ size: [n, n, n], data: density }, { size: [n, n, n], data: lift });
+    for (let i = 0; i < 5; i++) sim.step();
+    await sim.idle();
+
+    const scalar = volumeTexture(32, "r32float"), vector = volumeTexture(32, "rgba32float");
+    await sim.sampleField("density", scalar);
+    const rho = await readVolume(scalar, 1);
+    await sim.sampleField("velocity", vector);
+    const vel = await readVolume(vector, 4);
+    assert.ok(rho.reduce((a, b) => a + b) > 0, "density from the source");
+    let vy = 0;
+    for (let i = 1; i < vel.length; i += 4) vy += vel[i];
+    assert.ok(vy > 0, "upward velocity from the source");
+
+    const sdf = new Float32Array(n ** 3);
+    for (let z = 0; z < n; z++)
+      for (let y = 0; y < n; y++)
+        for (let x = 0; x < n; x++)
+          sdf[(z * n + y) * n + x] = (Math.hypot(x / (n - 1) - 0.5, y / (n - 1) - 0.5, z / (n - 1) - 0.5) - 0.25) * 6400;
+    sim.setSolids({ size: [n, n, n], data: sdf });
+    sim.step();
+    await sim.idle();
+    await sim.sampleField("fluidity", scalar);
+    const fluid = await readVolume(scalar, 1);
+    assert.ok(fluid[(16 * 32 + 16) * 32 + 16] < 0.01, "solid at the center");
+    assert.ok(fluid[0] > 0.99, "fluid in the corner");
+
+    assert.equal(sim.stats().steps, 6);
+    await sim.reset();
+    assert.equal(sim.ready, true);
+    sim.destroy();
+  });
+}
+
+test("renders a preset scene", async () => {
+  const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene(1);
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 10; i++) sim.step();
+  const target = device.createTexture({ size: [160, 90], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+  renderer.render(
+    { eye: [5000, 3000, 25000], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], fovScale: 0.77, sunDirection: [0.3, -0.8, 0.5] },
+    scene.render,
+    target,
+  );
+  const buffer = device.createBuffer({ size: 768 * 90, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [160, 90]);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const px = new Uint8Array(buffer.getMappedRange());
+  let lit = 0;
+  for (let y = 0; y < 90; y++)
+    for (let x = 0; x < 160; x++) {
+      const i = y * 768 + 4 * x;
+      lit += px[i] + px[i + 1] + px[i + 2] > 0 ? 1 : 0;
+    }
+  assert.ok(lit > 1000, `rendered pixels (${lit})`);
+  renderer.destroy();
+  sim.destroy();
+});
+

@@ -3,19 +3,27 @@
 #include <memory>
 #include <optional>
 
+#include "layout.h"
 #include "simulation.h"
 
-class DCGridSimulation : public FluidSimulation {
+class AdaptiveGrid : public FluidSimulation {
  public:
-  DCGridSimulation(const GpuContext& ctx, const RenderLayouts& layouts, const SimParams& params,
-                   uint32_t maxNumBlocks);
-  ~DCGridSimulation() override;
+  AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc);
 
   const char* name() const override { return "DCGrid (adaptive)"; }
+  void stats(DCGridStats& s) const override;
+
+ protected:
   const GridTables* tables() const override { return &tables_; }
-  void reset() override;
-  void step() override;
-  std::vector<std::string> stats() const override;
+  std::string gridSource() const override;
+  void build() override;
+  void recordReset() override;
+  bool advanceInit() override;
+  void recordStep() override;
+  void afterStep() override { startRead(pending_); }
+  bool readbackPending() const override { return pending_ && pending_->reading && !pending_->done; }
+  void updateFluidity() override;
+  void prepareEmptySpace() override;
 
  private:
   enum class Phase { Move, Refine };
@@ -23,15 +31,16 @@ class DCGridSimulation : public FluidSimulation {
     std::vector<float> subblockScores, blockScores;
     std::vector<uint32_t> loads;
   };
+  /** A score readback. The map callback only touches this (kept alive by the callback). */
   struct PendingScores {
     uint64_t generation;
     std::unique_ptr<Buffer> staging;
-    std::optional<ScoreSnapshot> result;
-    /** Mapping was requested / finished (with or without a result). */
+    /** Mapped words (scores, then the block loads), empty if mapping failed. */
+    std::vector<float> data;
+    /** Mapping was requested / finished. */
     bool reading = false, done = false;
   };
 
-  void init();
   void accumulate(std::optional<uint32_t> fieldOffset);
   void advectVelocity();
   void advectDensity();
@@ -41,15 +50,12 @@ class DCGridSimulation : public FluidSimulation {
   void copyFromTemp(uint64_t offset, uint64_t words);
 
   std::shared_ptr<PendingScores> requestScores();
-  /** Maps the staging buffer once the submission that fills it is done; then readScores. */
+  /** Maps the staging buffer once the submission that fills it is done. */
   void startRead(const std::shared_ptr<PendingScores>& p);
-  void readScores(PendingScores& p, const void* data);
-  /** Waits until no score readback can call back into this simulation. */
-  void drainReads();
+  /** The scores of a finished readback of the current topology, if any. */
+  std::optional<ScoreSnapshot> takeScores(PendingScores& p);
   void applyScores(Phase phase, ScoreSnapshot& scores);
   void adaptTopology();
-  void adaptTopologySync();
-  void prepareEmptySpace() override;
   uint32_t moveBlocks(ScoreSnapshot& scores);
   uint32_t refineSubblocks(ScoreSnapshot& scores);
 
@@ -61,7 +67,9 @@ class DCGridSimulation : public FluidSimulation {
   std::array<int, 3> size_;
   /** Offsets and sizes in the storage buffers (dcgrid_layout.json), in 4-byte words. */
   std::optional<BufferLayout> L_;
-  std::optional<WeatherSettings> weather_;
+  bool weather_ = false;
+  /** Weather settings at creation (the initial terrain surface). */
+  DCGridWeather weatherInit_{};
   uint32_t mip2_ = 0;
 
   Buffer cellData_, apron_, blockPos_, links_, hash_, meta_, scores_, work_, surface_;
@@ -70,5 +78,7 @@ class DCGridSimulation : public FluidSimulation {
   Phase phase_ = Phase::Move;
   std::shared_ptr<PendingScores> pending_;
   uint64_t generation_ = 0;
-  int readsInFlight_ = 0;
+  /** Initialization after a reset: 5 rounds of moves and refinements. */
+  int initRound_ = 0;
+  std::shared_ptr<PendingScores> initPending_;
 };

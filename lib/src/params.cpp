@@ -1,146 +1,92 @@
-// Port of web/src/params.ts
 #include "params.h"
 
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 #include "gpu.h"
 #include "layout.h"
 
 namespace {
-std::vector<Scene> loadScenes() {
-  using nlohmann::json;
-  const std::string& common = embeddedFile("common.wgsl");
-  const auto geometries = wgslEnum(common, "GEOMETRY");
-  const auto boundaries = wgslEnum(common, "BOUNDARY");
-  std::vector<Scene> scenes;
-  for (const json& s : json::parse(embeddedFile("scenes.json"))) {
-    Scene scene{};
-    scene.id = uint32_t(scenes.size());
-    scene.name = s.at("name");
-    auto lookup = [&](const std::unordered_map<std::string, uint32_t>& table, const char* kind) {
-      const std::string name = s.at(kind);
-      auto it = table.find(name);
-      if (it == table.end())
-        throw std::runtime_error("Scene \"" + scene.name + "\": unknown " + kind + " \"" + name + "\" (see common.wgsl)");
-      return it->second;
-    };
-    scene.shape = s.at("shape");
-    scene.geometry = lookup(geometries, "geometry");
-    scene.boundary = lookup(boundaries, "boundary");
-    scene.solids = s.at("solids");
-    scene.emissionVelocity = s.at("emissionVelocity");
-    scene.focus = s.at("focus");
-    const json& camera = s.at("camera");
-    scene.camera = {camera.at("yaw"), camera.at("pitch"), camera.at("zoom")};
-    if (s.contains("weather")) {
-      const json& w = s["weather"];
-      const std::string terrain = w.at("terrain");
-      if (terrain != "hill" && terrain != "mountain")
-        throw std::runtime_error("Scene \"" + scene.name + "\": unknown terrain \"" + terrain + "\"");
-      scene.weather = WeatherSettings{terrain == "hill" ? WeatherSettings::Terrain::Hill : WeatherSettings::Terrain::Mountain,
-                                      w.at("ignite"),
-                                      w.at("dt"),
-                                      w.at("wind"),
-                                      w.at("vortConfinement"),
-                                      w.at("emitHeat"),
-                                      w.at("emitRelativeHumidity"),
-                                      w.at("sunColor"),
-                                      w.at("ambientColor")};
-    }
-    // The terrain and its boundary conditions live in the weather state
-    if ((scene.geometry == geometries.at("terrain") || scene.boundary == boundaries.at("atmosphere")) !=
-        scene.weather.has_value())
-      throw std::runtime_error("Scene \"" + scene.name +
-                               "\": terrain geometry and atmosphere boundary go with weather settings");
-    scenes.push_back(scene);
-  }
-  return scenes;
-}
-
 /** Layout of the WGSL `Params` uniform, read from common.wgsl. */
 const StructLayout& paramsLayout() {
   static const StructLayout layout = structLayout(embeddedFile("common.wgsl"), "Params");
   return layout;
 }
+
+Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
 }  // namespace
-
-const std::vector<Scene> SCENES = loadScenes();
-
-std::array<int, 3> sceneGrid(const Scene& scene, int d) {
-  return {int(std::lround(scene.shape[0] * d)), int(std::lround(scene.shape[1] * d)), int(std::lround(scene.shape[2] * d))};
-}
-
-void setDomain(SimParams& params, const Scene& scene, int d) {
-  auto [gx, gy, gz] = sceneGrid(scene, d);
-  params.gx = gx;
-  params.gy = gy;
-  params.gz = gz;
-  params.scene = scene.id;
-  params.d = d;
-  params.dx = 10000.f / d;
-  params.rdx = 1 / params.dx;
-}
-
-void applySceneDefaults(SimParams& params, const Scene& scene) {
-  const SimParams base;
-  params.enableAdditionalSolids = scene.solids;
-  params.velocityEmissionRate = scene.emissionVelocity;
-  const auto& w = scene.weather;
-  params.dt = w ? w->dt : base.dt;
-  params.windX = w ? w->wind[0] : base.windX;
-  params.windZ = w ? w->wind[1] : base.windZ;
-  params.vortConfinement = w ? w->vortConfinement : base.vortConfinement;
-  params.emitHeat = w ? w->emitHeat : base.emitHeat;
-  params.emitRelativeHumidity = w ? w->emitRelativeHumidity : base.emitRelativeHumidity;
-  params.sunColor = w ? w->sunColor : base.sunColor;
-  params.ambientColor = w ? w->ambientColor : base.ambientColor;
-}
 
 size_t paramsSize() { return paramsLayout().size; }
 
-std::vector<uint8_t> packParams(const SimParams& p, const CameraState& cam, const GridTables* tables) {
-  const Scene& scene = SCENES[p.scene];
+void validateDesc(const DCGridDesc& d) {
+  auto fail = [](const std::string& message) { throw std::invalid_argument(message); };
+  for (uint32_t s : d.size)
+    if (s < 8 || s > 4096) fail("Each grid dimension needs 8 to 4096 cells");
+  if (!(d.cellSize > 0)) fail("The cell size must be positive");
+  if (!(d.dt > 0)) fail("The time step must be positive");
+  if (d.grid != DCGRID_GRID_ADAPTIVE && d.grid != DCGRID_GRID_UNIFORM) fail("Unknown grid type");
+  if (d.criterion > DCGRID_CRITERION_DENSITY) fail("Unknown criterion");
+  for (const DCGridFace& f : d.faces)
+    if (f.type > DCGRID_FACE_OUTFLOW) fail("Unknown face type");
+  if (d.extensions & ~uint32_t(DCGRID_EXTENSION_WEATHER)) fail("Unknown extension");
+  if ((d.extensions & DCGRID_EXTENSION_WEATHER) && d.grid != DCGRID_GRID_ADAPTIVE)
+    fail("The weather extension needs the adaptive grid");
+}
+
+std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, const GridTables* tables,
+                                const SceneFlags& scene) {
+  const DCGridRenderSettings& r = view.settings;
+  const DCGridCamera& c = view.camera;
+  std::array<uint32_t, 8> faceType{};
+  std::array<float, 24> faceValue{};
+  for (int f = 0; f < 6; f++) {
+    faceType[f] = d.faces[f].type;
+    for (int i = 0; i < 3; i++) faceValue[4 * f + i] = d.faces[f].velocity[i];
+    faceValue[4 * f + 3] = d.faces[f].density;
+  }
+  const bool weather = d.extensions & DCGRID_EXTENSION_WEATHER;
   std::unordered_map<std::string, StructValue> values = {
-      {"gx", p.gx},
-      {"gy", p.gy},
-      {"gz", p.gz},
-      {"dt", p.dt},
-      {"dx", p.dx},
-      {"rdx", p.rdx},
-      {"velocityEmission", p.velocityEmissionRate},
-      {"densityEmission", p.densityEmissionRate},
-      {"emissionRadius", p.emissionRadius},
-      {"additionalSolids", p.enableAdditionalSolids},
-      {"renderSolids", p.renderSolids},
-      {"renderShadows", p.renderShadows},
-      {"renderPrecise", p.renderPrecise},
-      {"renderChannel", uint32_t(p.renderChannel)},
-      {"aaSamples", p.aaSamples},
-      {"ambient", p.ambient},
-      {"backgroundColor", p.backgroundColor},
-      {"floorColor", p.floorColor},
-      {"smokeColor", p.smokeColor},
-      {"sceneColor", p.sceneColor},
-      {"eye", cam.eye},
-      {"right", cam.right},
-      {"up", cam.up},
-      {"forward", cam.forward},
-      {"sunDir", cam.sunDir},
-      {"resolution", cam.resolution},
-      {"fovScale", cam.fovScale},
-      {"shadowSamples", p.shadowSamples},
-      {"geometry", scene.geometry},
-      {"boundary", scene.boundary},
-      {"weather", scene.weather.has_value()},
-      {"criterion", uint32_t(p.criterion)},
-      {"focus", scene.focus},
-      {"wind", std::array<float, 2>{p.windX, p.windZ}},
-      {"vortConfinement", p.vortConfinement},
-      {"emitHeat", p.emitHeat},
-      {"emitRelativeHumidity", p.emitRelativeHumidity},
-      {"sunColor", p.sunColor},
-      {"ambientColor", p.ambientColor},
+      {"gx", d.size[0]},
+      {"gy", d.size[1]},
+      {"gz", d.size[2]},
+      {"dt", d.dt},
+      {"dx", d.cellSize},
+      {"rdx", 1 / d.cellSize},
+      {"densityScale", d.densityScale},
+      {"solids", scene.solids && !weather},
+      {"sources", scene.sources && !weather},
+      {"renderSolids", r.solids != 0},
+      {"renderShadows", r.shadows != 0},
+      {"renderPrecise", r.precise != 0},
+      {"renderChannel", uint32_t(r.channel)},
+      {"aaSamples", float(std::max(1u, r.antialiasing))},
+      {"ambient", r.ambient},
+      {"shadowSamples", std::max(1u, r.shadowSamples)},
+      {"backgroundColor", vec3(r.backgroundColor)},
+      {"floorColor", vec3(r.floorColor)},
+      {"smokeColor", vec3(r.smokeColor)},
+      {"solidColor", vec3(r.solidColor)},
+      {"solidColorTop", std::array<float, 4>{r.solidColorTop[0], r.solidColorTop[1], r.solidColorTop[2], r.solidColorHeight}},
+      {"eye", vec3(c.eye)},
+      {"right", vec3(c.right)},
+      {"up", vec3(c.up)},
+      {"forward", vec3(c.forward)},
+      {"sunDir", vec3(c.sunDirection)},
+      {"resolution", view.resolution},
+      {"fovScale", c.fovScale},
+      {"faceType", faceType},
+      {"faceValue", faceValue},
+      {"faceMapped", weather ? 0u : scene.faceMapped},
+      {"weather", weather},
+      {"criterion", uint32_t(d.criterion)},
+      {"focus", std::array<float, 4>{d.focus[0], d.focus[1], d.focus[2], d.focus[3]}},
+      {"wind", std::array<float, 2>{d.weather.wind[0], d.weather.wind[1]}},
+      {"vortConfinement", d.weather.vorticityConfinement},
+      {"emitHeat", d.weather.emitHeat},
+      {"emitRelativeHumidity", d.weather.emitRelativeHumidity},
+      {"sunColor", vec3(r.sunColor)},
+      {"ambientColor", vec3(r.ambientColor)},
   };
   if (tables) {
     values.insert({{"maxNumBlocks", tables->maxNumBlocks},

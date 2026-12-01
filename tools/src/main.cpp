@@ -1,5 +1,5 @@
-// dcgrid: the native tool on the library. Without options it opens a window (port of web/src/main.ts:
-// camera, input, the settings panel and the frame loop); --benchmark, --render and --check run headless.
+// dcgrid: the native tool on the library's C API. Without options it opens a window (camera, input,
+// the settings panel and the frame loop); --benchmark, --render and --check run headless.
 #include <GLFW/glfw3.h>
 #if defined(__APPLE__)
 #define GLFW_EXPOSE_NATIVE_COCOA
@@ -18,30 +18,33 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <memory>
 
 #include "benchmark.h"
 #include "camera.h"
-#include "dcgrid.h"
 #include "device.h"
-#include "simulation.h"
-#include "uniformgrid.h"
+#include "layout.h"
+#include "params.h"
+#include "session.h"
 
 namespace {
 
-enum class GridType { DCGrid, Uniform };
-
 struct Settings {
-  int scene = 0;
-  GridType gridType = GridType::DCGrid;
+  uint32_t scene = 0;
+  DCGridGrid grid = DCGRID_GRID_ADAPTIVE;
   int uniformRes = 128;
   int dcgridRes = 256;
   int dcgridBlocks = 40000;
   float renderScale = 0.5f;
+  DCGridCriterion criterion = DCGRID_CRITERION_VORTICITY;
+  bool solids = true;
+  // Step settings the panel changes (reset from the scene when it changes)
+  float dt = 3, wind = 0, emission = 0;
 } settings;
 
-SimParams params;
+DCGridRenderSettings render;
 OrbitCamera camera;
 
 double now() {
@@ -84,13 +87,27 @@ bool comboValues(const char* label, T& value, const std::vector<std::pair<T, con
   return changed;
 }
 
+/** The scene's inflow faces: the emission slider scales their velocity. */
+float sceneEmission(const DCGridDesc& d) {
+  for (const DCGridFace& f : d.faces)
+    if (f.type == DCGRID_FACE_INFLOW) return std::sqrt(f.velocity[0] * f.velocity[0] + f.velocity[1] * f.velocity[1] + f.velocity[2] * f.velocity[2]);
+  return 0;
+}
+
+bool isWeather(uint32_t scene) {
+  DCGridDesc d;
+  dcgridDescDefaults(&d);
+  dcgridSceneDescribe(scene, 64, &d, nullptr);
+  return d.extensions & DCGRID_EXTENSION_WEATHER;
+}
+
 class App {
  public:
   App();
   ~App();
   /** Runs until the window closes, or for `maxFrames` frames if positive (smoke tests). */
   void run(int maxFrames = 0);
-  int iterations() const { return iteration_; }
+  uint64_t iterations() const { return iteration_; }
 
  private:
   void configureSurface(int width, int height);
@@ -99,11 +116,10 @@ class App {
   void drawFrame();
 
   void buildSimulation();
-  void writeParams();
-  void resetSimulation();
-  void selectScene(int id);
-  void syncGridType();
-  void setChannel(RenderChannel c, bool shadows);
+  void applyStepSettings();
+  void applyScene();
+  void selectScene(uint32_t id);
+  void setChannel(DCGridRenderChannel c, bool shadows);
 
   void drawPanel();
   void handleInput(float dtSec);
@@ -114,7 +130,6 @@ class App {
   WGPUSurface surface_ = nullptr;
   WGPUTextureFormat format_ = WGPUTextureFormat_BGRA8Unorm;
   int width_ = 0, height_ = 0;
-  std::unique_ptr<RenderLayouts> layouts_;
 
   // Blit of the raymarched image over the background color (blit.wgsl)
   WGPURenderPipeline blitPipeline_ = nullptr;
@@ -123,21 +138,18 @@ class App {
   BindGroup blitGroup_;
   std::unique_ptr<Texture> out_;
 
-  // Simulation state
-  std::unique_ptr<FluidSimulation> sim_;
+  std::unique_ptr<Session> session_;
   bool paused_ = false;
   /** Steps submitted and not yet seen finished; the next step is recorded while one still runs. */
-  int stepsInFlight_ = 0;
+  uint32_t stepsInFlight_ = 0;
   bool buildRequested_ = true;
-  bool buildStatusShown_ = false;
-  bool resetRequested_ = false;
-  int iteration_ = 0;
+  bool rendered_ = false;
+  uint64_t iteration_ = 0;
   double stepsPerSecond_ = 0, renderFps_ = 0;
   double lastStepEnd_ = 0, lastRender_ = 0;
   bool dirty_ = true;
-  SimParams lightParams_;
+  DCGridRenderSettings lastRender{};
   std::array<float, 7> lastView_{};
-  const std::string status_ = "Building simulation…";
   std::string error_;
 
   bool dragging_ = false;
@@ -145,9 +157,9 @@ class App {
 };
 
 App::App() {
-  applySceneDefaults(params, SCENES[settings.scene]);
-  params.shadowSamples = 32;
-  camera = frameScene(SCENES[settings.scene]);
+  dcgridRenderSettingsDefaults(&render);
+  render.shadowSamples = 32;
+  selectScene(0);
 
   if (!glfwInit()) throw std::runtime_error("glfwInit failed");
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -158,7 +170,6 @@ App::App() {
   surface_ = createSurface(gpu_.instance, window_);
   if (!surface_) throw std::runtime_error("Could not create a WebGPU surface");
   gpu_.create(surface_);
-  layouts_ = std::make_unique<RenderLayouts>(gpu_.ctx);
 
   WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
   wgpuSurfaceGetCapabilities(surface_, gpu_.adapter, &caps);
@@ -192,8 +203,7 @@ App::App() {
 }
 
 App::~App() {
-  sim_.reset();
-  gpu_.ctx.poll(true);
+  session_.reset();
   ImGui_ImplWGPU_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
@@ -201,7 +211,6 @@ App::~App() {
   blitGroup_.reset();
   backgroundBuffer_.reset();
   if (blitPipeline_) wgpuRenderPipelineRelease(blitPipeline_);
-  layouts_.reset();
   if (surface_) {
     wgpuSurfaceUnconfigure(surface_);
     wgpuSurfaceRelease(surface_);
@@ -254,7 +263,6 @@ void App::ensureOutImage() {
   const uint32_t w = std::max(1u, uint32_t(width_ * settings.renderScale));
   const uint32_t h = std::max(1u, uint32_t(height_ * settings.renderScale));
   if (out_ && out_->extent.width == w && out_->extent.height == h) return;
-  if (sim_) sim_->waitIdle();
   out_ = std::make_unique<Texture>(gpu_.ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, WGPUExtent3D{w, h, 1},
                                    WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding);
   WGPUBindGroupEntry entries[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
@@ -270,64 +278,89 @@ void App::ensureOutImage() {
   desc.entryCount = 3;
   desc.entries = entries;
   blitGroup_ = BindGroup(wgpuDeviceCreateBindGroup(gpu_.device, &desc));
+  rendered_ = false;
   dirty_ = true;
 }
 
-void App::writeParams() { sim_->writeParams(params, cameraState(camera, out_->extent.width, out_->extent.height)); }
-
 void App::buildSimulation() {
   error_.clear();
-  sim_.reset();
+  session_.reset();
   stepsInFlight_ = 0;
+  iteration_ = 0;
+  lastStepEnd_ = 0;
+  rendered_ = false;
+  dirty_ = true;
   try {
-    std::unique_ptr<FluidSimulation> s;
-    if (settings.gridType == GridType::Uniform) {
-      setDomain(params, SCENES[settings.scene], settings.uniformRes);
-      s = std::make_unique<UniformGridSimulation>(gpu_.ctx, *layouts_, params);
-    } else {
-      setDomain(params, SCENES[settings.scene], settings.dcgridRes);
-      s = std::make_unique<DCGridSimulation>(gpu_.ctx, *layouts_, params, uint32_t(settings.dcgridBlocks));
-    }
-    sim_ = std::move(s);
-    writeParams();
-    sim_->reset();
-    iteration_ = 0;
-    lastStepEnd_ = 0;
-    dirty_ = true;
+    SessionOptions o;
+    o.scene = settings.scene;
+    o.grid = settings.grid;
+    o.resolution = uint32_t(settings.grid == DCGRID_GRID_UNIFORM ? settings.uniformRes : settings.dcgridRes);
+    o.blocks = uint32_t(settings.dcgridBlocks);
+    o.criterion = settings.criterion;
+    o.solids = settings.solids;
+    session_ = std::make_unique<Session>(gpu_, o);
+    applyStepSettings();
   } catch (const std::exception& e) {
-    sim_.reset();
+    session_.reset();
     error_ = e.what();
     std::cerr << error_ << "\n";
   }
 }
 
-void App::resetSimulation() {
-  if (!sim_) return;
-  sim_->waitIdle();
-  stepsInFlight_ = 0;
-  writeParams();
-  sim_->reset();
-  iteration_ = 0;
-  lastStepEnd_ = 0;
+/** Copies the panel's step settings into the session (emission rebuilds the inflow maps). */
+void App::applyStepSettings() {
+  if (!session_) return;
+  DCGridStepParams& p = session_->stepParams;
+  p.dt = settings.dt;
+  p.criterion = settings.criterion;
+  p.wind[0] = settings.wind;
+  bool emissionChanged = false;
+  for (DCGridFace& f : p.faces) {
+    if (f.type != DCGRID_FACE_INFLOW) continue;
+    const float v = std::sqrt(f.velocity[0] * f.velocity[0] + f.velocity[1] * f.velocity[1] + f.velocity[2] * f.velocity[2]);
+    if (v > 0 && std::abs(v - settings.emission) > 1e-3f) {
+      for (float& c : f.velocity) c *= settings.emission / v;
+      emissionChanged = true;
+    }
+  }
+  check(dcgridSetStepParams(session_->sim(), &p));
+  if (emissionChanged) applyScene();
+}
+
+/** Uploads the scene's solids and inflow maps (from the current step parameters). */
+void App::applyScene() {
+  check(dcgridSceneApply(session_->sim(), settings.scene));
+  if (!settings.solids) check(dcgridSetSolids(session_->sim(), nullptr));
   dirty_ = true;
 }
 
-void App::syncGridType() {
-  // Weather scenes need DCGrid's terrain surface buffer
-  if (SCENES[settings.scene].weather) settings.gridType = GridType::DCGrid;
-}
-
-void App::selectScene(int id) {
+void App::selectScene(uint32_t id) {
   settings.scene = id;
-  applySceneDefaults(params, SCENES[id]);
-  syncGridType();
-  camera = frameScene(SCENES[id]);
+  DCGridDesc d;
+  dcgridDescDefaults(&d);
+  check(dcgridSceneDescribe(id, 64, &d, nullptr));
+  settings.dt = d.dt;
+  settings.wind = d.weather.wind[0];
+  settings.emission = sceneEmission(d);
+  // Weather scenes need DCGrid's terrain surface buffer
+  if (d.extensions & DCGRID_EXTENSION_WEATHER) settings.grid = DCGRID_GRID_ADAPTIVE;
+  dcgridSceneRenderSettings(id, &render);
+  DCGridSceneView view;
+  check(dcgridSceneDescribe(id, 64, &d, &view));
+  camera = frameScene(view);
   buildRequested_ = true;
 }
 
-void App::setChannel(RenderChannel c, bool shadows) {
-  params.renderChannel = c;
-  params.renderShadows = shadows;
+void App::setChannel(DCGridRenderChannel c, bool shadows) {
+  render.channel = c;
+  render.shadows = shadows;
+}
+
+bool checkbox(const char* label, uint32_t& value) {
+  bool b = value != 0;
+  const bool changed = ImGui::Checkbox(label, &b);
+  value = b ? 1 : 0;
+  return changed;
 }
 
 void App::drawPanel() {
@@ -335,81 +368,99 @@ void App::drawPanel() {
   ImGui::SetNextWindowSize({330, 0}, ImGuiCond_FirstUseEver);
   ImGui::Begin("DCGrid", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
   ImGui::PushItemWidth(170);
+  const bool ready = session_ && session_->ready();
 
   if (ImGui::Button(paused_ ? "Run" : "Pause", {70, 0})) paused_ = !paused_;
   ImGui::SameLine();
-  if (ImGui::Button("Step", {70, 0}) && sim_ && stepsInFlight_ == 0) {
+  if (ImGui::Button("Step", {70, 0}) && ready && stepsInFlight_ == 0) {
     paused_ = true;
-    writeParams();
-    sim_->step();
+    session_->step();
     stepsInFlight_++;
   }
   ImGui::SameLine();
-  if (ImGui::Button("Reset", {70, 0})) resetRequested_ = true;
+  if (ImGui::Button("Reset", {70, 0}) && session_) {
+    session_->reset();
+    stepsInFlight_ = 0;
+    iteration_ = 0;
+  }
 
-  int scene = settings.scene;
-  std::vector<std::pair<int, const char*>> scenes;
-  for (auto& s : SCENES) scenes.push_back({int(s.id), s.name.c_str()});
+  uint32_t scene = settings.scene;
+  std::vector<std::pair<uint32_t, const char*>> scenes;
+  for (uint32_t i = 0; i < dcgridSceneCount(); i++) scenes.push_back({i, dcgridSceneName(i)});
   if (comboValues("Scene", scene, scenes)) selectScene(scene);
 
-  const bool weather = SCENES[settings.scene].weather.has_value();
-  std::vector<std::pair<GridType, const char*>> grids = {{GridType::DCGrid, "DCGrid (adaptive)"}};
-  if (!weather) grids.push_back({GridType::Uniform, "Uniform"});
-  if (comboValues("Grid", settings.gridType, grids)) buildRequested_ = true;
-  comboValues<Criterion>("Adaptivity", params.criterion,
-                         {{Criterion::Vorticity, "Vorticity"},
-                          {Criterion::Smoke, "Smoke density"},
-                          {Criterion::Static, "Static (distance to focus)"}});
-  ImGui::Checkbox("Additional solids", &params.enableAdditionalSolids);
-  ImGui::SliderFloat("Timestep", &params.dt, 0, 60, "%.0f s");
-  ImGui::SliderFloat("Wind", &params.windX, 0, 20, "%.0f m/s");
-  ImGui::SliderFloat("Emission velocity", &params.velocityEmissionRate, 0, 500, "%.0f m/s");
+  std::vector<std::pair<DCGridGrid, const char*>> grids = {{DCGRID_GRID_ADAPTIVE, "DCGrid (adaptive)"}};
+  if (!isWeather(settings.scene)) grids.push_back({DCGRID_GRID_UNIFORM, "Uniform"});
+  if (comboValues("Grid", settings.grid, grids)) buildRequested_ = true;
+  bool stepChanged = comboValues<DCGridCriterion>("Adaptivity", settings.criterion,
+                                                  {{DCGRID_CRITERION_VORTICITY, "Vorticity"},
+                                                   {DCGRID_CRITERION_DENSITY, "Smoke density"},
+                                                   {DCGRID_CRITERION_STATIC, "Static (distance to focus)"}});
+  if (ImGui::Checkbox("Solids", &settings.solids) && session_) applyScene();
+  stepChanged |= ImGui::SliderFloat("Timestep", &settings.dt, 0.1f, 60, "%.1f s");
+  stepChanged |= ImGui::SliderFloat("Wind", &settings.wind, 0, 20, "%.0f m/s");
+  stepChanged |= ImGui::SliderFloat("Emission velocity", &settings.emission, 0, 500, "%.0f m/s");
+  if (stepChanged && session_) applyStepSettings();
 
   if (comboValues("Uniform resolution", settings.uniformRes, {{64, "64 cells / 10 km"}, {128, "128 cells / 10 km"}, {192, "192 cells / 10 km"}}) &&
-      settings.gridType == GridType::Uniform)
+      settings.grid == DCGRID_GRID_UNIFORM)
     buildRequested_ = true;
   if (comboValues("DCGrid resolution", settings.dcgridRes, {{128, "128 cells / 10 km"}, {256, "256 cells / 10 km"}, {512, "512 cells / 10 km"}}) &&
-      settings.gridType == GridType::DCGrid)
+      settings.grid == DCGRID_GRID_ADAPTIVE)
     buildRequested_ = true;
   if (comboValues("DCGrid blocks", settings.dcgridBlocks,
                   {{20000, "20,000 (1.3M cells)"}, {40000, "40,000 (2.6M cells)"}, {80000, "80,000 (5.1M cells)"}}) &&
-      settings.gridType == GridType::DCGrid)
+      settings.grid == DCGRID_GRID_ADAPTIVE)
     buildRequested_ = true;
 
   ImGui::SeparatorText("Rendering");
-  int channel = int(params.renderChannel);
+  int channel = int(render.channel);
   const std::pair<int, const char*> channels[] = {
       {0, "Default"}, {1, "Density"}, {2, "Velocity"}, {4, "Resolution"}, {3, "Fluidity"}};
   for (size_t i = 0; i < 5; i++) {
     if (i % 3) ImGui::SameLine();
     ImGui::RadioButton(channels[i].second, &channel, channels[i].first);
   }
-  params.renderChannel = RenderChannel(channel);
-  ImGui::Checkbox("Render solids", &params.renderSolids);
-  ImGui::Checkbox("Render shadows", &params.renderShadows);
-  ImGui::Checkbox("Render precise", &params.renderPrecise);
-  ImGui::SliderInt("AA", &params.aaSamples, 1, 8, "%d×");
-  ImGui::SliderInt("Shadow samples", &params.shadowSamples, 4, 100);
+  render.channel = DCGridRenderChannel(channel);
+  checkbox("Render solids", render.solids);
+  checkbox("Render shadows", render.shadows);
+  checkbox("Render precise", render.precise);
+  int aa = int(render.antialiasing), shadowSamples = int(render.shadowSamples);
+  ImGui::SliderInt("AA", &aa, 1, 8, "%d×");
+  ImGui::SliderInt("Shadow samples", &shadowSamples, 4, 100);
+  render.antialiasing = uint32_t(aa);
+  render.shadowSamples = uint32_t(shadowSamples);
   ImGui::SliderFloat("Render scale", &settings.renderScale, 0.25f, 1, "%.2f");
-  ImGui::ColorEdit3("Background", params.backgroundColor.data(), ImGuiColorEditFlags_NoInputs);
+  ImGui::ColorEdit3("Background", render.backgroundColor, ImGuiColorEditFlags_NoInputs);
   ImGui::SameLine();
-  ImGui::ColorEdit3("Smoke", params.smokeColor.data(), ImGuiColorEditFlags_NoInputs);
-  ImGui::ColorEdit3("Scene", params.sceneColor.data(), ImGuiColorEditFlags_NoInputs);
+  ImGui::ColorEdit3("Smoke", render.smokeColor, ImGuiColorEditFlags_NoInputs);
+  ImGui::ColorEdit3("Solids", render.solidColor, ImGuiColorEditFlags_NoInputs);
   ImGui::SameLine();
-  ImGui::ColorEdit3("Floor", params.floorColor.data(), ImGuiColorEditFlags_NoInputs);
+  ImGui::ColorEdit3("Floor", render.floorColor, ImGuiColorEditFlags_NoInputs);
 
   ImGui::Separator();
   if (!error_.empty()) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.4f, 0.4f, 1));
     ImGui::TextWrapped("%s", error_.c_str());
     ImGui::PopStyleColor();
-  } else if (buildRequested_ || !sim_) {
-    ImGui::TextUnformatted(status_.c_str());
+  } else if (!ready) {
+    ImGui::TextUnformatted("Building simulation…");
   } else {
-    ImGui::TextUnformatted(sim_->name());
-    ImGui::Text("Iteration %d%s", iteration_, paused_ ? " (paused)" : "");
+    DCGridStats s;
+    dcgridGetStats(session_->sim(), &s);
+    ImGui::TextUnformatted(s.grid == DCGRID_GRID_ADAPTIVE ? "DCGrid (adaptive)" : "Uniform grid");
+    ImGui::Text("Iteration %llu%s", (unsigned long long)iteration_, paused_ ? " (paused)" : "");
     ImGui::Text("%.0f renders/s · %.1f steps/s", renderFps_, paused_ ? 0.0 : stepsPerSecond_);
-    for (auto& line : sim_->stats()) ImGui::TextUnformatted(line.c_str());
+    if (s.grid == DCGRID_GRID_UNIFORM) {
+      ImGui::Text("Cells: %u×%u×%u = %.2fM", s.size[0], s.size[1], s.size[2], s.cells / 1e6);
+      ImGui::Text("Multigrid levels: %u", s.levels);
+    } else {
+      ImGui::Text("Domain: %u×%u×%u (finest level)", s.size[0], s.size[1], s.size[2]);
+      ImGui::Text("Blocks: %u (%.2fM cells)", s.blocks, s.cells / 1e6);
+      ImGui::Text("Last moved / refined: %u / %u blocks", s.moved, s.refined);
+      for (uint32_t l = 0; l < s.levels; l++)
+        ImGui::Text("L%u (%u×): %u / %u blocks", l, 1u << l, s.levelBlocks[l], s.levelMaxBlocks[l]);
+    }
     ImGui::TextDisabled("%s", gpu_.adapterName.c_str());
   }
   ImGui::PopItemWidth();
@@ -422,19 +473,25 @@ void App::onKey(GLFWwindow* w, int key, int scancode, int action, int mods) {
   if (action != GLFW_PRESS || ImGui::GetIO().WantCaptureKeyboard) return;
   switch (key) {
     case GLFW_KEY_SPACE: app->paused_ = !app->paused_; break;
-    case GLFW_KEY_H: app->resetRequested_ = true; break;
+    case GLFW_KEY_H:
+      if (app->session_) {
+        app->session_->reset();
+        app->stepsInFlight_ = 0;
+        app->iteration_ = 0;
+      }
+      break;
     case GLFW_KEY_N:
-      if (!SCENES[settings.scene].weather) {
-        settings.gridType = settings.gridType == GridType::DCGrid ? GridType::Uniform : GridType::DCGrid;
+      if (!isWeather(settings.scene)) {
+        settings.grid = settings.grid == DCGRID_GRID_ADAPTIVE ? DCGRID_GRID_UNIFORM : DCGRID_GRID_ADAPTIVE;
         app->buildRequested_ = true;
       }
       break;
-    case GLFW_KEY_T: params.renderSolids = !params.renderSolids; break;
-    case GLFW_KEY_1: app->setChannel(RenderChannel::Fluid, true); break;
-    case GLFW_KEY_2: app->setChannel(RenderChannel::Density, false); break;
-    case GLFW_KEY_3: app->setChannel(RenderChannel::Velocity, false); break;
-    case GLFW_KEY_4: app->setChannel(RenderChannel::Fluidity, false); break;
-    case GLFW_KEY_5: app->setChannel(RenderChannel::Resolution, false); break;
+    case GLFW_KEY_T: render.solids = !render.solids; break;
+    case GLFW_KEY_1: app->setChannel(DCGRID_RENDER_FLUID, true); break;
+    case GLFW_KEY_2: app->setChannel(DCGRID_RENDER_DENSITY, false); break;
+    case GLFW_KEY_3: app->setChannel(DCGRID_RENDER_VELOCITY, false); break;
+    case GLFW_KEY_4: app->setChannel(DCGRID_RENDER_FLUIDITY, false); break;
+    case GLFW_KEY_5: app->setChannel(DCGRID_RENDER_CELL_SIZE, false); break;
     default: break;
   }
 }
@@ -460,17 +517,18 @@ void App::handleInput(float dtSec) {
 
   // WASD moves the target
   if (io.WantCaptureKeyboard) return;
-  CameraState cam = cameraState(camera, 1, 1);
+  const DCGridCamera cam = cameraState(camera);
   float speed = camera.distance * 0.6f * dtSec;
   float fl = std::hypot(cam.forward[0], cam.forward[2]);
   Vec3 flat = fl > 0 ? Vec3{cam.forward[0] / fl, 0, cam.forward[2] / fl} : Vec3{0, 0, 0};
+  const Vec3 right = {cam.right[0], cam.right[1], cam.right[2]};
   auto move = [&](const Vec3& dir, float s) {
     for (int i = 0; i < 3; i++) camera.target[i] += dir[i] * s;
   };
   if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) move(flat, speed);
   if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) move(flat, -speed);
-  if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) move(cam.right, speed);
-  if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) move(cam.right, -speed);
+  if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) move(right, speed);
+  if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) move(right, -speed);
 }
 
 void App::drawFrame() {
@@ -483,7 +541,7 @@ void App::drawFrame() {
   }
   TextureView view(wgpuTextureCreateView(surfaceTexture.texture, nullptr));
 
-  const float background[4] = {params.backgroundColor[0], params.backgroundColor[1], params.backgroundColor[2], 1};
+  const float background[4] = {render.backgroundColor[0], render.backgroundColor[1], render.backgroundColor[2], 1};
   wgpuQueueWriteBuffer(gpu_.queue, backgroundBuffer_->buffer, 0, background, sizeof background);
 
   WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(gpu_.device, nullptr);
@@ -496,7 +554,7 @@ void App::drawFrame() {
   passDesc.colorAttachmentCount = 1;
   passDesc.colorAttachments = &color;
   WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);
-  if (sim_ && !buildRequested_) {
+  if (rendered_) {
     wgpuRenderPassEncoderSetPipeline(pass, blitPipeline_);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, blitGroup_, 0, nullptr);
     wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
@@ -530,20 +588,21 @@ void App::run(int maxFrames) {
     handleInput(dtSec);
     ensureOutImage();
 
-    // A build blocks for a moment, so show the status first and build on the next frame
-    if (buildRequested_ && buildStatusShown_) {
+    if (buildRequested_) {
+      buildRequested_ = false;
       buildSimulation();
-      buildRequested_ = buildStatusShown_ = false;
-    } else if (buildRequested_) {
-      buildStatusShown_ = true;
-    }
-    if (resetRequested_) {
-      resetRequested_ = false;
-      resetSimulation();
     }
 
-    if (sim_ && !buildRequested_) {
-      const int inFlight = sim_->stepsInFlight();
+    if (session_) {
+      try {
+        session_->poll();
+      } catch (const std::exception& e) {
+        error_ = e.what();
+        session_.reset();
+      }
+    }
+    if (session_ && session_->ready()) {
+      const uint32_t inFlight = dcgridStepsInFlight(session_->sim());
       for (; stepsInFlight_ > inFlight; stepsInFlight_--) {
         iteration_++;
         dirty_ = true;
@@ -551,10 +610,8 @@ void App::run(int maxFrames) {
         if (lastStepEnd_ > 0) stepsPerSecond_ = stepsPerSecond_ * 0.9 + (1 / std::max(1e-3, end - lastStepEnd_)) * 0.1;
         lastStepEnd_ = end;
       }
-      // Settings that affect lighting invalidate the light volume
-      if (!(params == lightParams_)) {
-        lightParams_ = params;
-        sim_->invalidateLight();
+      if (std::memcmp(&render, &lastRender, sizeof render) != 0) {
+        lastRender = render;
         dirty_ = true;
       }
       std::array<float, 7> view = {camera.target[0], camera.target[1], camera.target[2], camera.distance,
@@ -565,15 +622,15 @@ void App::run(int maxFrames) {
       }
       // Keep a second step queued so the GPU does not idle while the next one is recorded
       if (!paused_ && stepsInFlight_ < 2) {
-        writeParams();
-        sim_->step();
+        session_->step();
         stepsInFlight_++;
       }
       // Only raymarch when something changed, and keep at most one raymarch in flight
-      if (dirty_ && !sim_->rendering()) {
+      if (dirty_ && !dcgridRendererBusy(session_->renderer())) {
         dirty_ = false;
-        writeParams();
-        sim_->render(*out_);
+        session_->settings = render;
+        session_->render(cameraState(camera), out_->texture);
+        rendered_ = true;
         double r = now();
         if (lastRender_ > 0) renderFps_ = renderFps_ * 0.9 + (1 / std::max(1e-3, r - lastRender_)) * 0.1;
         lastRender_ = r;
@@ -593,6 +650,8 @@ void usage() {
   std::printf(
       "Usage: dcgrid                                 interactive window\n"
       "       dcgrid --check                         check the device and the params layout\n"
+      "       dcgrid --selftest                      check the library's API on both grids\n"
+      "       dcgrid --golden dir [--update]         compare preset renders with reference images\n"
       "       dcgrid --benchmark [--profile] [--steps n] [--renders n] [--cooldown s] [--config i] [--dump dir]\n"
       "       dcgrid --render [--scene name|i] [--grid dcgrid|uniform] [--res d] [--blocks n] [--steps n]\n"
       "                       [--every n] [--out dir] [--size WxH]\n");
@@ -606,6 +665,14 @@ int main(int argc, char** argv) {
     if (mode == "--help" || mode == "-h") {
       usage();
       return 0;
+    }
+    if (mode == "--selftest") return runSelfTest();
+    if (mode == "--golden") {
+      if (argc < 3) {
+        usage();
+        return 1;
+      }
+      return runGolden(argv[2], argc > 3 && std::string(argv[3]) == "--update");
     }
     if (mode == "--check") {
       Device gpu;
@@ -655,7 +722,7 @@ int main(int argc, char** argv) {
     }
     App app;
     app.run(maxFrames);
-    std::printf("%d iterations\n", app.iterations());
+    std::printf("%llu iterations\n", (unsigned long long)app.iterations());
   } catch (const std::exception& e) {
     std::cerr << "Error: " << e.what() << "\n";
     return 1;

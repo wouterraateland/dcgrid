@@ -1,8 +1,10 @@
-// Port of web/src/simulation.ts
 #include "simulation.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+
+#include "layout.h"
 
 namespace {
 WGPUBindGroupLayoutEntry storageTexture(uint32_t binding, WGPUTextureFormat format, WGPUTextureViewDimension dim) {
@@ -15,12 +17,13 @@ WGPUBindGroupLayoutEntry storageTexture(uint32_t binding, WGPUTextureFormat form
   return e;
 }
 
-WGPUBindGroupLayoutEntry sampledTexture3d(uint32_t binding) {
+WGPUBindGroupLayoutEntry sampledTexture(uint32_t binding, WGPUTextureViewDimension dim,
+                                        WGPUTextureSampleType type = WGPUTextureSampleType_Float) {
   WGPUBindGroupLayoutEntry e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
   e.binding = binding;
   e.visibility = WGPUShaderStage_Compute;
-  e.texture.sampleType = WGPUTextureSampleType_Float;
-  e.texture.viewDimension = WGPUTextureViewDimension_3D;
+  e.texture.sampleType = type;
+  e.texture.viewDimension = dim;
   return e;
 }
 
@@ -67,27 +70,81 @@ BindGroup createGroup(const GpuContext& ctx, WGPUBindGroupLayout layout, const s
   desc.entries = e.data();
   return BindGroup(wgpuDeviceCreateBindGroup(ctx.device, &desc));
 }
-}  // namespace
 
-RenderLayouts::RenderLayouts(const GpuContext& ctx) {
-  render = createLayout(ctx, {storageTexture(0, WGPUTextureFormat_RGBA8Unorm, WGPUTextureViewDimension_2D),
-                              sampledTexture3d(1), filteringSampler(2)});
-  light = createLayout(ctx, {storageTexture(3, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_3D),
-                             sampledTexture3d(5), filteringSampler(6)});
-  lightDensity = createLayout(ctx, {storageTexture(4, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_3D)});
-  WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
-  s.magFilter = WGPUFilterMode_Linear;
-  s.minFilter = WGPUFilterMode_Linear;
-  sampler = Sampler(wgpuDeviceCreateSampler(ctx.device, &s));
+uint16_t toHalf(float f) {
+  uint32_t x;
+  std::memcpy(&x, &f, 4);
+  const uint32_t sign = (x >> 16) & 0x8000u;
+  const int32_t exponent = int32_t((x >> 23) & 0xff) - 127 + 15;
+  uint32_t mantissa = x & 0x7fffffu;
+  if (((x >> 23) & 0xff) == 0xff) return uint16_t(sign | 0x7c00u | (mantissa ? 0x200u : 0));  // inf, nan
+  if (exponent >= 31) return uint16_t(sign | 0x7c00u);                                        // overflow
+  if (exponent <= 0) {
+    if (exponent < -10) return uint16_t(sign);
+    mantissa |= 0x800000u;
+    const uint32_t shift = uint32_t(14 - exponent);
+    uint32_t h = mantissa >> shift;
+    if ((mantissa >> (shift - 1)) & 1u) h++;  // round half up
+    return uint16_t(sign | h);
+  }
+  uint32_t h = sign | (uint32_t(exponent) << 10) | (mantissa >> 13);
+  if (mantissa & 0x1000u) h++;  // round half up (carries into the exponent correctly)
+  return uint16_t(h);
 }
 
-FluidSimulation::FluidSimulation(const GpuContext& ctx, const RenderLayouts& layouts, const SimParams& params,
-                                 int storageBuffers)
+/** A 3D volume as a half-float texture (1 or 4 channels). */
+Texture uploadVolume(const GpuContext& ctx, const DCGridHostVolume& v, uint32_t channels) {
+  const size_t voxels = size_t(v.size[0]) * v.size[1] * v.size[2];
+  std::vector<uint16_t> half(voxels * channels);
+  for (size_t i = 0; i < voxels; i++)
+    for (uint32_t c = 0; c < channels; c++) {
+      // Vector volumes may come with 3 or 4 channels; w is ignored
+      const float x = c < v.channels ? v.data[i * v.channels + c] : 0.f;
+      half[i * channels + c] = toHalf(c == 3 ? 0.f : x);
+    }
+  Texture t(ctx, WGPUTextureDimension_3D, channels == 1 ? WGPUTextureFormat_R16Float : WGPUTextureFormat_RGBA16Float,
+            {v.size[0], v.size[1], v.size[2]}, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst);
+  WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  dst.texture = t.texture;
+  WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+  layout.bytesPerRow = 2 * channels * v.size[0];
+  layout.rowsPerImage = v.size[1];
+  const WGPUExtent3D size = {v.size[0], v.size[1], v.size[2]};
+  wgpuQueueWriteTexture(ctx.queue, &dst, half.data(), half.size() * 2, &layout, &size);
+  return t;
+}
+
+Texture emptyVolume(const GpuContext& ctx, WGPUTextureFormat format) {
+  const uint64_t zero[1] = {0};
+  Texture t(ctx, WGPUTextureDimension_3D, format, {1, 1, 1}, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst);
+  WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  dst.texture = t.texture;
+  WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+  layout.bytesPerRow = 8;
+  layout.rowsPerImage = 1;
+  const WGPUExtent3D size = {1, 1, 1};
+  wgpuQueueWriteTexture(ctx.queue, &dst, zero, 8, &layout, &size);
+  return t;
+}
+
+void validateVolume(const DCGridHostVolume& v, bool vector) {
+  if (!v.data || v.size[0] == 0 || v.size[1] == 0 || v.size[2] == 0)
+    throw std::invalid_argument("A volume needs data and a nonzero size");
+  if (vector ? (v.channels != 3 && v.channels != 4) : v.channels != 1)
+    throw std::invalid_argument(vector ? "Vector volumes need 3 or 4 channels" : "Scalar volumes need 1 channel");
+  if (v.size[0] > 2048 || v.size[1] > 2048 || v.size[2] > 2048)
+    throw std::invalid_argument("Volumes can have at most 2048 voxels per axis");
+}
+}  // namespace
+
+// ------------------------------------------------------------------ simulation
+
+FluidSimulation::FluidSimulation(const GpuContext& ctx, const DCGridDesc& desc, int storageBuffers)
     : ctx_(ctx),
-      params_(params),
+      desc_(desc),
       runner_(ctx),
-      paramsBuffer_(ctx, paramsSize(), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, "params"),
-      layouts_(layouts) {
+      paramsBuffer_(ctx, paramsSize(), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, "params") {
+  dcgridRenderSettingsDefaults(&view_.settings);
   std::vector<WGPUBindGroupLayoutEntry> entries;
   for (int i = 0; i <= storageBuffers; i++) {
     WGPUBindGroupLayoutEntry e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
@@ -97,34 +154,104 @@ FluidSimulation::FluidSimulation(const GpuContext& ctx, const RenderLayouts& lay
     entries.push_back(e);
   }
   groupLayout_ = createLayout(ctx, entries);
-  computeLayout_ = createPipelineLayout(ctx, {groupLayout_, runner_.argsLayout()});
-  renderLayout_ = createPipelineLayout(ctx, {groupLayout_, runner_.argsLayout(), layouts.render});
-  lightLayout_ = createPipelineLayout(ctx, {groupLayout_, runner_.argsLayout(), layouts.light});
-  lightDensityLayout_ = createPipelineLayout(ctx, {groupLayout_, runner_.argsLayout(), layouts.lightDensity});
+  sceneLayout_ = createLayout(ctx, {sampledTexture(0, WGPUTextureViewDimension_3D),
+                                    sampledTexture(1, WGPUTextureViewDimension_3D),
+                                    sampledTexture(2, WGPUTextureViewDimension_3D),
+                                    sampledTexture(3, WGPUTextureViewDimension_2DArray,
+                                                   WGPUTextureSampleType_UnfilterableFloat),
+                                    filteringSampler(4)});
+  computeLayout_ = createPipelineLayout(ctx, {groupLayout_, runner_.argsLayout(), sceneLayout_});
 
-  // Light volume of at most 128 voxels along each axis
-  const int grid[3] = {params.gx, params.gy, params.gz};
-  lightFactor_ = std::max(1u, uint32_t(std::ceil(*std::max_element(grid, grid + 3) / 128.0)));
-  for (int i = 0; i < 3; i++) lightSize_[i] = std::max(1u, uint32_t(std::ceil(grid[i] / double(lightFactor_))));
-  const WGPUExtent3D size = {lightSize_[0], lightSize_[1], lightSize_[2]};
-  const WGPUTextureUsage usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding;
-  lightTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
-  densityTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
-  lightGroup_ = createGroup(ctx, layouts.light,
-                            {{3, lightTexture_.view}, {5, densityTexture_.view}, {6, nullptr, layouts.sampler}});
-  densityGroup_ = createGroup(ctx, layouts.lightDensity, {{4, densityTexture_.view}});
+  WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
+  s.magFilter = WGPUFilterMode_Linear;
+  s.minFilter = WGPUFilterMode_Linear;
+  sceneSampler_ = Sampler(wgpuDeviceCreateSampler(ctx.device, &s));
+  solidSdf_ = emptyVolume(ctx, WGPUTextureFormat_R16Float);
+  sourceDensity_ = emptyVolume(ctx, WGPUTextureFormat_R16Float);
+  sourceVelocity_ = emptyVolume(ctx, WGPUTextureFormat_RGBA16Float);
+  uploadFaceMaps();
 }
 
-FluidSimulation::~FluidSimulation() { runner_.waitIdle(); }
+void FluidSimulation::fail(const std::string& message) {
+  if (state_ == State::Failed) return;
+  state_ = State::Failed;
+  error_ = message;
+}
 
-void FluidSimulation::buildPipelines(const std::string& source, const std::string& label) {
-  auto pipelines = createComputePipelines(ctx_, source, label, [&](const std::string& entry) -> WGPUPipelineLayout {
-    if (entry == "render") return renderLayout_;
-    if (entry == "light_volume") return lightLayout_;
-    if (entry == "light_density") return lightDensityLayout_;
-    return computeLayout_;
-  });
-  for (auto& [name, p] : pipelines) pipelines_[name] = std::move(p);
+WGPUPipelineLayout FluidSimulation::layoutWithGroup3(WGPUBindGroupLayout group3) {
+  extraLayouts_.push_back(createPipelineLayout(ctx_, {groupLayout_, runner_.argsLayout(), sceneLayout_, group3}));
+  return extraLayouts_.back();
+}
+
+void FluidSimulation::poll() {
+  runner_.poll();
+  if (state_ == State::Building) {
+    for (auto& b : builds_)
+      if (!b->done()) return;
+    for (auto& b : builds_) {
+      if (b->failed()) return fail("Shader compilation failed: " + b->message());
+      for (auto& [name, p] : b->pipelines) pipelines_[name] = std::move(p);
+    }
+    builds_.clear();
+    state_ = State::Resetting;
+    resetRequested_ = true;
+  }
+  if (state_ == State::Resetting) {
+    if (resetRequested_) {
+      resetRequested_ = false;
+      version_++;
+      writeParams();
+      recordReset();
+    }
+    try {
+      if (advanceInit()) state_ = State::Ready;
+    } catch (const std::exception& e) {
+      fail(e.what());
+    }
+  }
+  if (fieldBuild_ && fieldBuild_->done() && fieldBuild_->failed()) fail("Field shader: " + fieldBuild_->message());
+}
+
+void FluidSimulation::reset() {
+  if (state_ == State::Failed) return;
+  resetRequested_ = true;
+  if (state_ == State::Ready) state_ = State::Resetting;
+  poll();
+}
+
+bool FluidSimulation::step() {
+  if (state_ != State::Ready) return false;
+  CpuTimer timer("record and submit step");
+  version_++;
+  writeParams();
+  recordStep();
+  const uint64_t id = runner_.submit();
+  if (id) stepsInFlight_.push_back(id);
+  afterStep();
+  steps_++;
+  return true;
+}
+
+int FluidSimulation::stepsInFlight() {
+  runner_.poll();
+  std::erase_if(stepsInFlight_, [&](uint64_t id) { return runner_.done(id); });
+  // A step's results include its score readback (the adaptation of a later step depends on it)
+  return std::max(int(stepsInFlight_.size()), readbackPending() ? 1 : 0);
+}
+
+void FluidSimulation::setStepParams(const DCGridStepParams& p) {
+  DCGridDesc d = desc_;
+  d.dt = p.dt;
+  d.criterion = p.criterion;
+  std::copy(p.focus, p.focus + 4, d.focus);
+  d.densityScale = p.densityScale;
+  std::copy(p.faces, p.faces + 6, d.faces);
+  std::copy(p.wind, p.wind + 2, d.weather.wind);
+  d.weather.vorticityConfinement = p.vorticityConfinement;
+  d.weather.emitHeat = p.emitHeat;
+  d.weather.emitRelativeHumidity = p.emitRelativeHumidity;
+  validateDesc(d);
+  desc_ = d;
 }
 
 void FluidSimulation::bindBuffers(const std::vector<const Buffer*>& buffers) {
@@ -145,60 +272,240 @@ void FluidSimulation::bindBuffers(const std::vector<const Buffer*>& buffers) {
 void FluidSimulation::run(const std::string& name, std::array<uint32_t, 3> workgroups, std::array<uint32_t, 4> args) {
   auto it = pipelines_.find(name);
   if (it == pipelines_.end()) throw std::runtime_error("Unknown kernel " + name);
-  if (!profiler.enabled) return runner_.dispatch(it->second, group_, workgroups, args);
+  if (!profiler.enabled) return runner_.dispatch(it->second, group_, workgroups, args, {sceneGroup_});
   // Multigrid and per-level kernels are labelled with their level (args.a)
   static const std::vector<std::string> perLevel = {"jacobi", "prolongate", "accumulate", "restrict_divergence",
                                                     "set_fluidity", "propagate_values", "surface_mip"};
   std::string label = name;
   if (std::find(perLevel.begin(), perLevel.end(), name) != perLevel.end()) label += " L" + std::to_string(args[0]);
-  runner_.dispatch(it->second, group_, workgroups, args, nullptr, label.c_str());
+  runner_.dispatch(it->second, group_, workgroups, args, {sceneGroup_}, label.c_str());
 }
 
-void FluidSimulation::writeParams(const SimParams& params, const CameraState& camera) {
+void FluidSimulation::writeParams() {
   ProfilePhase phase("params upload");
-  auto bytes = packParams(params, camera, tables());
+  auto bytes = packParams(desc_, view_, tables(), flags_);
   runner_.write(paramsBuffer_, 0, bytes.data(), bytes.size());
 }
 
-uint64_t FluidSimulation::submitStep(std::function<void()> onComplete) {
-  lastStep_ = runner_.submit(std::move(onComplete));
-  if (lastStep_) stepsInFlight_.push_back(lastStep_);
-  return lastStep_;
+void FluidSimulation::flush() { runner_.submit(); }
+
+// ------------------------------------------------------------------ scene input
+
+void FluidSimulation::rebuildSceneGroup() {
+  sceneGroup_ = createGroup(ctx_, sceneLayout_,
+                            {{0, solidSdf_.view},
+                             {1, sourceDensity_.view},
+                             {2, sourceVelocity_.view},
+                             {3, faceMaps_.view},
+                             {4, nullptr, sceneSampler_}});
 }
 
-bool FluidSimulation::stepping() { return !runner_.done(lastStep_); }
-
-int FluidSimulation::stepsInFlight() {
-  runner_.poll();
-  std::erase_if(stepsInFlight_, [&](uint64_t id) { return runner_.done(id); });
-  return int(stepsInFlight_.size());
+void FluidSimulation::setSolids(const DCGridHostVolume* sdf) {
+  if (sdf) {
+    validateVolume(*sdf, false);
+    solidSdf_ = uploadVolume(ctx_, *sdf, 1);
+  } else {
+    solidSdf_ = emptyVolume(ctx_, WGPUTextureFormat_R16Float);
+  }
+  flags_.solids = sdf != nullptr;
+  rebuildSceneGroup();
+  version_++;
+  if (state_ == State::Ready || (state_ == State::Resetting && !resetRequested_)) {
+    writeParams();
+    updateFluidity();
+  }
 }
 
-bool FluidSimulation::rendering() { return !runner_.done(lastRender_); }
+void FluidSimulation::setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity) {
+  if (density) validateVolume(*density, false);
+  if (velocity) validateVolume(*velocity, true);
+  sourceDensity_ = density ? uploadVolume(ctx_, *density, 1) : emptyVolume(ctx_, WGPUTextureFormat_R16Float);
+  sourceVelocity_ = velocity ? uploadVolume(ctx_, *velocity, 4) : emptyVolume(ctx_, WGPUTextureFormat_RGBA16Float);
+  flags_.sources = density || velocity;
+  rebuildSceneGroup();
+}
 
-void FluidSimulation::render(const Texture& out) {
-  if (lightDirty_) {
-    // The extinction bounds depend on the simulation state too, which only changes in steps (and
-    // steps invalidate the light volume)
+namespace {
+/** Finest cells along the two other axes of a face (map texels). */
+std::array<uint32_t, 2> faceSize(const DCGridDesc& d, uint32_t face) {
+  switch (face / 2) {
+    case 0: return {d.size[1], d.size[2]};
+    case 1: return {d.size[0], d.size[2]};
+    default: return {d.size[0], d.size[1]};
+  }
+}
+}  // namespace
+
+void FluidSimulation::setInflowMap(uint32_t face, const float* values) {
+  if (face >= 6) throw std::invalid_argument("Faces are numbered 0 to 5");
+  if (values) {
+    auto [u, v] = faceSize(desc_, face);
+    faceMapData_[face].assign(values, values + size_t(4) * u * v);
+    flags_.faceMapped |= 1u << face;
+  } else {
+    faceMapData_[face].clear();
+    flags_.faceMapped &= ~(1u << face);
+  }
+  uploadFaceMaps();
+}
+
+void FluidSimulation::uploadFaceMaps() {
+  // One layer per face, as large as the largest mapped face
+  uint32_t w = 1, h = 1;
+  for (uint32_t f = 0; f < 6; f++)
+    if (flags_.faceMapped & (1u << f)) {
+      auto [u, v] = faceSize(desc_, f);
+      w = std::max(w, u);
+      h = std::max(h, v);
+    }
+  faceMaps_ = Texture(ctx_, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA32Float, {w, h, 6},
+                      WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst);
+  // Recreate the default view as a 2D array (a single layer would default to 2D)
+  wgpuTextureViewRelease(faceMaps_.view);
+  WGPUTextureViewDescriptor view = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+  view.dimension = WGPUTextureViewDimension_2DArray;
+  faceMaps_.view = wgpuTextureCreateView(faceMaps_.texture, &view);
+  for (uint32_t f = 0; f < 6; f++) {
+    if (!(flags_.faceMapped & (1u << f))) continue;
+    auto [u, v] = faceSize(desc_, f);
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = faceMaps_.texture;
+    dst.origin = {0, 0, f};
+    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    layout.bytesPerRow = 16 * u;
+    layout.rowsPerImage = v;
+    const WGPUExtent3D size = {u, v, 1};
+    wgpuQueueWriteTexture(ctx_.queue, &dst, faceMapData_[f].data(), faceMapData_[f].size() * 4, &layout, &size);
+  }
+  if (sceneLayout_) rebuildSceneGroup();
+}
+
+// ------------------------------------------------------------------ field output
+
+bool FluidSimulation::sampleField(DCGridField field, WGPUTexture target) {
+  if (state_ != State::Ready) return false;
+  if (!fieldBuild_) {
+    const WGPUTextureFormat formats[3] = {WGPUTextureFormat_R32Float, WGPUTextureFormat_RGBA16Float,
+                                          WGPUTextureFormat_RGBA32Float};
+    for (uint32_t i = 0; i < 3; i++)
+      fieldLayouts_[i] = createLayout(ctx_, {storageTexture(i, formats[i], WGPUTextureViewDimension_3D)});
+    std::array<WGPUPipelineLayout, 3> layouts;
+    for (uint32_t i = 0; i < 3; i++) layouts[i] = layoutWithGroup3(fieldLayouts_[i]);
+    fieldBuild_ = createComputePipelines(
+        ctx_, gridSource() + embeddedFile("field.wgsl"), "field",
+        [layouts](const std::string& entry) -> WGPUPipelineLayout {
+          if (entry == "sample_field_rgba16float") return layouts[1];
+          if (entry == "sample_field_rgba32float") return layouts[2];
+          return layouts[0];
+        },
+        [](const std::string& entry) { return entry.rfind("sample_field_", 0) == 0; });
+  }
+  poll();
+  if (!fieldBuild_->done() || fieldBuild_->failed()) return false;
+
+  uint32_t index;
+  const char* entry;
+  switch (wgpuTextureGetFormat(target)) {
+    case WGPUTextureFormat_R32Float: index = 0, entry = "sample_field_r32float"; break;
+    case WGPUTextureFormat_RGBA16Float: index = 1, entry = "sample_field_rgba16float"; break;
+    case WGPUTextureFormat_RGBA32Float: index = 2, entry = "sample_field_rgba32float"; break;
+    default: throw std::invalid_argument("Field textures must be r32float, rgba16float or rgba32float");
+  }
+  if (wgpuTextureGetDimension(target) != WGPUTextureDimension_3D) throw std::invalid_argument("Field textures must be 3D");
+  if (!(wgpuTextureGetUsage(target) & WGPUTextureUsage_StorageBinding))
+    throw std::invalid_argument("Field textures need the storage binding usage");
+  const uint32_t w = wgpuTextureGetWidth(target), h = wgpuTextureGetHeight(target),
+                 d = wgpuTextureGetDepthOrArrayLayers(target);
+  TextureView view(wgpuTextureCreateView(target, nullptr));
+  BindGroup group = createGroup(ctx_, fieldLayouts_[index], {{index, view}});
+  writeParams();
+  runner_.dispatch(fieldBuild_->pipelines.at(entry), group_, {(w + 3) / 4, (h + 3) / 4, (d + 3) / 4},
+                   {w, h, d, uint32_t(field)}, {sceneGroup_, group}, entry);
+  return true;
+}
+
+// ------------------------------------------------------------------ render module
+
+Renderer::Renderer(FluidSimulation& sim) : sim_(sim) {
+  const GpuContext& ctx = sim.ctx_;
+  renderLayout_ = createLayout(ctx, {storageTexture(0, WGPUTextureFormat_RGBA8Unorm, WGPUTextureViewDimension_2D),
+                                     sampledTexture(1, WGPUTextureViewDimension_3D), filteringSampler(2)});
+  lightLayout_ = createLayout(ctx, {storageTexture(3, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_3D),
+                                    sampledTexture(5, WGPUTextureViewDimension_3D), filteringSampler(6)});
+  densityLayout_ =
+      createLayout(ctx, {storageTexture(4, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_3D)});
+  WGPUPipelineLayout render = sim.layoutWithGroup3(renderLayout_);
+  WGPUPipelineLayout light = sim.layoutWithGroup3(lightLayout_);
+  WGPUPipelineLayout density = sim.layoutWithGroup3(densityLayout_);
+  build_ = createComputePipelines(
+      ctx, sim.gridSource() + embeddedFile("raymarch.wgsl"), "render",
+      [=](const std::string& entry) -> WGPUPipelineLayout {
+        if (entry == "light_volume") return light;
+        if (entry == "light_density") return density;
+        return render;
+      },
+      [](const std::string& entry) { return entry == "render" || entry == "light_volume" || entry == "light_density"; });
+
+  // Light volume of at most 128 voxels along each axis
+  const uint32_t* grid = sim.desc_.size;
+  lightFactor_ = std::max(1u, uint32_t(std::ceil(*std::max_element(grid, grid + 3) / 128.0)));
+  for (int i = 0; i < 3; i++) lightSize_[i] = std::max(1u, uint32_t(std::ceil(grid[i] / double(lightFactor_))));
+  const WGPUExtent3D size = {lightSize_[0], lightSize_[1], lightSize_[2]};
+  const WGPUTextureUsage usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding;
+  lightTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
+  densityTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
+  WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
+  s.magFilter = WGPUFilterMode_Linear;
+  s.minFilter = WGPUFilterMode_Linear;
+  sampler_ = Sampler(wgpuDeviceCreateSampler(ctx.device, &s));
+  lightGroup_ = createGroup(ctx, lightLayout_, {{3, lightTexture_.view}, {5, densityTexture_.view}, {6, nullptr, sampler_}});
+  densityGroup_ = createGroup(ctx, densityLayout_, {{4, densityTexture_.view}});
+}
+
+bool Renderer::ready() const { return build_->done() && !build_->failed(); }
+
+std::string Renderer::error() const { return build_->done() ? build_->message() : std::string(); }
+
+bool Renderer::busy() { return !sim_.runner_.done(lastRender_); }
+
+void Renderer::render(const DCGridCamera& camera, const DCGridRenderSettings& settings, WGPUTexture target) {
+  if (wgpuTextureGetFormat(target) != WGPUTextureFormat_RGBA8Unorm)
+    throw std::invalid_argument("Render targets must be rgba8unorm");
+  if (!(wgpuTextureGetUsage(target) & WGPUTextureUsage_StorageBinding))
+    throw std::invalid_argument("Render targets need the storage binding usage");
+  const uint32_t w = wgpuTextureGetWidth(target), h = wgpuTextureGetHeight(target);
+  ViewState& view = sim_.view_;
+  view.camera = camera;
+  view.settings = settings;
+  view.resolution = {w, h};
+  sim_.writeParams();
+  auto& pipelines = build_->pipelines;
+  Runner& runner = sim_.runner_;
+  // The light volume depends on the simulation state, the sun and the render settings
+  const bool sunMoved = std::memcmp(lightSun_.data(), camera.sunDirection, sizeof lightSun_) != 0;
+  const bool settingsChanged = std::memcmp(&lightSettings_, &settings, sizeof settings) != 0;
+  if (lightVersion_ != sim_.version_ || sunMoved || settingsChanged) {
     {
       ProfilePhase phase("empty space");
-      prepareEmptySpace();
+      sim_.prepareEmptySpace();
     }
     ProfilePhase phase("light volume");
-    lightDirty_ = false;
+    lightVersion_ = sim_.version_;
+    std::memcpy(lightSun_.data(), camera.sunDirection, sizeof lightSun_);
+    lightSettings_ = settings;
     auto [x, y, z] = lightSize_;
     const std::array<uint32_t, 3> wg = {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4};
-    runner_.dispatch(pipelines_.at("light_density"), group_, wg, {x, y, z, lightFactor_}, densityGroup_,
-                     "light_density");
-    runner_.dispatch(pipelines_.at("light_volume"), group_, wg, {x, y, z, lightFactor_}, lightGroup_, "light_volume");
+    runner.dispatch(pipelines.at("light_density"), sim_.group_, wg, {x, y, z, lightFactor_},
+                    {sim_.sceneGroup_, densityGroup_}, "light_density");
+    runner.dispatch(pipelines.at("light_volume"), sim_.group_, wg, {x, y, z, lightFactor_},
+                    {sim_.sceneGroup_, lightGroup_}, "light_volume");
   }
   // Created per render: cheap, and never refers to a texture the caller has since replaced
-  {
-    renderGroup_ = createGroup(ctx_, layouts_.render,
-                               {{0, out.view}, {1, lightTexture_.view}, {2, nullptr, layouts_.sampler}});
-  }
+  TextureView out(wgpuTextureCreateView(target, nullptr));
+  BindGroup group =
+      createGroup(sim_.ctx_, renderLayout_, {{0, out}, {1, lightTexture_.view}, {2, nullptr, sampler_}});
   ProfilePhase phase("raymarch");
-  runner_.dispatch(pipelines_.at("render"), group_, {(out.extent.width + 7) / 8, (out.extent.height + 7) / 8, 1}, {},
-                   renderGroup_, "render");
-  lastRender_ = runner_.submit();
+  runner.dispatch(pipelines.at("render"), sim_.group_, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {sim_.sceneGroup_, group},
+                  "render");
+  lastRender_ = runner.submit();
 }

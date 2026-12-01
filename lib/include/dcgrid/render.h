@@ -1,0 +1,78 @@
+/* Optional render module: raymarches a WebGPU simulation (smoke, solids, floor, weather) into a
+ * 2D texture. Its pipelines compile on first use of dcgridRendererCreate. */
+#ifndef DCGRID_RENDER_H_
+#define DCGRID_RENDER_H_
+
+#include <webgpu/webgpu.h>
+
+#include "dcgrid.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum DCGridRenderChannel {
+  /** Shaded smoke (or weather) with solids and the floor. */
+  DCGRID_RENDER_FLUID = 0,
+  /** Slice through the domain center (z): density, velocity, fluidity, cell size. */
+  DCGRID_RENDER_DENSITY = 1,
+  DCGRID_RENDER_VELOCITY = 2,
+  DCGRID_RENDER_FLUIDITY = 3,
+  DCGRID_RENDER_CELL_SIZE = 4,
+} DCGridRenderChannel;
+
+typedef struct DCGridCamera {
+  /** Position in meters. */
+  float eye[3];
+  /** Orthonormal basis: right, up, and the viewing direction. */
+  float right[3], up[3], forward[3];
+  /** sin of half the field of view along the longer image side. */
+  float fovScale;
+  /** Direction the sunlight travels in. */
+  float sunDirection[3];
+} DCGridCamera;
+
+typedef struct DCGridRenderSettings {
+  DCGridRenderChannel channel;
+  uint32_t solids, shadows;
+  /** Trilinear sampling (otherwise nearest). */
+  uint32_t precise;
+  /** Samples per pixel along each axis. */
+  uint32_t antialiasing;
+  uint32_t shadowSamples;
+  float ambient;
+  float backgroundColor[3], floorColor[3], smokeColor[3];
+  /** Solid color at the floor, blending to solidColorTop at solidColorHeight × the domain height (0: no blend). */
+  float solidColor[3], solidColorTop[3], solidColorHeight;
+  /** Weather extension: sunlight and skylight colors. */
+  float sunColor[3], ambientColor[3];
+} DCGridRenderSettings;
+
+void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);
+/** Colors that suit a preset scene. */
+void dcgridSceneRenderSettings(uint32_t scene, DCGridRenderSettings* settings);
+
+typedef struct DCGridRenderer DCGridRenderer;
+
+/** Starts compiling the render pipelines for a simulation; dcgridPoll(sim) advances it. */
+DCGridResult dcgridRendererCreate(DCGridSimulation* sim, DCGridRenderer** renderer);
+void dcgridRendererDestroy(DCGridRenderer* renderer);
+int dcgridRendererIsReady(const DCGridRenderer* renderer);
+
+/**
+ * Records and submits a render into `target` (rgba8unorm, 2D, with the storage binding usage). The
+ * sun transmittance volume is recomputed after every step and when the sun moves.
+ */
+DCGridResult dcgridRender(DCGridRenderer* renderer, const DCGridCamera* camera, const DCGridRenderSettings* settings,
+                          WGPUTexture target);
+/** Recomputes the sun transmittance volume at the next render (otherwise it is reused until a step,
+ * a sun move or a settings change). */
+void dcgridRendererInvalidate(DCGridRenderer* renderer);
+/** The last submitted render is still running on the GPU. */
+int dcgridRendererBusy(DCGridRenderer* renderer);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // DCGRID_RENDER_H_

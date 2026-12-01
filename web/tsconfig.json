@@ -6,7 +6,6 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["vite/client", "@webgpu/types"],
     "strict": true,
-    "resolveJsonModule": true,
     "noEmit": true,
     "skipLibCheck": true
   },

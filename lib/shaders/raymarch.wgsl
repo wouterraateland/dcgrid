@@ -1,16 +1,16 @@
 // Port of raymarching.cuh and the k_*_render kernels.
 // Requires the grid module to define sampleGrid(pos) -> Aux, densityAt, velocityAt, fluidityAt.
 
-@group(2) @binding(0) var outTex: texture_storage_2d<rgba8unorm, write>;
+@group(3) @binding(0) var outTex: texture_storage_2d<rgba8unorm, write>;
 // Sun transmittance volume, written by light_volume once per simulation step
-@group(2) @binding(1) var lightTex: texture_3d<f32>;
-@group(2) @binding(2) var lightSampler: sampler;
-@group(2) @binding(3) var lightOut: texture_storage_3d<rgba16float, write>;
+@group(3) @binding(1) var lightTex: texture_3d<f32>;
+@group(3) @binding(2) var lightSampler: sampler;
+@group(3) @binding(3) var lightOut: texture_storage_3d<rgba16float, write>;
 // Extinction density at light-volume resolution: written by light_density, then marched through by
 // light_volume with hardware filtering instead of sampling the grid at every shadow-ray step
-@group(2) @binding(4) var densityOut: texture_storage_3d<rgba16float, write>;
-@group(2) @binding(5) var densityTex: texture_3d<f32>;
-@group(2) @binding(6) var densitySampler: sampler;
+@group(3) @binding(4) var densityOut: texture_storage_3d<rgba16float, write>;
+@group(3) @binding(5) var densityTex: texture_3d<f32>;
+@group(3) @binding(6) var densitySampler: sampler;
 
 const Z_NEAR: f32 = 10.0;
 const STEP_MULTIPLIER: f32 = 1.0;
@@ -50,7 +50,7 @@ fn rayDomainIntersections(o: vec3f, dirInv: vec3f) -> vec2f {
 fn lightmarchChannel(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f, withFluid: bool) -> f32 {
   var lightTransport = 1.0;
 
-  if (params.renderSolids != 0u && (params.additionalSolids != 0u || params.geometry == GEOMETRY_TERRAIN)) {
+  if (params.renderSolids != 0u && hasSolids()) {
     var dScene = 0.0;
     for (var i = 0; i < 100; i++) {
       let sdf = sceneSDF(origin + sunDir * dScene);
@@ -143,7 +143,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   }
 
   // Scene
-  if (params.renderSolids != 0u && (params.additionalSolids != 0u || params.geometry == GEOMETRY_TERRAIN)) {
+  if (params.renderSolids != 0u && hasSolids()) {
     var sdf = FLT_MAX;
     var dScene = 0.0;
     for (var i = 0; i < 100; i++) {
@@ -206,7 +206,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   var pos = origin + dir * dSolid;
   let backgroundAlpha = densityToAlpha(1e-6, dSolid);
 
-  if (renderable == R_SCENE && params.geometry == GEOMETRY_TERRAIN) {
+  if (renderable == R_SCENE && isWeather()) {
     var light = params.sunColor.rgb * max(0.0, dot(terrainNormal(pos), sunDir));
     if (params.renderShadows != 0u) { light *= lightmarchSurface(pos, sunDir, sunDirInv); }
     light = params.ambientColor.rgb + (1.0 - params.ambient) * light;
@@ -220,13 +220,12 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
       illumination *= lightmarchSurface(pos, sunDir, sunDirInv);
     }
     illumination = params.ambient + illumination * ambientInv;
-    var sceneColor = params.sceneColor.rgb;
-    if (params.geometry == GEOMETRY_HILLS) {
-      // Grassy slopes, rocky tops
-      let t = clamp(pos.y / (.45 * f32(params.gy)), 0.0, 1.0);
-      sceneColor = mix(vec3f(.42, .55, .3), params.floorColor.rgb, t);
+    var solidColor = params.solidColor.rgb;
+    if (params.solidColorTop.w > 0.0) {
+      let t = clamp(pos.y / (params.solidColorTop.w * f32(params.gy)), 0.0, 1.0);
+      solidColor = mix(solidColor, params.solidColorTop.rgb, t);
     }
-    mixColor(illumination * sceneColor, 1.0 - backgroundAlpha, &color);
+    mixColor(illumination * solidColor, 1.0 - backgroundAlpha, &color);
   }
 
   if (renderable == R_FLOOR) {

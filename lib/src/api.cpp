@@ -1,0 +1,136 @@
+#include "api.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace {
+thread_local std::string lastError;
+
+struct ApiError : std::runtime_error {
+  DCGridResult result;
+  ApiError(DCGridResult r, const std::string& message) : std::runtime_error(message), result(r) {}
+};
+}  // namespace
+
+void setLastError(const std::string& message) { lastError = message; }
+
+void checked(DCGridResult result) {
+  if (result == DCGRID_SUCCESS) return;
+  const std::string message = lastError;
+  switch (result) {
+    case DCGRID_ERROR_INVALID_ARGUMENT: throw std::invalid_argument(message);
+    case DCGRID_ERROR_UNSUPPORTED: throw Unsupported(message);
+    case DCGRID_ERROR_NOT_READY: throw NotReady(message);
+    default: throw std::runtime_error(message);
+  }
+}
+
+extern "C" {
+
+void dcgridDescDefaults(DCGridDesc* d) {
+  if (!d) return;
+  *d = DCGridDesc{};
+  d->size[0] = d->size[1] = d->size[2] = 128;
+  d->cellSize = 10000.f / 128;
+  d->grid = DCGRID_GRID_ADAPTIVE;
+  d->maxBlocks = 40000;
+  d->criterion = DCGRID_CRITERION_VORTICITY;
+  const float focus[4] = {.5f, .5f, .5f, 0};
+  std::copy(focus, focus + 4, d->focus);
+  d->densityScale = .002f;
+  d->dt = 3;
+  for (DCGridFace& f : d->faces) f = {DCGRID_FACE_NO_SLIP, {0, 0, 0}, 0};
+  d->weather = {DCGRID_TERRAIN_HILL, 0, {0, 0}, 0, 2, 1};
+}
+
+const char* dcgridGetLastError(void) { return lastError.c_str(); }
+
+void dcgridDestroy(DCGridSimulation* sim) { delete sim; }
+
+void dcgridPoll(DCGridSimulation* sim) {
+  if (!sim) return;
+  guard([&] { sim->poll(); });
+}
+
+int dcgridIsReady(const DCGridSimulation* sim) { return sim && sim->ready() ? 1 : 0; }
+
+DCGridResult dcgridGetStatus(const DCGridSimulation* sim) {
+  if (!sim) return DCGRID_ERROR_INVALID_ARGUMENT;
+  const std::string error = sim->error();
+  if (!error.empty()) {
+    setLastError(error);
+    return DCGRID_ERROR_DEVICE;
+  }
+  return sim->ready() ? DCGRID_SUCCESS : DCGRID_ERROR_NOT_READY;
+}
+
+DCGridResult dcgridReset(DCGridSimulation* sim) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    sim->reset();
+  });
+}
+
+DCGridResult dcgridStep(DCGridSimulation* sim) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    if (!sim->error().empty()) throw std::runtime_error(sim->error());
+    if (!sim->step()) throw NotReady("The simulation is building or resetting");
+  });
+}
+
+uint32_t dcgridStepsInFlight(DCGridSimulation* sim) { return sim ? sim->stepsInFlight() : 0; }
+
+void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
+  if (!sim || !p) return;
+  const DCGridDesc& d = sim->desc();
+  *p = DCGridStepParams{};
+  p->dt = d.dt;
+  p->criterion = d.criterion;
+  std::copy(d.focus, d.focus + 4, p->focus);
+  p->densityScale = d.densityScale;
+  std::copy(d.faces, d.faces + 6, p->faces);
+  std::copy(d.weather.wind, d.weather.wind + 2, p->wind);
+  p->vorticityConfinement = d.weather.vorticityConfinement;
+  p->emitHeat = d.weather.emitHeat;
+  p->emitRelativeHumidity = d.weather.emitRelativeHumidity;
+}
+
+DCGridResult dcgridSetStepParams(DCGridSimulation* sim, const DCGridStepParams* p) {
+  return guard([&] {
+    if (!sim || !p) throw std::invalid_argument("dcgridSetStepParams needs a simulation and parameters");
+    sim->setStepParams(*p);
+  });
+}
+
+DCGridResult dcgridSetSolids(DCGridSimulation* sim, const DCGridHostVolume* sdf) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    sim->setSolids(sdf);
+  });
+}
+
+DCGridResult dcgridSetSources(DCGridSimulation* sim, const DCGridHostVolume* density, const DCGridHostVolume* velocity) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    sim->setSources(density, velocity);
+  });
+}
+
+DCGridResult dcgridSetInflowMap(DCGridSimulation* sim, uint32_t face, const float* values) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    if (face >= 6) throw std::invalid_argument("Faces are numbered 0 to 5");
+    if (values && sim->desc().faces[face].type != DCGRID_FACE_INFLOW)
+      throw std::invalid_argument("Inflow maps are for inflow faces");
+    sim->setInflowMap(face, values);
+  });
+}
+
+void dcgridGetStats(const DCGridSimulation* sim, DCGridStats* stats) {
+  if (!sim || !stats) return;
+  *stats = DCGridStats{};
+  sim->stats(*stats);
+}
+
+}  // extern "C"

@@ -7,11 +7,13 @@
 
 // Weak CAS that retries spurious failures. Returns the previous value.
 fn casKey(i: u32, key: u32) -> u32 {
+  var old = HASH_EMPTY;
   loop {
     let r = atomicCompareExchangeWeak(&hashTbl[i], HASH_EMPTY, key);
-    if (r.exchanged || r.old_value != HASH_EMPTY) { return r.old_value; }
+    old = r.old_value;
+    if (r.exchanged || old != HASH_EMPTY) { break; }
   }
-  return HASH_EMPTY;
+  return old;
 }
 
 fn insertBlock(position: vec3i, level: u32) -> u32 {

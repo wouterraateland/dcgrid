@@ -12,7 +12,7 @@
     <aside id="panel">
       <header>
         <h1>DCGrid</h1>
-        <p>Adaptive grid smoke simulation on the GPU (WebGPU port)</p>
+        <p>Adaptive grid smoke simulation on the GPU (WebGPU, WebAssembly)</p>
       </header>
 
       <section>
@@ -26,15 +26,15 @@
         </label>
         <label class="row">Grid
           <select id="gridType">
-            <option value="dcgrid">DCGrid (adaptive)</option>
+            <option value="adaptive">DCGrid (adaptive)</option>
             <option value="uniform">Uniform</option>
           </select>
         </label>
         <label class="row">Adaptivity
           <select id="criterion">
-            <option value="1">Vorticity</option>
-            <option value="2">Smoke density</option>
-            <option value="0">Static (distance to focus)</option>
+            <option value="vorticity">Vorticity</option>
+            <option value="density">Smoke density</option>
+            <option value="static">Static (distance to focus)</option>
           </select>
         </label>
         <div id="stats" class="stats"></div>
@@ -42,8 +42,8 @@
 
       <details open>
         <summary>General</summary>
-        <label class="row check"><input type="checkbox" id="solids" /> Additional solids</label>
-        <label class="row">Timestep <input type="range" id="dt" min="0" max="60" step="1" /><output id="dtOut"></output></label>
+        <label class="row check"><input type="checkbox" id="solids" /> Solids</label>
+        <label class="row">Timestep <input type="range" id="dt" min="1" max="60" step="1" /><output id="dtOut"></output></label>
         <label class="row">Wind <input type="range" id="wind" min="0" max="20" step="1" /><output id="windOut"></output></label>
         <label class="row">Emission velocity <input type="range" id="emission" min="0" max="500" step="1" /><output id="emissionOut"></output></label>
       </details>
@@ -77,11 +77,11 @@
       <details open>
         <summary>Rendering</summary>
         <div class="row channels" id="channels">
-          <label><input type="radio" name="channel" value="0" /> Default</label>
-          <label><input type="radio" name="channel" value="1" /> Density</label>
-          <label><input type="radio" name="channel" value="2" /> Velocity</label>
-          <label><input type="radio" name="channel" value="4" /> Resolution</label>
-          <label><input type="radio" name="channel" value="3" /> Fluidity</label>
+          <label><input type="radio" name="channel" value="fluid" /> Default</label>
+          <label><input type="radio" name="channel" value="density" /> Density</label>
+          <label><input type="radio" name="channel" value="velocity" /> Velocity</label>
+          <label><input type="radio" name="channel" value="cell_size" /> Resolution</label>
+          <label><input type="radio" name="channel" value="fluidity" /> Fluidity</label>
         </div>
         <label class="row check"><input type="checkbox" id="renderSolids" /> Render solids</label>
         <label class="row check"><input type="checkbox" id="renderShadows" /> Render shadows</label>
@@ -95,7 +95,7 @@
         <summary>Colors</summary>
         <label class="row">Background <input type="color" id="backgroundColor" /></label>
         <label class="row">Smoke <input type="color" id="smokeColor" /></label>
-        <label class="row">Scene <input type="color" id="sceneColor" /></label>
+        <label class="row">Solids <input type="color" id="solidColor" /></label>
         <label class="row">Floor <input type="color" id="floorColor" /></label>
       </details>
 

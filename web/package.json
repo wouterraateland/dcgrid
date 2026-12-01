@@ -5,12 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "npm run build --prefix ../js && tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "devDependencies": {
     "@webgpu/types": "0.1.64",
     "typescript": "5.9.3",
     "vite": "6.4.1"
+  },
+  "dependencies": {
+    "dcgrid": "file:../js"
   }
 }

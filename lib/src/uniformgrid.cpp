@@ -1,4 +1,4 @@
-// Port of web/src/uniformgrid.ts (uniformgrid/fluid_simulation_uniform.cu)
+// Port of the CUDA uniform grid (cuda/src/uniformgrid/fluid_simulation_uniform.cu) to WebGPU
 #include "uniformgrid.h"
 
 #include <algorithm>
@@ -14,9 +14,8 @@ uint32_t mipmapCells(int w, int h, int d) {
 
 }  // namespace
 
-UniformGridSimulation::UniformGridSimulation(const GpuContext& ctx, const RenderLayouts& layouts,
-                                             const SimParams& params)
-    : FluidSimulation(ctx, layouts, params, 5), gx_(params.gx), gy_(params.gy), gz_(params.gz) {
+UniformGrid::UniformGrid(const GpuContext& ctx, const DCGridDesc& desc)
+    : FluidSimulation(ctx, desc, 5), gx_(int(desc.size[0])), gy_(int(desc.size[1])), gz_(int(desc.size[2])) {
   numCells_ = uint32_t(gx_ * gy_ * gz_);
   numMipCells_ = mipmapCells(gx_, gy_, gz_);
   const int minDim = std::min({gx_, gy_, gz_});
@@ -36,43 +35,49 @@ UniformGridSimulation::UniformGridSimulation(const GpuContext& ctx, const Render
   };
   for (uint64_t n : sizes) buffers_.push_back(storageBuffer(ctx, 4 * n));
 
-  const std::string code = "const N: u32 = " + std::to_string(numCells_) + "u;\nconst MIP: u32 = " +
-                           std::to_string(numMipCells_) + "u;\n" + embeddedFile("common.wgsl") + "\n" +
-                           embeddedFile("uniform.wgsl") + "\n" + embeddedFile("raymarch.wgsl");
-  buildPipelines(code, "uniform");
   bindBuffers({&paramsBuffer_, &buffers_[0], &buffers_[1], &buffers_[2], &buffers_[3], &buffers_[4]});
 }
 
-std::array<uint32_t, 3> UniformGridSimulation::wg(int level) const {
+std::string UniformGrid::gridSource() const {
+  return "const N: u32 = " + std::to_string(numCells_) + "u;\nconst MIP: u32 = " + std::to_string(numMipCells_) +
+         "u;\n" + embeddedFile("common.wgsl") + "\n" + embeddedFile("uniform.wgsl") + "\n";
+}
+
+void UniformGrid::build() {
+  builds_.push_back(createComputePipelines(ctx_, gridSource(), "uniform",
+                                           [this](const std::string&) -> WGPUPipelineLayout { return computeLayout_; }));
+}
+
+std::array<uint32_t, 3> UniformGrid::wg(int level) const {
   return {uint32_t(((gx_ >> level) + 7) / 8), uint32_t(((gy_ >> level) + 7) / 8), uint32_t(((gz_ >> level) + 3) / 4)};
 }
 
-void UniformGridSimulation::runLevel(const std::string& name, int level, std::array<uint32_t, 4> args) {
+void UniformGrid::runLevel(const std::string& name, int level, std::array<uint32_t, 4> args) {
   run(name, wg(level), args);
 }
 
-void UniformGridSimulation::reset() {
-  invalidateLight();
+void UniformGrid::recordReset() {
   for (auto& b : buffers_) runner_.fill(b);
-  adaptTopology();
+  setFluidity();
   runner_.submit();
-  runner_.waitIdle();
 }
 
-void UniformGridSimulation::adaptTopology() {
+void UniformGrid::setFluidity() {
   for (int level = 0; level < mipmapLevels_; level++) runLevel("set_fluidity", level, {uint32_t(level)});
 }
 
-void UniformGridSimulation::step() {
-  CpuTimer timer("record and submit step");
-  invalidateLight();
+void UniformGrid::recordStep() {
   std::optional<ProfilePhase> phase;
+  if (flags_.sources) {
+    phase.emplace("sources");
+    runLevel("apply_sources", 0, {0});
+  }
   phase.emplace("advection");
   // advectVelocity
   runLevel("advect_velocity", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[1], 0, 12ull * numCells_);
   phase.emplace("fluidity (set_fluidity)");
-  adaptTopology();
+  setFluidity();
   phase.emplace("pressure solve");
   // project
   const uint32_t top = uint32_t(mipmapLevels_ - 1);
@@ -92,10 +97,9 @@ void UniformGridSimulation::step() {
   // advectDensity
   runLevel("advect_density", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[0], 0, 4ull * numCells_);
-  submitStep();
 }
 
-void UniformGridSimulation::prepareEmptySpace() {
+void UniformGrid::prepareEmptySpace() {
   // Bricks of 8³ cells, super bricks of 4³ bricks (see uniform.wgsl), 4³ threads per workgroup
   auto up = [](uint32_t a, uint32_t b) { return (a + b - 1) / b; };
   const uint32_t b[3] = {up(gx_, 8), up(gy_, 8), up(gz_, 8)};
@@ -103,8 +107,11 @@ void UniformGridSimulation::prepareEmptySpace() {
   run("superbrick_extinction", {up(up(b[0], 4), 4), up(up(b[1], 4), 4), up(up(b[2], 4), 4)});
 }
 
-std::vector<std::string> UniformGridSimulation::stats() const {
-  char line[128];
-  snprintf(line, sizeof line, "Cells: %d×%d×%d = %.2fM", gx_, gy_, gz_, numCells_ / 1e6);
-  return {line, "Multigrid levels: " + std::to_string(mipmapLevels_)};
+void UniformGrid::stats(DCGridStats& s) const {
+  s.grid = DCGRID_GRID_UNIFORM;
+  s.size[0] = uint32_t(gx_);
+  s.size[1] = uint32_t(gy_);
+  s.size[2] = uint32_t(gz_);
+  s.cells = numCells_;
+  s.levels = uint32_t(mipmapLevels_);
 }

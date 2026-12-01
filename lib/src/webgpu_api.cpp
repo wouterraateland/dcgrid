@@ -1,0 +1,180 @@
+// The WebGPU backend behind the C API (include/dcgrid/webgpu.h, include/dcgrid/render.h).
+#include <dcgrid/render.h>
+#include <dcgrid/webgpu.h>
+#ifdef DCGRID_WGPU_NATIVE
+#include <webgpu/wgpu.h>  // wgpuDevicePoll
+#endif
+
+#include <algorithm>
+#include <memory>
+
+#include "api.h"
+#include "dcgrid.h"
+#include "uniformgrid.h"
+
+namespace {
+class WebGPUSimulation : public DCGridSimulation {
+ public:
+  WebGPUSimulation(WGPUInstance instance, WGPUDevice device, const DCGridDesc& desc) {
+    // Owned references, released last (also when construction throws)
+    wgpuInstanceAddRef(instance);
+    instanceRef_ = InstanceRef(instance);
+    wgpuDeviceAddRef(device);
+    deviceRef_ = DeviceRef(device);
+    queueRef_ = QueueRef(wgpuDeviceGetQueue(device));
+    ctx_.instance = instance;
+    ctx_.device = device;
+    ctx_.queue = queueRef_;
+    ctx_.timestamps = wgpuDeviceHasFeature(device, WGPUFeatureName_TimestampQuery);
+    if (wgpuDeviceGetLimits(device, &ctx_.limits) != WGPUStatus_Success) ctx_.limits = WGPU_LIMITS_INIT;
+    const uint32_t buffers = desc.grid == DCGRID_GRID_ADAPTIVE ? 9 : 5;
+    const uint32_t available = ctx_.limits.maxStorageBuffersPerShaderStage;
+    if (available != WGPU_LIMIT_U32_UNDEFINED && available > 0 && available < buffers)
+      throw std::invalid_argument("The " + std::string(desc.grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform") +
+                                  " grid needs " + std::to_string(buffers) +
+                                  " storage buffers per shader stage; the device allows " + std::to_string(available) +
+                                  " (request the adapter's maxStorageBuffersPerShaderStage)");
+#ifdef DCGRID_WGPU_NATIVE
+    ctx_.poll = [device](bool wait) { wgpuDevicePoll(device, wait, nullptr); };
+#else
+    ctx_.poll = [instance](bool) { wgpuInstanceProcessEvents(instance); };
+#endif
+    if (desc.grid == DCGRID_GRID_ADAPTIVE)
+      sim_ = std::make_unique<AdaptiveGrid>(ctx_, desc);
+    else
+      sim_ = std::make_unique<UniformGrid>(ctx_, desc);
+    sim_->start();
+  }
+
+  ~WebGPUSimulation() override { sim_.reset(); }
+
+  void poll() override { sim_->poll(); }
+  bool ready() const override { return sim_->ready(); }
+  std::string error() const override { return sim_->error(); }
+  void reset() override { sim_->reset(); }
+  bool step() override { return sim_->step(); }
+  uint32_t stepsInFlight() override { return uint32_t(sim_->stepsInFlight()); }
+  const DCGridDesc& desc() const override { return sim_->desc(); }
+  void setStepParams(const DCGridStepParams& p) override { sim_->setStepParams(p); }
+  void setSolids(const DCGridHostVolume* sdf) override { sim_->setSolids(sdf); }
+  void setSources(const DCGridHostVolume* d, const DCGridHostVolume* v) override { sim_->setSources(d, v); }
+  void setInflowMap(uint32_t face, const float* values) override { sim_->setInflowMap(face, values); }
+  void stats(DCGridStats& s) const override {
+    sim_->stats(s);
+    s.steps = sim_->steps();
+  }
+
+  FluidSimulation& sim() { return *sim_; }
+
+ private:
+  using InstanceRef = GpuHandle<WGPUInstance, wgpuInstanceRelease>;
+  using DeviceRef = GpuHandle<WGPUDevice, wgpuDeviceRelease>;
+  using QueueRef = GpuHandle<WGPUQueue, wgpuQueueRelease>;
+  InstanceRef instanceRef_;
+  DeviceRef deviceRef_;
+  QueueRef queueRef_;
+  GpuContext ctx_;
+  std::unique_ptr<FluidSimulation> sim_;
+};
+
+WebGPUSimulation& webgpu(DCGridSimulation* sim) {
+  auto* s = dynamic_cast<WebGPUSimulation*>(sim);
+  if (!s) throw std::invalid_argument("Not a WebGPU simulation");
+  return *s;
+}
+}  // namespace
+
+struct DCGridRenderer {
+  DCGridSimulation* owner;
+  std::unique_ptr<Renderer> renderer;
+};
+
+extern "C" {
+
+DCGridResult dcgridCreateWebGPU(WGPUInstance instance, WGPUDevice device, const DCGridDesc* desc,
+                                DCGridSimulation** sim) {
+  return guard([&] {
+    if (!instance || !device || !desc || !sim) throw std::invalid_argument("dcgridCreateWebGPU needs an instance, a device and a description");
+    *sim = nullptr;
+    validateDesc(*desc);
+    *sim = new WebGPUSimulation(instance, device, *desc);
+  });
+}
+
+DCGridResult dcgridSampleFieldWebGPU(DCGridSimulation* sim, DCGridField field, WGPUTexture target) {
+  return guard([&] {
+    if (!target || field > DCGRID_FIELD_CELL_SIZE) throw std::invalid_argument("dcgridSampleFieldWebGPU needs a field and a texture");
+    if (!webgpu(sim).sim().sampleField(field, target)) throw NotReady("The field pipelines are compiling");
+  });
+}
+
+void dcgridFlush(DCGridSimulation* sim) {
+  guard([&] { webgpu(sim).sim().flush(); });
+}
+
+void dcgridRenderSettingsDefaults(DCGridRenderSettings* s) {
+  if (!s) return;
+  *s = DCGridRenderSettings{};
+  s->channel = DCGRID_RENDER_FLUID;
+  s->solids = s->shadows = s->precise = 1;
+  s->antialiasing = 1;
+  s->shadowSamples = 100;
+  s->ambient = .3f;
+  auto set = [](float* c, float r, float g, float b) { c[0] = r, c[1] = g, c[2] = b; };
+  set(s->backgroundColor, 0, 0, 0);
+  set(s->floorColor, 178 / 255.f, 158 / 255.f, 135 / 255.f);
+  set(s->smokeColor, .9f, .9f, .9f);
+  set(s->solidColor, 107 / 255.f, 163 / 255.f, 204 / 255.f);
+  set(s->solidColorTop, 107 / 255.f, 163 / 255.f, 204 / 255.f);
+  s->solidColorHeight = 0;
+  set(s->sunColor, 1, 1, 1);
+  set(s->ambientColor, .3f, .3f, .3f);
+}
+
+void dcgridSceneRenderSettings(uint32_t scene, DCGridRenderSettings* settings) {
+  if (!settings || scene >= scenes().size()) return;
+  DCGridRenderSettings defaults;
+  dcgridRenderSettingsDefaults(&defaults);
+  auto color = [&](const nlohmann::json& r, const char* key, float* out, const float* fallback) {
+    for (int i = 0; i < 3; i++) out[i] = r.contains(key) ? float(r[key][i]) : fallback[i];
+  };
+  const nlohmann::json& r = scenes()[scene].value("render", nlohmann::json::object());
+  color(r, "solidColor", settings->solidColor, defaults.solidColor);
+  color(r, "solidColorTop", settings->solidColorTop, defaults.solidColorTop);
+  settings->solidColorHeight = r.value("solidColorHeight", 0.f);
+  color(r, "sunColor", settings->sunColor, defaults.sunColor);
+  color(r, "ambientColor", settings->ambientColor, defaults.ambientColor);
+}
+
+DCGridResult dcgridRendererCreate(DCGridSimulation* sim, DCGridRenderer** renderer) {
+  return guard([&] {
+    if (!renderer) throw std::invalid_argument("dcgridRendererCreate needs an output");
+    *renderer = nullptr;
+    *renderer = new DCGridRenderer{sim, std::make_unique<Renderer>(webgpu(sim).sim())};
+  });
+}
+
+void dcgridRendererDestroy(DCGridRenderer* renderer) { delete renderer; }
+
+int dcgridRendererIsReady(const DCGridRenderer* renderer) { return renderer && renderer->renderer->ready() ? 1 : 0; }
+
+DCGridResult dcgridRender(DCGridRenderer* renderer, const DCGridCamera* camera, const DCGridRenderSettings* settings,
+                          WGPUTexture target) {
+  return guard([&] {
+    if (!renderer || !camera || !settings || !target) throw std::invalid_argument("dcgridRender needs a renderer, camera, settings and target");
+    Renderer& r = *renderer->renderer;
+    if (!r.error().empty()) throw std::runtime_error("Render shader: " + r.error());
+    FluidSimulation& sim = webgpu(renderer->owner).sim();
+    if (!sim.error().empty()) throw std::runtime_error(sim.error());
+    if (!r.ready() || !sim.ready()) throw NotReady("The simulation or the render pipelines are not ready");
+    r.render(*camera, *settings, target);
+  });
+}
+
+void dcgridRendererInvalidate(DCGridRenderer* renderer) {
+  if (renderer) renderer->renderer->invalidate();
+}
+
+int dcgridRendererBusy(DCGridRenderer* renderer) { return renderer && renderer->renderer->busy() ? 1 : 0; }
+
+}  // extern "C"

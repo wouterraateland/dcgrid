@@ -296,6 +296,25 @@ fn advectDensity(pos: vec3f) -> f32 {
   return q;
 }
 
+// After the solids changed
+@compute @workgroup_size(64)
+fn update_fluidity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  cellData[FLUID + c.cellIndex] = getCellFluidity(c.pos.x, c.pos.y, c.pos.z, 1 << c.level);
+}
+
+// Source volumes: density and velocity rates per second at each cell's center
+@compute @workgroup_size(64)
+fn apply_sources(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  let scale = 1 << c.level;
+  let i = c.cellIndex;
+  cellData[i] += params.dt * sourceDensityAt(c.pos.x, c.pos.y, c.pos.z, scale);
+  setVelocity(i, velocityAt(i) + params.dt * sourceVelocityAt(c.pos.x, c.pos.y, c.pos.z, scale));
+}
+
 @compute @workgroup_size(64)
 fn advect_velocity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let c = useCell(wid, nwg, lid);
@@ -512,7 +531,7 @@ fn cellScore(cellIndex: u32) -> f32 {
       return 1e3 * (wGet(W_CLOUD, cellIndex) + wGet(W_ICE, cellIndex) + wGet(W_RAIN, cellIndex)) +
         1e2 * wGet(W_ASH, cellIndex);
     }
-    return cellData[cellIndex] / params.densityEmission;
+    return cellData[cellIndex] / params.densityScale;
   }
   let b = TEMP + 3u * cellIndex;
   return length(vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]));
@@ -685,13 +704,16 @@ fn emptySpace(pos: vec3f) -> EmptyBox {
 
 // ---------------------------------------------------------------- rendering
 
-fn sampleGrid(pos: vec3f) -> Aux {
+fn sampleGrid(pos: vec3f) -> Aux { return sampleGridMode(pos, params.renderPrecise != 0u); }
+
+// trilinear: interpolated; otherwise the value of the cell containing pos
+fn sampleGridMode(pos: vec3f, trilinear: bool) -> Aux {
   var aux: Aux;
   let ipos = clampPos(vec3i(floor(pos)));
   let r = getBlockIndexDeep(ipos, 0u);
   aux.scale = 1 << r.level;
 
-  if (params.renderPrecise == 0u) {
+  if (!trilinear) {
     aux.ipos = r.pos;
     let i = BV * r.index + localCellIndex(r.pos % BW);
     for (var k = 0u; k < 8u; k++) { aux.ci[k] = i; }

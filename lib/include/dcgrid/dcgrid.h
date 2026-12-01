@@ -1,0 +1,246 @@
+/*
+ * DCGrid: adaptive-grid smoke simulation on the GPU.
+ *
+ * The library records into a device the caller owns (WebGPU, or CUDA where built with it) and never
+ * blocks: creating and resetting a simulation return at once, and dcgridPoll advances them until
+ * dcgridIsReady. Steps are submitted without waiting for the GPU; the grid adapts from scores it
+ * reads back asynchronously.
+ *
+ * Scenes are described with volumes and per-face boundaries:
+ *   - solids: a signed distance volume in meters (negative inside a solid);
+ *   - sources: density and velocity rates per second, added every step;
+ *   - the six domain faces: no-slip, free-slip, inflow (uniform or per cell) or outflow.
+ * Volumes span the whole domain at any resolution, with voxels on its corners: voxel (0, 0, 0) at
+ * the domain's origin and voxel (n - 1) at the far side along each axis. They are sampled with
+ * trilinear filtering (in half precision on WebGPU).
+ *
+ * Output: dcgridSampleField resamples a field into a 3D texture for any renderer. The optional
+ * render module (dcgrid/render.h) raymarches the simulation into a 2D texture.
+ *
+ * Errors: functions return a DCGridResult; dcgridGetLastError describes the last failure on the
+ * calling thread.
+ */
+#ifndef DCGRID_H_
+#define DCGRID_H_
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DCGRID_VERSION_MAJOR 0
+#define DCGRID_VERSION_MINOR 2
+#define DCGRID_VERSION_PATCH 0
+
+typedef enum DCGridResult {
+  DCGRID_SUCCESS = 0,
+  DCGRID_ERROR_INVALID_ARGUMENT = 1,
+  /** The backend does not implement this (for example the weather extension on CUDA). */
+  DCGRID_ERROR_UNSUPPORTED = 2,
+  /** Still building or resetting: call dcgridPoll until dcgridIsReady. */
+  DCGRID_ERROR_NOT_READY = 3,
+  /** Shader compilation or a device error; the simulation cannot continue. */
+  DCGRID_ERROR_DEVICE = 4,
+} DCGridResult;
+
+typedef enum DCGridGrid {
+  /** DCGrid: blocks of 4³ cells on up to 8 levels, refined where the criterion scores highest. */
+  DCGRID_GRID_ADAPTIVE = 0,
+  /** One uniform grid at the finest resolution. */
+  DCGRID_GRID_UNIFORM = 1,
+} DCGridGrid;
+
+typedef enum DCGridCriterion {
+  /** Refine towards a fixed focus point (DCGridDesc.focus). */
+  DCGRID_CRITERION_STATIC = 0,
+  DCGRID_CRITERION_VORTICITY = 1,
+  /** Smoke density (cloud, ice, rain and ash with the weather extension). */
+  DCGRID_CRITERION_DENSITY = 2,
+} DCGridCriterion;
+
+typedef enum DCGridFaceType {
+  /** Wall: zero velocity, no density. */
+  DCGRID_FACE_NO_SLIP = 0,
+  /** Wall: zero normal velocity, no density. */
+  DCGRID_FACE_FREE_SLIP = 1,
+  /** Prescribed velocity and density: DCGridFace values, or a map (dcgridSetInflowMap). */
+  DCGRID_FACE_INFLOW = 2,
+  /** Zero gradient: velocity and density continue past the face. */
+  DCGRID_FACE_OUTFLOW = 3,
+} DCGridFaceType;
+
+/** Face indices in DCGridDesc.faces. */
+enum {
+  DCGRID_FACE_NEGATIVE_X = 0,
+  DCGRID_FACE_POSITIVE_X = 1,
+  DCGRID_FACE_NEGATIVE_Y = 2,
+  DCGRID_FACE_POSITIVE_Y = 3,
+  DCGRID_FACE_NEGATIVE_Z = 4,
+  DCGRID_FACE_POSITIVE_Z = 5,
+};
+
+typedef struct DCGridFace {
+  DCGridFaceType type;
+  /** Inflow velocity in m/s and density, for DCGRID_FACE_INFLOW. */
+  float velocity[3];
+  float density;
+} DCGridFace;
+
+/** Extensions (DCGridDesc.extensions). */
+enum {
+  /**
+   * Weather: temperature, vapor, clouds, ice, rain and ash over a terrain height map, with wind
+   * through the sides. Adaptive grid on WebGPU only. Replaces faces, solids and sources.
+   */
+  DCGRID_EXTENSION_WEATHER = 1u << 0,
+};
+
+typedef enum DCGridTerrain {
+  DCGRID_TERRAIN_HILL = 0,
+  DCGRID_TERRAIN_MOUNTAIN = 1,
+} DCGridTerrain;
+
+typedef struct DCGridWeather {
+  DCGridTerrain terrain;
+  /** Start a fire on the terrain. */
+  uint32_t ignite;
+  /** Wind through the sides in m/s (x, z). */
+  float wind[2];
+  float vorticityConfinement;
+  float emitHeat;
+  float emitRelativeHumidity;
+} DCGridWeather;
+
+typedef struct DCGridDesc {
+  /** Cells along x, y, z at the finest resolution. */
+  uint32_t size[3];
+  /** Cell size in meters. */
+  float cellSize;
+  DCGridGrid grid;
+  /** Memory budget of the adaptive grid in blocks of 4³ cells. */
+  uint32_t maxBlocks;
+  DCGridCriterion criterion;
+  /** Static criterion: focus point (fraction of the domain) and a radius without refinement (fraction of size[0]). */
+  float focus[4];
+  /** Density at which the density criterion scores 1 per cell. */
+  float densityScale;
+  /** Time step in seconds. */
+  float dt;
+  DCGridFace faces[6];
+  /** DCGRID_EXTENSION_* bits. */
+  uint32_t extensions;
+  DCGridWeather weather;
+} DCGridDesc;
+
+/** Fills a description with defaults: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */
+void dcgridDescDefaults(DCGridDesc* desc);
+
+typedef struct DCGridSimulation DCGridSimulation;
+
+void dcgridDestroy(DCGridSimulation* sim);
+
+/** Processes finished GPU work: advances building, resetting and the adaptation. Call once per frame. */
+void dcgridPoll(DCGridSimulation* sim);
+/** Built and reset: steps and renders can be recorded. */
+int dcgridIsReady(const DCGridSimulation* sim);
+/** DCGRID_SUCCESS, DCGRID_ERROR_NOT_READY, or the error that stopped the simulation. */
+DCGridResult dcgridGetStatus(const DCGridSimulation* sim);
+const char* dcgridGetLastError(void);
+
+/** Back to the initial state (zero fields, coarse grid); not ready until dcgridPoll has finished it. */
+DCGridResult dcgridReset(DCGridSimulation* sim);
+/** Records and submits one step. */
+DCGridResult dcgridStep(DCGridSimulation* sim);
+/** Submitted steps the GPU has not finished (including the adaptive grid's score readback). */
+uint32_t dcgridStepsInFlight(DCGridSimulation* sim);
+
+/** Settings that may change between steps. */
+typedef struct DCGridStepParams {
+  float dt;
+  DCGridCriterion criterion;
+  float focus[4];
+  float densityScale;
+  DCGridFace faces[6];
+  /** Weather extension only. */
+  float wind[2];
+  float vorticityConfinement;
+  float emitHeat;
+  float emitRelativeHumidity;
+} DCGridStepParams;
+
+void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* params);
+DCGridResult dcgridSetStepParams(DCGridSimulation* sim, const DCGridStepParams* params);
+
+/** Dense volume in host memory: x fastest, then y, then z. Voxels lie on the domain's corners (see above). */
+typedef struct DCGridHostVolume {
+  uint32_t size[3];
+  /** 1 (scalar) or 4 (vector in xyz; w ignored) floats per voxel. */
+  uint32_t channels;
+  const float* data;
+} DCGridHostVolume;
+
+/** Solid signed distance in meters (negative inside); NULL removes solids. */
+DCGridResult dcgridSetSolids(DCGridSimulation* sim, const DCGridHostVolume* sdf);
+/** Density per second (1 channel) and velocity in m/s² (4 channels); NULL removes a source. */
+DCGridResult dcgridSetSources(DCGridSimulation* sim, const DCGridHostVolume* density, const DCGridHostVolume* velocity);
+/**
+ * Per-cell inflow for an inflow face: 4 floats (velocity xyz in m/s, density) per finest cell of
+ * the face, along its two other axes (x faces: y then z; y faces: x then z; z faces: x then y),
+ * first axis fastest. NULL returns to the face's uniform values.
+ */
+DCGridResult dcgridSetInflowMap(DCGridSimulation* sim, uint32_t face, const float* values);
+
+typedef struct DCGridStats {
+  DCGridGrid grid;
+  uint32_t size[3];
+  /** Allocated blocks and cells (adaptive), or cells (uniform). */
+  uint32_t blocks;
+  uint64_t cells;
+  uint32_t levels;
+  /** Active and maximum blocks per level (adaptive). */
+  uint32_t levelBlocks[8];
+  uint32_t levelMaxBlocks[8];
+  /** Blocks the last adaptation moved and refined. */
+  uint32_t moved, refined;
+  uint64_t steps;
+} DCGridStats;
+
+void dcgridGetStats(const DCGridSimulation* sim, DCGridStats* stats);
+
+typedef enum DCGridField {
+  DCGRID_FIELD_DENSITY = 0,
+  /** m/s in xyz. */
+  DCGRID_FIELD_VELOCITY = 1,
+  /** 1 in fluid, 0 in solids. */
+  DCGRID_FIELD_FLUIDITY = 2,
+  /** Size of the cell covering each point, in finest cells. */
+  DCGRID_FIELD_CELL_SIZE = 3,
+} DCGridField;
+
+/* ------------------------------------------------------------------ preset scenes */
+
+/** Number of preset scenes (sphere obstacle, open plume, wind over hills, wildfire, clouds). */
+uint32_t dcgridSceneCount(void);
+const char* dcgridSceneName(uint32_t scene);
+
+typedef struct DCGridSceneView {
+  /** Domain extent in units of 10 km. */
+  float shape[3];
+  /** Orbit camera: yaw and pitch in radians, zoom relative to the domain. */
+  float yaw, pitch, zoom;
+} DCGridSceneView;
+
+/**
+ * Description of a preset scene with `resolution` cells per 10 km (the grid is shape × resolution
+ * cells). Keeps desc->grid and desc->maxBlocks.
+ */
+DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc* desc, DCGridSceneView* view);
+/** Uploads a preset scene's solids, sources and inflow maps into a simulation described by it. */
+DCGridResult dcgridSceneApply(DCGridSimulation* sim, uint32_t scene);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // DCGRID_H_

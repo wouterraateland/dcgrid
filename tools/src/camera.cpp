@@ -19,19 +19,21 @@ const Vec3 SUN_DIR = [] {
   const float p = -2.5f, y = -2.1f;
   return Vec3{-std::cos(p) * std::cos(y), -std::sin(p), -std::cos(p) * std::sin(y)};
 }();
+
+void copy(const Vec3& v, float* out) { std::copy(v.begin(), v.end(), out); }
 }  // namespace
 
-OrbitCamera frameScene(const Scene& scene) {
-  const Vec3 domain = {scene.shape[0] * 10000.f, scene.shape[1] * 10000.f, scene.shape[2] * 10000.f};  // meters
+OrbitCamera frameScene(const DCGridSceneView& view) {
+  const Vec3 domain = {view.shape[0] * 10000.f, view.shape[1] * 10000.f, view.shape[2] * 10000.f};  // meters
   OrbitCamera c;
   c.target = {domain[0] / 2, domain[1] / 2, domain[2] / 2};
-  c.distance = scene.camera.zoom * std::max(domain[0], domain[1]) / std::sin(50 * DEG);
-  c.yaw = scene.camera.yaw;
-  c.pitch = scene.camera.pitch;
+  c.distance = view.zoom * std::max(domain[0], domain[1]) / std::sin(50 * DEG);
+  c.yaw = view.yaw;
+  c.pitch = view.pitch;
   return c;
 }
 
-CameraState cameraState(const OrbitCamera& camera, uint32_t width, uint32_t height) {
+DCGridCamera cameraState(const OrbitCamera& camera) {
   const float cp = std::cos(camera.pitch);
   const Vec3 offset = {cp * std::sin(camera.yaw), std::sin(camera.pitch), cp * std::cos(camera.yaw)};
   Vec3 eye;
@@ -39,5 +41,12 @@ CameraState cameraState(const OrbitCamera& camera, uint32_t width, uint32_t heig
   const Vec3 forward = normalize(sub(camera.target, eye));
   const Vec3 right = normalize(cross(forward, {0, 1, 0}));
   const Vec3 up = cross(right, forward);
-  return {eye, right, up, forward, SUN_DIR, {width, height}, std::sin(50 * DEG)};
+  DCGridCamera c{};
+  copy(eye, c.eye);
+  copy(right, c.right);
+  copy(up, c.up);
+  copy(forward, c.forward);
+  copy(SUN_DIR, c.sunDirection);
+  c.fovScale = std::sin(50 * DEG);
+  return c;
 }

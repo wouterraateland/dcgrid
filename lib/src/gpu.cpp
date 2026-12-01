@@ -45,6 +45,16 @@ Buffer::~Buffer() {
 }
 
 Buffer storageBuffer(const GpuContext& ctx, uint64_t size, const char* label) {
+  // Report what the device lacks instead of failing validation later
+  const uint64_t binding = ctx.limits.maxStorageBufferBindingSize, total = ctx.limits.maxBufferSize;
+  if (binding != WGPU_LIMIT_U64_UNDEFINED && binding > 0 && size > binding)
+    throw std::invalid_argument("The " + std::string(label ? label : "storage") + " buffer needs " + std::to_string(size) +
+                                " bytes, above the device's maxStorageBufferBindingSize (" + std::to_string(binding) +
+                                "); request the adapter's limit, or use fewer blocks or cells");
+  if (total != WGPU_LIMIT_U64_UNDEFINED && total > 0 && size > total)
+    throw std::invalid_argument("The " + std::string(label ? label : "storage") + " buffer needs " + std::to_string(size) +
+                                " bytes, above the device's maxBufferSize (" + std::to_string(total) +
+                                "); request the adapter's limit, or use fewer blocks or cells");
   return Buffer(ctx, size, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst, label);
 }
 
@@ -89,6 +99,8 @@ Texture::~Texture() {
 struct Runner::Submission {
   uint64_t id = 0;
   bool gpuDone = false;
+  /** Profiling: timestamps were requested / read (or failed to map). */
+  bool mapping = false, mapped = false;
   std::function<void()> onComplete;
   // Profiling: resolved timestamps (kept until the GPU is done) and the labels of their dispatches
   std::unique_ptr<Buffer> resolved, timestamps;
@@ -122,7 +134,6 @@ Runner::Runner(const GpuContext& ctx)
 }
 
 Runner::~Runner() {
-  waitIdle();
   if (pass_) wgpuComputePassEncoderRelease(pass_);
   if (encoder_) wgpuCommandEncoderRelease(encoder_);
   // Release only: destroying first makes wgpu-native 29 release the query set twice
@@ -147,7 +158,7 @@ void Runner::endPass() {
 }
 
 void Runner::dispatch(WGPUComputePipeline pipeline, WGPUBindGroup group0, std::array<uint32_t, 3> workgroups,
-                      std::array<uint32_t, 4> args, WGPUBindGroup group2, const char* label) {
+                      std::array<uint32_t, 4> args, std::initializer_list<WGPUBindGroup> groups, const char* label) {
   if (slot_ >= ARGS_SLOTS) throw std::runtime_error("Too many dispatches in one submit");
   std::copy(args.begin(), args.end(), argsData_.begin() + slot_ * (ARGS_STRIDE / 4));
 
@@ -179,7 +190,11 @@ void Runner::dispatch(WGPUComputePipeline pipeline, WGPUBindGroup group0, std::a
   wgpuComputePassEncoderSetPipeline(p, pipeline);
   wgpuComputePassEncoderSetBindGroup(p, 0, group0, 0, nullptr);
   wgpuComputePassEncoderSetBindGroup(p, 1, argsGroup_, 1, &offset);
-  if (group2) wgpuComputePassEncoderSetBindGroup(p, 2, group2, 0, nullptr);
+  uint32_t index = 2;
+  for (WGPUBindGroup g : groups) {
+    if (g) wgpuComputePassEncoderSetBindGroup(p, index, g, 0, nullptr);
+    index++;
+  }
   wgpuComputePassEncoderDispatchWorkgroups(p, workgroups[0], workgroups[1], workgroups[2]);
   slot_++;
   if (timed) endPass();
@@ -228,7 +243,7 @@ uint64_t Runner::submit(std::function<void()> onComplete) {
     if (onComplete) onComplete();
     return 0;
   }
-  auto s = std::make_unique<Submission>();
+  auto s = std::make_shared<Submission>();
   s->id = nextId_++;
   s->onComplete = std::move(onComplete);
   if (!labels_.empty()) {
@@ -250,30 +265,46 @@ uint64_t Runner::submit(std::function<void()> onComplete) {
 
   WGPUQueueWorkDoneCallbackInfo done = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
   done.mode = WGPUCallbackMode_AllowProcessEvents;
-  done.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void* submission, void*) {
-    static_cast<Submission*>(submission)->gpuDone = true;
+  done.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void* holder, void*) {
+    std::unique_ptr<std::shared_ptr<Submission>> s(static_cast<std::shared_ptr<Submission>*>(holder));
+    (*s)->gpuDone = true;
   };
-  done.userdata1 = s.get();
+  done.userdata1 = new std::shared_ptr<Submission>(s);
   wgpuQueueOnSubmittedWorkDone(ctx_.queue, done);
-  const uint64_t id = s->id;
-  inFlight_.push_back(std::move(s));
-  return id;
+  inFlight_.push_back(s);
+  return s->id;
 }
 
 void Runner::poll() {
   ctx_.poll(false);
   // Submissions finish in order; run their callbacks in order
   while (!inFlight_.empty() && inFlight_.front()->gpuDone) {
-    std::unique_ptr<Submission> s = std::move(inFlight_.front());
-    inFlight_.erase(inFlight_.begin());
-    if (s->timestamps) {
-      const auto* ticks = static_cast<const uint64_t*>(mapRead(ctx_, s->timestamps->buffer, 0, s->timestamps->size));
-      for (size_t i = 0; i < s->labels.size(); i++) {
-        s->labels[i].ms = ticks[2 * i + 1] > ticks[2 * i] ? double(ticks[2 * i + 1] - ticks[2 * i]) * 1e-6 : 0;
-        profiler.gpu.push_back(std::move(s->labels[i]));
-      }
-      wgpuBufferUnmap(s->timestamps->buffer);
+    std::shared_ptr<Submission> s = inFlight_.front();
+    if (s->timestamps && !s->mapped) {
+      if (s->mapping) return;
+      // Read the timestamps asynchronously, then finish this submission
+      s->mapping = true;
+      WGPUBufferMapCallbackInfo info = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+      info.mode = WGPUCallbackMode_AllowProcessEvents;
+      info.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void* holder, void*) {
+        std::unique_ptr<std::shared_ptr<Submission>> h(static_cast<std::shared_ptr<Submission>*>(holder));
+        Submission& sub = **h;
+        sub.mapped = true;
+        if (status != WGPUMapAsyncStatus_Success) return;
+        const auto* ticks =
+            static_cast<const uint64_t*>(wgpuBufferGetConstMappedRange(sub.timestamps->buffer, 0, sub.timestamps->size));
+        for (size_t i = 0; i < sub.labels.size(); i++) {
+          sub.labels[i].ms = ticks[2 * i + 1] > ticks[2 * i] ? double(ticks[2 * i + 1] - ticks[2 * i]) * 1e-6 : 0;
+          profiler.gpu.push_back(std::move(sub.labels[i]));
+        }
+        wgpuBufferUnmap(sub.timestamps->buffer);
+      };
+      info.userdata1 = new std::shared_ptr<Submission>(s);
+      wgpuBufferMapAsync(s->timestamps->buffer, WGPUMapMode_Read, 0, s->timestamps->size, info);
+      ctx_.poll(false);
+      if (!s->mapped) return;
     }
+    inFlight_.erase(inFlight_.begin());
     completed_ = s->id;
     if (s->onComplete) s->onComplete();
   }
@@ -285,18 +316,18 @@ bool Runner::done(uint64_t id) {
 }
 
 void Runner::waitIdle() {
-  while (!inFlight_.empty()) {
-    ctx_.poll(true);
+  waitUntil(ctx_, [&] {
     poll();
-  }
+    return inFlight_.empty();
+  });
 }
 
 // ------------------------------------------------------------------ pipelines and readback
 
-std::unordered_map<std::string, ComputePipeline> createComputePipelines(
+std::shared_ptr<PipelineBuild> createComputePipelines(
     const GpuContext& ctx, const std::string& source, const std::string& label,
-    const std::function<WGPUPipelineLayout(const std::string&)>& layoutFor) {
-  wgpuDevicePushErrorScope(ctx.device, WGPUErrorFilter_Validation);
+    const std::function<WGPUPipelineLayout(const std::string&)>& layoutFor,
+    const std::function<bool(const std::string&)>& include) {
   WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
   wgsl.code = sv(source);
   WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -304,35 +335,86 @@ std::unordered_map<std::string, ComputePipeline> createComputePipelines(
   desc.label = sv(label);
   ShaderModule module(wgpuDeviceCreateShaderModule(ctx.device, &desc));
 
-  std::unordered_map<std::string, ComputePipeline> pipelines;
+  struct Request {
+    std::shared_ptr<PipelineBuild> build;
+    std::string entry;
+  };
+  auto build = std::make_shared<PipelineBuild>();
+#ifndef DCGRID_WGPU_NATIVE  // not implemented in wgpu-native (it panics); its pipeline errors carry the message
+  // The compiler's messages explain why pipelines fail; they replace the pipeline error
+  WGPUCompilationInfoCallbackInfo compilation = WGPU_COMPILATION_INFO_CALLBACK_INFO_INIT;
+  compilation.mode = WGPUCallbackMode_AllowProcessEvents;
+  compilation.callback = [](WGPUCompilationInfoRequestStatus status, const WGPUCompilationInfo* info, void* holder,
+                            void*) {
+    std::unique_ptr<std::shared_ptr<PipelineBuild>> b(static_cast<std::shared_ptr<PipelineBuild>*>(holder));
+    PipelineBuild& build = **b;
+    build.pending--;
+    if (status != WGPUCompilationInfoRequestStatus_Success || !info) return;
+    std::string errors;
+    for (size_t i = 0; i < info->messageCount; i++) {
+      const WGPUCompilationMessage& m = info->messages[i];
+      if (m.type != WGPUCompilationMessageType_Error) continue;
+      errors += "\n  line " + std::to_string(m.lineNum) + ":" + std::to_string(m.linePos) + ": " + str(m.message);
+    }
+    if (!errors.empty()) build.compilerErrors = errors;
+  };
+  compilation.userdata1 = new std::shared_ptr<PipelineBuild>(build);
+  build->pending++;
+  wgpuShaderModuleGetCompilationInfo(module, compilation);
+#endif
+#ifdef DCGRID_WGPU_NATIVE
+  // wgpu-native has no asynchronous pipeline creation: create them here and collect errors with an
+  // error scope, whose result still arrives through a callback
+  wgpuDevicePushErrorScope(ctx.device, WGPUErrorFilter_Validation);
   for (const std::string& entry : entryPoints(source)) {
+    if (include && !include(entry)) continue;
     WGPUComputePipelineDescriptor pipeline = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     const std::string name = label + ":" + entry;
     pipeline.label = sv(name);
     pipeline.layout = layoutFor(entry);
     pipeline.compute.module = module;
     pipeline.compute.entryPoint = sv(entry);
-    pipelines.emplace(entry, ComputePipeline(wgpuDeviceCreateComputePipeline(ctx.device, &pipeline)));
+    build->pipelines.emplace(entry, ComputePipeline(wgpuDeviceCreateComputePipeline(ctx.device, &pipeline)));
   }
-
-  struct Result {
-    bool done = false;
-    WGPUErrorType type = WGPUErrorType_NoError;
-    std::string message;
-  } result;
   WGPUPopErrorScopeCallbackInfo pop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
   pop.mode = WGPUCallbackMode_AllowProcessEvents;
-  pop.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void* r, void*) {
-    auto* res = static_cast<Result*>(r);
-    res->done = true;
-    res->type = type;
-    res->message = str(message);
+  pop.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void* holder, void*) {
+    std::unique_ptr<std::shared_ptr<PipelineBuild>> b(static_cast<std::shared_ptr<PipelineBuild>*>(holder));
+    (*b)->pending--;
+    if (type != WGPUErrorType_NoError) (*b)->error = str(message);
   };
-  pop.userdata1 = &result;
+  pop.userdata1 = new std::shared_ptr<PipelineBuild>(build);
+  build->pending++;
   wgpuDevicePopErrorScope(ctx.device, pop);
-  while (!result.done) ctx.poll(true);
-  if (result.type != WGPUErrorType_NoError) throw std::runtime_error(label + ": " + result.message);
-  return pipelines;
+#else
+  for (const std::string& entry : entryPoints(source)) {
+    if (include && !include(entry)) continue;
+    WGPUComputePipelineDescriptor pipeline = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    const std::string name = label + ":" + entry;
+    pipeline.label = sv(name);
+    pipeline.layout = layoutFor(entry);
+    pipeline.compute.module = module;
+    pipeline.compute.entryPoint = sv(entry);
+    WGPUCreateComputePipelineAsyncCallbackInfo info = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+    info.mode = WGPUCallbackMode_AllowProcessEvents;
+    info.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message,
+                       void* request, void*) {
+      std::unique_ptr<Request> r(static_cast<Request*>(request));
+      PipelineBuild& b = *r->build;
+      b.pending--;
+      if (status == WGPUCreatePipelineAsyncStatus_Success && pipeline) {
+        b.pipelines.emplace(r->entry, ComputePipeline(pipeline));
+      } else {
+        if (pipeline) wgpuComputePipelineRelease(pipeline);
+        if (b.error.empty()) b.error = r->entry + ": " + str(message);
+      }
+    };
+    info.userdata1 = new Request{build, entry};
+    build->pending++;
+    wgpuDeviceCreateComputePipelineAsync(ctx.device, &pipeline, info);
+  }
+#endif
+  return build;
 }
 
 const void* mapRead(const GpuContext& ctx, WGPUBuffer buffer, uint64_t offset, uint64_t size) {
@@ -351,7 +433,7 @@ const void* mapRead(const GpuContext& ctx, WGPUBuffer buffer, uint64_t offset, u
   };
   info.userdata1 = &state;
   wgpuBufferMapAsync(buffer, WGPUMapMode_Read, offset, size, info);
-  while (!state.done) ctx.poll(true);
+  waitUntil(ctx, [&] { return state.done; });
   if (state.status != WGPUMapAsyncStatus_Success) throw std::runtime_error("Mapping a buffer failed: " + state.message);
   return wgpuBufferGetConstMappedRange(buffer, offset, size);
 }
@@ -401,8 +483,10 @@ void checkStructLayout(const GpuContext& ctx, const StructLayout& layout, const 
   Buffer out(ctx, 4 * names.size(), WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
   Buffer readback(ctx, 4 * names.size(), WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
   wgpuQueueWriteBuffer(ctx.queue, uniform.buffer, 0, packed.data(), packed.size());
-  auto pipelines = createComputePipelines(ctx, code, "check " + name, [](const std::string&) { return nullptr; });
-  WGPUComputePipeline pipeline = pipelines.at("check_layout");
+  auto build = createComputePipelines(ctx, code, "check " + name, [](const std::string&) { return nullptr; });
+  waitUntil(ctx, [&] { return build->done(); });
+  if (build->failed()) throw std::runtime_error("check " + name + ": " + build->message());
+  WGPUComputePipeline pipeline = build->pipelines.at("check_layout");
 
   WGPUBindGroupEntry entries[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
   entries[0].binding = 0;

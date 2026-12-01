@@ -1,0 +1,31 @@
+{
+  "name": "dcgrid",
+  "version": "0.2.0",
+  "description": "Adaptive-grid smoke simulation on WebGPU (DCGrid), compiled to WebAssembly",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./dcgrid.wasm": "./dist/dcgrid.wasm"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build:wasm": "sh scripts/build-wasm.sh",
+    "build:ts": "tsc -p tsconfig.json && cp build/dcgrid.mjs build/dcgrid.wasm src/dcgrid.d.mts dist/",
+    "build": "npm run build:wasm && npm run build:ts",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "@webgpu/types": "0.1.64",
+    "typescript": "5.9.3",
+    "webgpu": "0.6.2"
+  }
+}
