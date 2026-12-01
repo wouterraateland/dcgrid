@@ -8,6 +8,8 @@
 #include <cstdint>
 
 namespace {
+// M_PI is not standard (MSVC leaves it out)
+constexpr double PI = 3.14159265358979323846;
 constexpr int S_HEIGHT = 0;
 constexpr int S_GRADX = 1;
 constexpr int S_GRADZ = 2;
@@ -48,7 +50,7 @@ class Noise {
     return corners + sides + noise2d(x, y) / 4;
   }
   static double cosine(double a, double b, double x) {
-    double f = (1 - std::cos(x * M_PI)) / 2;
+    double f = (1 - std::cos(x * PI)) / 2;
     return a * (1 - f) + b * f;
   }
   double interpolate2d(double x, double y) const {

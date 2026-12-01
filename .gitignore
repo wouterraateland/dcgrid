@@ -7,3 +7,4 @@ CMakeSettings.json
 .env*
 imgui.ini
 .emsdk/
+.cmake/
