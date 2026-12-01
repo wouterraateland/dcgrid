@@ -212,6 +212,17 @@ void Runner::copy(const Buffer& src, uint64_t srcOffset, const Buffer& dst, uint
   wgpuCommandEncoderCopyBufferToBuffer(encoder(), scratch_.buffer, 0, dst.buffer, dstOffset, size);
 }
 
+void Runner::copyTexture(const Texture& src, const Buffer& dst, uint32_t bytesPerRow) {
+  endPass();
+  WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  from.texture = src.texture;
+  WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+  to.buffer = dst.buffer;
+  to.layout.bytesPerRow = bytesPerRow;
+  to.layout.rowsPerImage = src.extent.height;
+  wgpuCommandEncoderCopyTextureToBuffer(encoder(), &from, &to, &src.extent);
+}
+
 void Runner::fill(const Buffer& buffer, uint64_t offset, uint64_t size, uint32_t value) {
   if (size == WGPU_WHOLE_SIZE) size = buffer.size - offset;
   if (value == 0) {

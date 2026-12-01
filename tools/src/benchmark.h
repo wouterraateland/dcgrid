@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct BenchmarkOptions {
   int steps = 60;
@@ -32,6 +33,10 @@ struct RenderOptions {
   int every = 10;
   std::string out = "frames";
   uint32_t width = 1280, height = 720;
+  /** Fields written with each frame as NumPy arrays (density, velocity, temperature, ...). */
+  std::vector<std::string> fields;
+  /** Texels per axis of the written fields (0: the grid's cells, at most 256 along the longest axis). */
+  uint32_t fieldSize[3] = {0, 0, 0};
 };
 
 /** Offline rendering (dcgrid --render): runs a scene and writes frames to PNG files. */

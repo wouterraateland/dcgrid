@@ -654,7 +654,8 @@ void usage() {
       "       dcgrid --golden dir [--update]         compare preset renders with reference images\n"
       "       dcgrid --benchmark [--profile] [--steps n] [--renders n] [--cooldown s] [--config i] [--dump dir]\n"
       "       dcgrid --render [--scene name|i] [--grid dcgrid|uniform] [--res d] [--blocks n] [--steps n]\n"
-      "                       [--every n] [--out dir] [--size WxH]\n");
+      "                       [--every n] [--out dir] [--size WxH] [--fields density,velocity,...]\n"
+      "                       [--field-size WxHxD]   also write fields as NumPy arrays (.npy) with each frame\n");
 }
 
 }  // namespace
@@ -706,6 +707,14 @@ int main(int argc, char** argv) {
         else if (key == "--every") render.every = std::atoi(value.c_str());
         else if (key == "--out") render.out = value;
         else if (key == "--size") std::sscanf(value.c_str(), "%ux%u", &render.width, &render.height);
+        else if (key == "--fields") {
+          for (size_t start = 0; start <= value.size();) {
+            const size_t end = std::min(value.find(',', start), value.size());
+            if (end > start) render.fields.push_back(value.substr(start, end - start));
+            start = end + 1;
+          }
+        } else if (key == "--field-size")
+          std::sscanf(value.c_str(), "%ux%ux%u", &render.fieldSize[0], &render.fieldSize[1], &render.fieldSize[2]);
         else {
           std::fprintf(stderr, "Unknown option %s\n", key.c_str());
           usage();

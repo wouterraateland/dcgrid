@@ -31,6 +31,20 @@ void validateSolid(const DCGridSolid& s) {
   if (!finite(s.velocity, 3) || !finite(s.angularVelocity, 3)) throw std::invalid_argument("Solid velocities need finite numbers");
 }
 
+void validateField(const DCGridDesc& desc, DCGridField field) {
+  if (field < DCGRID_FIELD_SCALAR_0) return;
+  if (field < DCGRID_FIELD_SCALAR_0 + DCGRID_MAX_SCALARS) {
+    if (field - DCGRID_FIELD_SCALAR_0 >= desc.scalarCount)
+      throw std::invalid_argument("The simulation has " + std::to_string(desc.scalarCount) + " extra scalar fields");
+    return;
+  }
+  if (field >= DCGRID_FIELD_TEMPERATURE && field <= DCGRID_FIELD_RAIN) {
+    if (!(desc.extensions & DCGRID_EXTENSION_WEATHER)) throw std::invalid_argument("Weather fields need the weather extension");
+    return;
+  }
+  throw std::invalid_argument("Unknown field " + std::to_string(uint32_t(field)));
+}
+
 void setLastError(const std::string& message) { lastError = message; }
 
 void checked(DCGridResult result) {
@@ -248,6 +262,17 @@ DCGridResult dcgridSetInflowMap(DCGridSimulation* sim, uint32_t face, const floa
       throw std::invalid_argument("Inflow maps are for inflow faces");
     sim->setInflowMap(face, values);
     sim->sceneInflowMap[face] = -1;
+  });
+}
+
+DCGridResult dcgridReadField(DCGridSimulation* sim, DCGridField field, const uint32_t size[3],
+                             DCGridFieldCallback callback, void* userdata) {
+  return guard([&] {
+    if (!sim || !size || !callback) throw std::invalid_argument("dcgridReadField needs a simulation, a size and a callback");
+    for (int i = 0; i < 3; i++)
+      if (size[i] < 1 || size[i] > 2048) throw std::invalid_argument("A read field needs 1 to 2048 texels per axis");
+    validateField(sim->desc(), field);
+    sim->readField(field, size, callback, userdata);
   });
 }
 

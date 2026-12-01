@@ -29,6 +29,57 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+/** Field names of dcgrid --render --fields, in DCGridField order. */
+const char* FIELD_NAMES[] = {"density", "velocity", "fluidity", "cell_size", "scalar0", "scalar1", "scalar2",
+                             "scalar3", "temperature", "vapor", "cloud", "ice", "ash", "rain"};
+
+DCGridField fieldByName(const std::string& name) {
+  for (uint32_t i = 0; i < std::size(FIELD_NAMES); i++)
+    if (name == FIELD_NAMES[i]) return DCGridField(i);
+  throw std::invalid_argument("Unknown field " + name);
+}
+
+/** Writes a volume as a NumPy array of float32, shape (z, y, x) or (z, y, x, channels). */
+void saveNpy(const DCGridHostVolume& v, const std::string& path) {
+  std::string header = "{'descr': '<f4', 'fortran_order': False, 'shape': (" + std::to_string(v.size[2]) + ", " +
+                       std::to_string(v.size[1]) + ", " + std::to_string(v.size[0]) +
+                       (v.channels > 1 ? ", " + std::to_string(v.channels) : "") + "), }";
+  // Magic, version and length (10 bytes) and the header end at a multiple of 64 bytes
+  header.append(63 - (10 + header.size()) % 64, ' ');
+  header += '\n';
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) throw std::runtime_error("Cannot write " + path);
+  const uint16_t length = uint16_t(header.size());
+  std::fwrite("\x93NUMPY\x01\x00", 1, 8, f);
+  std::fwrite(&length, 2, 1, f);  // little-endian on every platform the tool runs on
+  std::fwrite(header.data(), 1, header.size(), f);
+  std::fwrite(v.data, 4, size_t(v.channels) * v.size[0] * v.size[1] * v.size[2], f);
+  std::fclose(f);
+}
+
+/** Reads a field back (dcgridReadField), polling until it arrives. */
+void writeField(const Device& gpu, Session& session, DCGridField field, const uint32_t size[3], const std::string& path) {
+  struct Result {
+    bool done = false;
+    DCGridResult status = DCGRID_SUCCESS;
+    std::string path;
+  } result{false, DCGRID_SUCCESS, path};
+  check(dcgridReadField(
+      session.sim(), field, size,
+      [](DCGridResult status, const DCGridHostVolume* volume, void* userdata) {
+        auto& r = *static_cast<Result*>(userdata);
+        r.done = true;
+        r.status = status;
+        if (volume) saveNpy(*volume, r.path);
+      },
+      &result));
+  waitUntil(gpu.ctx, [&] {
+    session.poll();
+    return result.done;
+  });
+  if (result.status != DCGRID_SUCCESS) throw std::runtime_error("Reading a field back failed");
+}
 double seconds(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
 
 /** NSProcessInfo.thermalState: 0 nominal, 1 fair, 2 serious, 3 critical (-1 if unknown). */
@@ -398,6 +449,11 @@ int runRender(const RenderOptions& options) {
               options.dcgrid ? "DCGrid (adaptive)" : "Uniform grid", grid.size[0], grid.size[1], grid.size[2],
               seconds(t0, Clock::now()) * 1000);
   std::filesystem::create_directories(options.out);
+  uint32_t fieldSize[3];
+  const uint32_t longest = std::max({grid.size[0], grid.size[1], grid.size[2]});
+  for (int a = 0; a < 3; a++)
+    fieldSize[a] = options.fieldSize[a] ? options.fieldSize[a] : std::max(1u, grid.size[a] * std::min(longest, 256u) / longest);
+  for (const std::string& f : options.fields) fieldByName(f);
 
   double stepSeconds = 0, renderSeconds = 0;
   int frames = 0;
@@ -414,6 +470,10 @@ int runRender(const RenderOptions& options) {
       char name[32];
       std::snprintf(name, sizeof name, "%05d.png", i);
       savePng(ctx, out, (std::filesystem::path(options.out) / name).string());
+      for (const std::string& f : options.fields) {
+        std::snprintf(name, sizeof name, "%05d_", i);
+        writeField(gpu, *session, fieldByName(f), fieldSize, (std::filesystem::path(options.out) / (name + f + ".npy")).string());
+      }
       frames++;
     }
   }

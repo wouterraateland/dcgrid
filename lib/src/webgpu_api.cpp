@@ -67,6 +67,10 @@ class WebGPUSimulation : public DCGridSimulation {
   void updateSource(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSource(i, o, r); }
   void setInflowMap(uint32_t face, const float* values) override { sim_->setInflowMap(face, values); }
   void setTerrain(const DCGridTerrainMap* t) override { sim_->setTerrain(t); }
+  void readField(DCGridField field, const uint32_t* size, DCGridFieldCallback callback, void* userdata) override {
+    sim_->readField(field, {size[0], size[1], size[2]},
+                    [callback, userdata](DCGridResult r, const DCGridHostVolume* v) { callback(r, v, userdata); });
+  }
   void stats(DCGridStats& s) const override {
     sim_->stats(s);
     s.steps = sim_->steps();
@@ -130,8 +134,8 @@ DCGridResult dcgridQueryLimitsWebGPU(WGPUDevice device, const DCGridDesc* desc, 
 
 DCGridResult dcgridSampleFieldWebGPU(DCGridSimulation* sim, DCGridField field, WGPUTexture target) {
   return guard([&] {
-    if (!sim || !target || field >= DCGRID_FIELD_SCALAR_0 + sim->desc().scalarCount)
-      throw std::invalid_argument("dcgridSampleFieldWebGPU needs a field and a texture");
+    if (!sim || !target) throw std::invalid_argument("dcgridSampleFieldWebGPU needs a field and a texture");
+    validateField(sim->desc(), field);
     if (!webgpu(sim).sim().sampleField(field, target)) throw NotReady("The field pipelines are compiling");
   });
 }

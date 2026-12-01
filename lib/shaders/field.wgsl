@@ -1,5 +1,5 @@
 // Field output (dcgridSampleField): resamples a field into a 3D texture the caller owns.
-// Requires the grid module (sampleGridMode, interpVelocity, interpFluidity).
+// Requires the grid module (sampleGridMode, interpVelocity, interpFluidity, interpScalar, interpWeather).
 
 @group(3) @binding(0) var fieldR32: texture_storage_3d<r32float, write>;
 @group(3) @binding(1) var fieldRgba16: texture_storage_3d<rgba16float, write>;
@@ -13,11 +13,14 @@ const FIELD_FLUIDITY: u32 = 2u;
 const FIELD_CELL_SIZE: u32 = 3u;
 // Extra scalar field i: FIELD_SCALAR_0 + i
 const FIELD_SCALAR_0: u32 = 4u;
+// Weather field W_* (DCGrid with the weather extension): FIELD_WEATHER_0 + W_*
+const FIELD_WEATHER_0: u32 = 8u;
 
 // args.a, b, c: target size; args.d: FIELD_*. Texels sample the domain at their centers.
 fn fieldValue(gid: vec3u) -> vec4f {
   let pos = (vec3f(gid) + .5) / vec3f(f32(args.a), f32(args.b), f32(args.c)) * domainSize();
   let aux = sampleGridMode(pos, true);
+  if (args.d >= FIELD_WEATHER_0) { return vec4f(interpWeather(aux, args.d - FIELD_WEATHER_0), 0.0, 0.0, 0.0); }
   if (args.d >= FIELD_SCALAR_0) { return vec4f(interpScalar(aux, args.d - FIELD_SCALAR_0), 0.0, 0.0, 0.0); }
   switch (args.d) {
     case FIELD_VELOCITY: { return vec4f(interpVelocity(aux), 0.0); }

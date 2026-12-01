@@ -9,6 +9,8 @@
 #include <cstring>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 using nlohmann::json;
 
@@ -570,5 +572,44 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRender(DCGridRenderer* renderer, const
     return dcgridRenderTargets(renderer, &c, &s, &targets);
   });
 }
+
+// Field readbacks (dcgridReadField) by id, until JS takes them
+struct JsRead {
+  int status = -1;
+  uint32_t channels = 1;
+  std::vector<float> data;
+};
+std::unordered_map<uint32_t, JsRead> reads;
+uint32_t nextRead = 1;
+
+/** Starts a readback; returns its id, or 0 on error. */
+EMSCRIPTEN_KEEPALIVE uint32_t dcgridJsReadField(DCGridSimulation* sim, uint32_t field, uint32_t nx, uint32_t ny, uint32_t nz) {
+  const uint32_t id = nextRead++;
+  reads[id];
+  const uint32_t size[3] = {nx, ny, nz};
+  const DCGridResult r = dcgridReadField(
+      sim, DCGridField(field), size,
+      [](DCGridResult status, const DCGridHostVolume* volume, void* userdata) {
+        auto it = reads.find(uint32_t(uintptr_t(userdata)));
+        if (it == reads.end()) return;
+        it->second.status = int(status);
+        if (!volume) return;
+        it->second.channels = volume->channels;
+        it->second.data.assign(volume->data,
+                               volume->data + size_t(volume->channels) * volume->size[0] * volume->size[1] * volume->size[2]);
+      },
+      reinterpret_cast<void*>(uintptr_t(id)));
+  if (r != DCGRID_SUCCESS) {
+    reads.erase(id);
+    return 0;
+  }
+  return id;
+}
+
+/** -1 while pending, then the result. */
+EMSCRIPTEN_KEEPALIVE int dcgridJsReadStatus(uint32_t id) { return reads.count(id) ? reads[id].status : int(DCGRID_ERROR_INVALID_ARGUMENT); }
+EMSCRIPTEN_KEEPALIVE const float* dcgridJsReadData(uint32_t id) { return reads[id].data.data(); }
+EMSCRIPTEN_KEEPALIVE uint32_t dcgridJsReadLength(uint32_t id) { return uint32_t(reads[id].data.size()); }
+EMSCRIPTEN_KEEPALIVE void dcgridJsReadFree(uint32_t id) { reads.erase(id); }
 
 }  // extern "C"

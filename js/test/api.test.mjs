@@ -206,6 +206,41 @@ for (const grid of ["adaptive", "uniform"]) {
   });
 }
 
+test("reads fields back to the CPU, weather fields too", async () => {
+  const scene = dcgrid.describeScene("Wildfire", 64, { maxBlocks: 3000 });
+  const sim = dcgrid.create(device, scene.desc);
+  const early = sim.readField("density", [8, 8, 8]);
+  await sim.whenReady();
+  sim.applyScene("Wildfire");
+  assert.equal((await early).length, 512, "a read before the simulation is ready waits for it");
+  for (let i = 0; i < 10; i++) sim.step();
+  const n = 32;
+  const [density, velocity, temperature] = await Promise.all([
+    sim.readField("density", [n, n, n]),
+    sim.readField("velocity", [n, n, n]),
+    sim.readField("temperature", [n, n, n]),
+  ]);
+  assert.equal(density.length, n ** 3);
+  assert.equal(velocity.length, 4 * n ** 3);
+  const max = (a) => a.reduce((m, x) => Math.max(m, x), -Infinity), min = (a) => a.reduce((m, x) => Math.min(m, x), Infinity);
+  assert.ok(min(temperature) > 200 && max(temperature) < 2000, `potential temperature in kelvin (${min(temperature)} to ${max(temperature)})`);
+  assert.ok(max(temperature) > min(temperature) + 10, "the fire heats the air");
+  assert.equal((await sim.readField("ash", [n, n, n])).length, n ** 3);
+  // The same values as sampleField
+  const texture = volumeTexture(n, "r32float");
+  await sim.sampleField("temperature", texture);
+  assert.deepEqual(await readVolume(texture, 1), temperature);
+  assert.deepEqual((await sim.readField("density")).length, 64 ** 3, "the grid's cells by default");
+  sim.destroy();
+
+  const plain = dcgrid.create(device, { size: [32, 32, 32], cellSize: 100, maxBlocks: 600 });
+  await assert.rejects(plain.readField("temperature", [8, 8, 8]), (e) => e.code === "invalid_argument" && /weather/.test(e.message));
+  await assert.rejects(plain.readField("scalar0", [8, 8, 8]), (e) => e.code === "invalid_argument");
+  const pending = plain.readField("density", [8, 8, 8]);
+  plain.destroy();
+  await assert.rejects(pending, "destroying the simulation fails a pending read");
+});
+
 test("places solids and sources", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
   await sim.whenReady();

@@ -1077,6 +1077,64 @@ void testLimits(const Device& gpu) {
   expect(dcgridQueryLimitsWebGPU(gpu.device, &desc, &l) == DCGRID_ERROR_INVALID_ARGUMENT, "too small a size is rejected");
 }
 
+/** dcgridReadField returns what dcgridSampleFieldWebGPU writes, on both grids, and weather fields. */
+void testReadField(const Device& gpu, DCGridGrid grid) {
+  std::printf("Field readback (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.grid = grid;
+  desc.size[0] = desc.size[1] = desc.size[2] = 32;
+  desc.cellSize = 100;
+  desc.maxBlocks = 600;
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  waitReady(gpu, sim);
+  const uint32_t n = 16;
+  std::vector<float> src = ball(n, .25f, .1f, 0);
+  const DCGridHostVolume source{{n, n, n}, 1, src.data()};
+  check(dcgridSetSources(sim, &source, nullptr));
+  steps(gpu, sim, 3);
+  struct Read {
+    bool done = false;
+    DCGridResult status = DCGRID_ERROR_NOT_READY;
+    std::vector<float> data;
+    uint32_t channels = 0;
+  };
+  auto read = [&](DCGridField field, uint32_t size) {
+    Read r;
+    const uint32_t s[3] = {size, size, size};
+    check(dcgridReadField(
+        sim, field, s,
+        [](DCGridResult status, const DCGridHostVolume* v, void* userdata) {
+          auto& r = *static_cast<Read*>(userdata);
+          r.done = true;
+          r.status = status;
+          if (v) r.data.assign(v->data, v->data + size_t(v->channels) * v->size[0] * v->size[1] * v->size[2]), r.channels = v->channels;
+        },
+        &r));
+    waitUntil(gpu.ctx, [&] {
+      dcgridPoll(sim);
+      return r.done;
+    });
+    return r;
+  };
+  const Read density = read(DCGRID_FIELD_DENSITY, n), velocity = read(DCGRID_FIELD_VELOCITY, n);
+  Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+  expect(density.status == DCGRID_SUCCESS && density.channels == 1 && density.data == sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1),
+         "the density read back equals the sampled texture");
+  expect(velocity.channels == 4 && velocity.data.size() == 4 * n * n * n, "the velocity has 4 channels");
+  const uint32_t s[3] = {8, 8, 8};
+  auto ignore = [](DCGridResult, const DCGridHostVolume*, void*) {};
+  expect(dcgridReadField(sim, DCGRID_FIELD_TEMPERATURE, s, ignore, nullptr) == DCGRID_ERROR_INVALID_ARGUMENT,
+         "weather fields need the weather extension");
+  bool failed = false;
+  check(dcgridReadField(
+      sim, DCGRID_FIELD_DENSITY, s, [](DCGridResult r, const DCGridHostVolume* v, void* f) { *static_cast<bool*>(f) = r != DCGRID_SUCCESS && !v; },
+      &failed));
+  dcgridDestroy(sim);
+  expect(failed, "destroying the simulation fails a pending read");
+}
+
 /** The adaptive grid, the weather extension and the render module on a device with WebGPU's default limits. */
 void testDefaultLimits() {
   std::printf("Default limits\n");
@@ -1170,6 +1228,8 @@ int runSelfTest() {
     testTerrain(gpu);
     testRefinementScores(gpu);
     testLimits(gpu);
+    testReadField(gpu, DCGRID_GRID_ADAPTIVE);
+    testReadField(gpu, DCGRID_GRID_UNIFORM);
     testErrors(gpu);
     testDefaultLimits();
   } catch (const std::exception& e) {

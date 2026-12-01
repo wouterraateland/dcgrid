@@ -227,6 +227,91 @@ void FluidSimulation::poll() {
     }
   }
   if (fieldBuild_ && fieldBuild_->done() && fieldBuild_->failed()) fail("Field shader: " + fieldBuild_->message());
+  processReads();
+}
+
+FluidSimulation::~FluidSimulation() {
+  // Pending reads fail (a caller's promise rejects instead of waiting forever)
+  std::vector<std::shared_ptr<HostRead>> reads;
+  reads.swap(reads_);
+  for (auto& r : reads) r->deliver(nullptr);
+}
+
+void FluidSimulation::readBack(std::function<std::unique_ptr<Buffer>()> record,
+                               std::function<void(const std::vector<uint8_t>*)> deliver) {
+  auto r = std::make_shared<HostRead>();
+  r->record = std::move(record);
+  r->deliver = std::move(deliver);
+  reads_.push_back(std::move(r));
+  processReads();
+}
+
+void FluidSimulation::processReads() {
+  if (reads_.empty() || processingReads_) return;
+  processingReads_ = true;
+  struct Done {
+    bool& flag;
+    ~Done() { flag = false; }
+  } done{processingReads_};
+  for (auto& r : reads_) {
+    if (r->recorded || state_ != State::Ready) continue;
+    r->staging = r->record();
+    if (!r->staging) continue;
+    r->recorded = true;
+    WGPUBufferMapCallbackInfo info = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    info.mode = WGPUCallbackMode_AllowProcessEvents;
+    info.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void* holder, void*) {
+      std::unique_ptr<std::shared_ptr<HostRead>> read(static_cast<std::shared_ptr<HostRead>*>(holder));
+      HostRead& hr = **read;
+      if (status == WGPUMapAsyncStatus_Success) {
+        const auto* bytes = static_cast<const uint8_t*>(wgpuBufferGetConstMappedRange(hr.staging->buffer, 0, hr.staging->size));
+        hr.bytes.assign(bytes, bytes + hr.staging->size);
+        hr.ok = true;
+      }
+      hr.staging.reset();
+      hr.done = true;
+    };
+    info.userdata1 = new std::shared_ptr<HostRead>(r);
+    // Mapping waits for the submission with the copies
+    runner_.submit();
+    wgpuBufferMapAsync(r->staging->buffer, WGPUMapMode_Read, 0, r->staging->size, info);
+  }
+  // Deliver outside the list: a callback may start another read
+  std::vector<std::shared_ptr<HostRead>> finished;
+  for (auto it = reads_.begin(); it != reads_.end();) {
+    if ((*it)->done || state_ == State::Failed) {
+      finished.push_back(std::move(*it));
+      it = reads_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (auto& r : finished) r->deliver(r->done && r->ok ? &r->bytes : nullptr);
+}
+
+void FluidSimulation::readField(DCGridField field, const std::array<uint32_t, 3>& size, FieldCallback callback) {
+  const uint32_t channels = field == DCGRID_FIELD_VELOCITY ? 4 : 1;
+  const uint32_t w = size[0], h = size[1], d = size[2];
+  const uint32_t row = 4 * channels * w, stride = (row + 255) / 256 * 256;
+  auto texture = std::make_shared<Texture>(ctx_, WGPUTextureDimension_3D,
+                                           channels == 4 ? WGPUTextureFormat_RGBA32Float : WGPUTextureFormat_R32Float,
+                                           WGPUExtent3D{w, h, d}, WGPUTextureUsage_StorageBinding | WGPUTextureUsage_CopySrc);
+  readBack(
+      [this, field, texture, stride]() -> std::unique_ptr<Buffer> {
+        if (!sampleField(field, texture->texture)) return nullptr;
+        const WGPUExtent3D& e = texture->extent;
+        auto staging = std::make_unique<Buffer>(ctx_, uint64_t(stride) * e.height * e.depthOrArrayLayers,
+                                                WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, "field readback");
+        runner_.copyTexture(*texture, *staging, stride);
+        return staging;
+      },
+      [callback = std::move(callback), texture, w, h, d, channels, row, stride](const std::vector<uint8_t>* bytes) {
+        if (!bytes) return callback(DCGRID_ERROR_DEVICE, nullptr);
+        std::vector<float> data(size_t(channels) * w * h * d);
+        for (size_t r = 0; r < size_t(h) * d; r++) std::memcpy(data.data() + r * channels * w, bytes->data() + r * stride, row);
+        const DCGridHostVolume volume{{w, h, d}, channels, data.data()};
+        callback(DCGRID_SUCCESS, &volume);
+      });
 }
 
 void FluidSimulation::reset() {

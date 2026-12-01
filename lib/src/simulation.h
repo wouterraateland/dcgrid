@@ -3,6 +3,7 @@
 // output and the render module (@group(3)).
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -53,7 +54,7 @@ class FluidSimulation {
  public:
   /** `storageBuffers`: number of storage buffers at @group(0) after the params uniform. */
   FluidSimulation(const GpuContext& ctx, const DCGridDesc& desc, int storageBuffers);
-  virtual ~FluidSimulation() = default;
+  virtual ~FluidSimulation();
   /** Starts building the pipelines; call once after construction. */
   void start() { build(); }
 
@@ -96,6 +97,10 @@ class FluidSimulation {
 
   /** Records a field resample into a 3D texture; false while the field pipelines compile. */
   bool sampleField(DCGridField field, WGPUTexture target);
+  /** A field read back to the host (`volume` is null on failure), delivered from poll(). */
+  using FieldCallback = std::function<void(DCGridResult result, const DCGridHostVolume* volume)>;
+  /** Resamples a field to `size` texels and reads it back once the simulation is ready (checked by the API layer). */
+  void readField(DCGridField field, const std::array<uint32_t, 3>& size, FieldCallback callback);
   /** Submits recorded work. */
   void flush();
   /** Blocks until the GPU finished all submitted work (native tools only). */
@@ -151,6 +156,14 @@ class FluidSimulation {
   void fail(const std::string& message);
   WGPUPipelineLayout layoutWithGroup3(WGPUBindGroupLayout group3);
 
+  /**
+   * Reads GPU data back to the host: once the simulation is ready, `record` records copies into a
+   * staging buffer (MapRead | CopyDst) it returns (or null to try again at a later poll), which is
+   * submitted and mapped; poll() then calls `deliver` with its bytes (null on failure, also when the
+   * simulation fails or is destroyed first).
+   */
+  void readBack(std::function<std::unique_ptr<Buffer>()> record, std::function<void(const std::vector<uint8_t>*)> deliver);
+
   const GpuContext& ctx_;
   /** DCGridDesc.userCode, owned (desc_.userCode points into it). */
   std::string userCode_;
@@ -194,6 +207,19 @@ class FluidSimulation {
   bool referenceTexture(SceneVolume& slot, WGPUTexture texture, bool solid);
   void updateSlot(SceneVolume& slot, const char* what, uint32_t index, const uint32_t* offset,
                   const DCGridHostVolume& region);
+
+  struct HostRead {
+    std::function<std::unique_ptr<Buffer>()> record;
+    std::function<void(const std::vector<uint8_t>*)> deliver;
+    std::unique_ptr<Buffer> staging;
+    std::vector<uint8_t> bytes;
+    bool recorded = false, done = false, ok = false;
+  };
+  /** Records reads that can be, and delivers finished ones. */
+  void processReads();
+  std::vector<std::shared_ptr<HostRead>> reads_;
+  /** processReads is running (recording polls, which must not process the reads again). */
+  bool processingReads_ = false;
 
   State state_ = State::Building;
   bool resetRequested_ = true;

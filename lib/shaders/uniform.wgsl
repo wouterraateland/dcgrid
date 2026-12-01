@@ -569,3 +569,6 @@ fn terrainHeightCells(x: f32, z: f32) -> f32 { return 0.0; }
 fn terrainOverlap(x: i32, y: i32, z: i32, scale: i32) -> f32 { return 0.0; }
 fn terrainColor(p: vec3f) -> vec3f { return vec3f(.5); }
 fn terrainNormal(p: vec3f) -> vec3f { return vec3f(0.0, 1.0, 0.0); }
+
+// The weather extension runs on DCGrid only (field output reads 0)
+fn interpWeather(aux: Aux, field: u32) -> f32 { return 0.0; }

@@ -59,6 +59,10 @@ struct DCGridSimulation {
   }
   virtual void setTerrain(const DCGridTerrainMap*) { throw Unsupported("This backend has no weather terrain"); }
   virtual void setInflowMap(uint32_t face, const float* values) = 0;
+  /** Reads a field back (validated by the API layer); calls `callback` now or from poll(). */
+  virtual void readField(DCGridField, const uint32_t*, DCGridFieldCallback, void*) {
+    throw Unsupported("This backend cannot read fields back");
+  }
   virtual void stats(DCGridStats& stats) const = 0;
 
   /**
@@ -91,6 +95,9 @@ DCGridResult guard(F&& f) {
     return DCGRID_ERROR_DEVICE;
   }
 }
+
+/** Throws std::invalid_argument for a field the simulation does not have. */
+void validateField(const DCGridDesc& desc, DCGridField field);
 
 /** Throw std::invalid_argument for placements and solids the backends cannot use. */
 void validatePlacement(const DCGridPlacement& placement);

@@ -17,7 +17,8 @@
  * (n - 1) at the far side along each axis. They are sampled with trilinear filtering (in half
  * precision on WebGPU).
  *
- * Output: dcgridSampleField resamples a field into a 3D texture for any renderer. The optional
+ * Output: dcgridSampleField resamples a field into a 3D texture for any renderer, and dcgridReadField
+ * reads one back to host memory. The optional
  * render module (dcgrid/render.h) raymarches the simulation into a 2D texture.
  *
  * Errors: functions return a DCGridResult; dcgridGetLastError describes the last failure on the
@@ -426,7 +427,31 @@ typedef enum DCGridField {
   DCGRID_FIELD_CELL_SIZE = 3,
   /** Extra scalar field i (below DCGridDesc.scalarCount): DCGRID_FIELD_SCALAR_0 + i. */
   DCGRID_FIELD_SCALAR_0 = 4,
+  /** Weather extension: potential temperature in kelvin. */
+  DCGRID_FIELD_TEMPERATURE = 8,
+  /** Weather extension: water vapor, cloud water, ice, ash and rain (mass fractions). */
+  DCGRID_FIELD_VAPOR = 9,
+  DCGRID_FIELD_CLOUD = 10,
+  DCGRID_FIELD_ICE = 11,
+  DCGRID_FIELD_ASH = 12,
+  DCGRID_FIELD_RAIN = 13,
 } DCGridField;
+
+/**
+ * A field read back to host memory (dcgridReadField): on success, `volume` holds its texels (1
+ * channel, or 4 for the velocity: xyz and 0), valid until the callback returns; on failure (the
+ * simulation failed or was destroyed first) `volume` is NULL. Do not destroy the simulation inside it.
+ */
+typedef void (*DCGridFieldCallback)(DCGridResult result, const DCGridHostVolume* volume, void* userdata);
+
+/**
+ * Resamples a field to size[0] × size[1] × size[2] texels (texel centers spanning the domain) and
+ * reads it back to host memory, for analysis or export. Asynchronous: recorded once the simulation is
+ * ready, after the steps submitted before it; dcgridPoll calls `callback` when the data has arrived
+ * (WebGPU), or it is called before returning (CUDA).
+ */
+DCGridResult dcgridReadField(DCGridSimulation* sim, DCGridField field, const uint32_t size[3],
+                             DCGridFieldCallback callback, void* userdata);
 
 /* ------------------------------------------------------------------ preset scenes */
 

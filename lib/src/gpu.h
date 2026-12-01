@@ -188,6 +188,8 @@ class Runner {
                 std::array<uint32_t, 4> args = {}, std::initializer_list<WGPUBindGroup> groups = {},
                 const char* label = "dispatch");
   void copy(const Buffer& src, uint64_t srcOffset, const Buffer& dst, uint64_t dstOffset, uint64_t size);
+  /** Copies a whole texture into a buffer, rows `bytesPerRow` apart (a multiple of 256). */
+  void copyTexture(const Texture& src, const Buffer& dst, uint32_t bytesPerRow);
   /** Fills with a 32-bit value (zero by default). */
   void fill(const Buffer& buffer, uint64_t offset = 0, uint64_t size = WGPU_WHOLE_SIZE, uint32_t value = 0);
   /** Writes data at this point in the command stream. */

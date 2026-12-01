@@ -214,8 +214,12 @@ export interface TerrainMap {
 
 /** Extra scalar field i (below SimulationDesc.scalarCount). */
 export type ScalarField = "scalar0" | "scalar1" | "scalar2" | "scalar3";
-export type Field = "density" | "velocity" | "fluidity" | "cell_size" | ScalarField;
-const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size", "scalar0", "scalar1", "scalar2", "scalar3"];
+/** Weather extension fields: potential temperature (K), then mass fractions. */
+export type WeatherField = "temperature" | "vapor" | "cloud" | "ice" | "ash" | "rain";
+export type Field = "density" | "velocity" | "fluidity" | "cell_size" | ScalarField | WeatherField;
+// prettier-ignore
+const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size", "scalar0", "scalar1", "scalar2", "scalar3",
+  "temperature", "vapor", "cloud", "ice", "ash", "rain"];
 /**
  * What a scalar source adds to: the density, an extra scalar field, or the adaptive grid's
  * refinement score ("score": its value per cell adds to the criteria's scores, and nothing to the fluid).
@@ -891,6 +895,32 @@ export class Simulation {
       await nextTick();
     }
     this.m._dcgridFlush(this.ptr);
+  }
+
+  /**
+   * Resamples a field to `size` texels (default: the grid's cells; texel centers spanning the domain)
+   * and reads it back, after the steps submitted before: x fastest, then y, then z, with 1 float per
+   * texel (4 for the velocity: xyz and 0). Waits for the simulation to be ready.
+   */
+  async readField(field: Field, size?: [number, number, number]): Promise<Float32Array> {
+    const [nx, ny, nz] = size ?? this.stats().size;
+    const id = this.m._dcgridJsReadField(this.ptr, FIELDS.indexOf(field), nx, ny, nz);
+    if (!id) throw this.dcgrid.error(1);
+    try {
+      for (;;) {
+        if (!this.destroyed) this.poll();
+        const status = this.m._dcgridJsReadStatus(id);
+        if (status === 0) {
+          const ptr = this.m._dcgridJsReadData(id), length = this.m._dcgridJsReadLength(id);
+          return this.m.HEAPF32.slice(ptr >> 2, (ptr >> 2) + length);
+        }
+        if (status > 0)
+          throw (!this.destroyed && this.error) || new DCGridError(this.destroyed ? "The simulation was destroyed" : "The field could not be read back", "device");
+        await nextTick();
+      }
+    } finally {
+      this.m._dcgridJsReadFree(id);
+    }
   }
 
   /** The optional render module; its pipelines compile in the background. */

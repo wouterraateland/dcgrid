@@ -48,7 +48,7 @@ function frame() {
 }
 ```
 
-`sim.sampleField("density" | "velocity" | "fluidity" | "cell_size", texture3d)` resamples a field into a 3D texture for your own renderer, and `dcgrid.describeScene(i, resolution)` with `sim.applyScene(i)` loads one of the five preset scenes.
+`sim.sampleField("density" | "velocity" | "fluidity" | "cell_size", texture3d)` resamples a field into a 3D texture for your own renderer, `await sim.readField("density", [64, 64, 64])` reads one back as a `Float32Array` (with the weather extension also `"temperature"`, `"vapor"`, `"cloud"`, `"ice"`, `"ash"` and `"rain"`), and `dcgrid.describeScene(i, resolution)` with `sim.applyScene(i)` loads one of the five preset scenes.
 
 In C or C++, link `dcgrid::dcgrid` (from `find_package(dcgrid)` after `cmake --install`, or `add_subdirectory(lib)` with a `webgpu` target) and a WebGPU implementation such as Dawn:
 
@@ -62,7 +62,7 @@ while (!dcgridIsReady(sim)) dcgridPoll(sim);         /* a browser polls once per
 dcgridStep(sim);
 ```
 
-Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failures. `dcgridQueryLimitsWebGPU(device, &desc, &limits)` reports the levels a size gets (and a padded size that gets more) and the largest `maxBlocks` or cell count the device allows. WebGPU's default limits suffice (the adaptive grid binds 8 storage buffers per stage); large grids need the adapter's storage buffer sizes, and creation reports which limit is missing.
+`dcgridReadField(sim, field, size, callback, userdata)` reads a field back to host memory; `dcgridPoll` calls the callback when it arrives. Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failures. `dcgridQueryLimitsWebGPU(device, &desc, &limits)` reports the levels a size gets (and a padded size that gets more) and the largest `maxBlocks` or cell count the device allows. WebGPU's default limits suffice (the adaptive grid binds 8 storage buffers per stage); large grids need the adapter's storage buffer sizes, and creation reports which limit is missing.
 
 ## Running in the browser
 
@@ -101,6 +101,7 @@ The window has the same scenes, settings and controls as the browser. Other mode
 
 ```sh
 ./tools/build/dcgrid --render --scene "Clouds" --steps 300 --every 10 --out frames   # PNG frames
+./tools/build/dcgrid --render --scene Wildfire --fields density,temperature,velocity  # and fields as NumPy arrays
 ./tools/build/dcgrid --benchmark            # step and render times per configuration
 ./tools/build/dcgrid --benchmark --profile  # GPU time per kernel (timestamp queries) and CPU timers
 ./tools/build/dcgrid --check                # check the device and the params layout

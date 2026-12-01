@@ -226,6 +226,24 @@ class CudaSimulation : public DCGridSimulation {
     checkError();
   }
 
+  /** Samples into device memory and copies to the host: the callback runs before this returns. */
+  void readField(DCGridField field, const uint32_t* size, DCGridFieldCallback callback, void* userdata) override {
+    const uint32_t channels = field == DCGRID_FIELD_VELOCITY ? 4 : 1;
+    const size_t n = size_t(channels) * size[0] * size[1] * size[2];
+    struct DeviceArray {
+      float* data = nullptr;
+      ~DeviceArray() {
+        if (data) cudaFree(data);
+      }
+    } device;
+    cudaCheck(cudaMalloc(&device.data, 4 * n), "Allocating a field readback");
+    sampleField(field, device.data, size, channels);
+    std::vector<float> host(n);
+    cudaCheck(cudaMemcpy(host.data(), device.data, 4 * n, cudaMemcpyDeviceToHost), "Reading a field back");
+    const DCGridHostVolume volume{{size[0], size[1], size[2]}, channels, host.data()};
+    callback(DCGRID_SUCCESS, &volume, userdata);
+  }
+
   FluidSimulation& sim() { return *sim_; }
   SimParams& params() { return params_; }
   /** Copies the parameters to the device (all CUDA simulations share them). */
