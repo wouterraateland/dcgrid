@@ -557,7 +557,7 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRender(DCGridRenderer* renderer, const
     std::memcpy(c.sunDirection, camera + 13, 12);
     std::memcpy(c.inverseViewProjection, camera + 16, 64);
     c.useMatrix = camera[32] != 0;
-    c.near = camera[33];
+    c.nearDistance = camera[33];
     const DCGridRenderSettings s = settingsFromJson(json::parse(settings));
     const DCGridRenderTargets targets{target, depth, depthOut};
     return dcgridRenderTargets(renderer, &c, &s, &targets);

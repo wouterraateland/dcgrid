@@ -71,7 +71,7 @@ typedef struct DCGridCamera {
   float inverseViewProjection[16];
   uint32_t useMatrix;
   /** Basis camera: distance in meters at which rays start (0: 10 finest cells). Matrices start at their near plane. */
-  float near;
+  float nearDistance;
 } DCGridCamera;
 
 typedef struct DCGridRenderSettings {

@@ -169,7 +169,7 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
                                                       c.inverseViewProjection[14], c.inverseViewProjection[15]}},
       {"cameraMatrix", c.useMatrix != 0},
       // The basis camera's rays start 10 cells out by default (as in the CUDA version); a matrix's at its near plane
-      {"zNear", c.useMatrix ? 0.f : c.near > 0 ? c.near / d.cellSize : 10.f},
+      {"zNear", c.useMatrix ? 0.f : c.nearDistance > 0 ? c.nearDistance / d.cellSize : 10.f},
       {"hostDepth", view.hostDepth},
       {"depthOutput", view.depthOutput},
       {"premultiplied", r.premultiplied != 0},
