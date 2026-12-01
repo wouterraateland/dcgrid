@@ -1,6 +1,6 @@
 {
   "name": "dcgrid",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Adaptive-grid smoke simulation (DCGrid) on WebGPU, compiled to WebAssembly",
   "keywords": [
     "webgpu",
