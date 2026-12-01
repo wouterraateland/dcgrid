@@ -21,7 +21,7 @@ Decisions made while building it:
 | Solid volume | A signed distance in meters (negative inside), not occupancy: fluidity and the rendered surface both come from it, and an analytic sphere or height field sampled into it reproduces the old scenes |
 | Volume sampling | Voxels on the domain's corners (voxel 0 at the origin, n − 1 at the far side), trilinear, half precision on WebGPU. Cell-centered voxels lost thin terrain near the floor |
 | Faces | Per face: no-slip, free-slip, inflow (uniform, or a map with a value per finest cell of the face) or outflow. Where faces meet: inflow, then no-slip, outflow, free-slip, then the lower index |
-| Weather | An extension with its own terrain and boundaries; it ignores faces, solids and sources |
+| Weather | An extension with its own terrain, which joins the solids; faces and sources apply as elsewhere (`DCGRID_FACE_WIND` blows the weather's wind through a face). Adaptive grid only |
 | Lifecycle | Nothing blocks: pipelines compile asynchronously, resets run over several polls, `dcgridPoll` advances both. A step counts as in flight until its score readback has arrived |
 | Renderer | A separate module (`dcgrid/render.h`) whose pipelines compile on first use; the core only compiles simulation kernels |
 | JS binding | A C shim that takes JSON for descriptions and settings, so the TypeScript wrapper never mirrors struct layouts |

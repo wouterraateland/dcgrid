@@ -363,6 +363,79 @@ void testMovingSolids(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+/** The weather extension with solids, sources and faces of the caller's. */
+void testWeatherScene(const Device& gpu) {
+  std::printf("Weather with solids, sources and faces\n");
+  const GpuContext& ctx = gpu.ctx;
+  uint32_t wildfire = 0;
+  while (wildfire < dcgridSceneCount() && std::strcmp(dcgridSceneName(wildfire), "Wildfire") != 0) wildfire++;
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.maxBlocks = 4096 + 512 + 64 + 8 + 1;
+  check(dcgridSceneDescribe(wildfire, 64, &desc, nullptr));
+  expect(desc.faces[DCGRID_FACE_NEGATIVE_X].type == DCGRID_FACE_WIND && desc.faces[DCGRID_FACE_NEGATIVE_Y].type == DCGRID_FACE_FREE_SLIP,
+         "the preset blows its wind through wind faces");
+  desc.weather.wind[0] = 10;
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  check(dcgridSceneApply(sim, wildfire));
+  waitReady(gpu, sim);
+  const uint32_t n = 32;
+  const float cell = 10000.f / 64;  // meters
+  Texture scalar = fieldTexture(ctx, n, WGPUTextureFormat_R32Float);
+  Texture vector = fieldTexture(ctx, n, WGPUTextureFormat_RGBA32Float);
+  auto at = [&](const std::vector<float>& v, uint32_t channels, float fx, float fy, float fz) {
+    auto i = [&](float f) { return std::min(n - 1, uint32_t(f * n)); };
+    return v[channels * ((size_t(i(fz)) * n + i(fy)) * n + i(fx))];
+  };
+  auto meanX = [](const std::vector<float>& v) {
+    double s = 0;
+    for (size_t i = 0; i < v.size(); i += 4) s += v[i];
+    return s / double(v.size() / 4);
+  };
+
+  // A ball high above the terrain, and smoke from a source next to it
+  const float side = 64 * cell;
+  const std::vector<float> ball = sdfVolume(16, side / 4, [](float x, float y, float z) {
+    return std::sqrt((x - .5f) * (x - .5f) + (y - .5f) * (y - .5f) + (z - .5f) * (z - .5f)) - .4f;
+  });
+  DCGridHostVolume ballVolume{{16, 16, 16}, 1, ball.data()};
+  DCGridSolid high{box(side * .5f, side * .75f, side * .5f, side / 4)};
+  check(dcgridSetSolid(sim, 0, &ballVolume, &high));
+  const std::vector<float> ones(8, 1e-3f);
+  DCGridHostVolume one{{2, 2, 2}, 1, ones.data()};
+  const DCGridPlacement source = box(side * .3f, side * .75f, side * .5f, side / 8);
+  check(dcgridSetSource(sim, 0, &one, &source));
+  steps(gpu, sim, 5);
+  const auto fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(at(fluid, 1, .5f, .75f, .5f) < .01f && at(fluid, 1, .5f, .5f, .5f) > .99f, "a solid in a weather scene");
+  expect(at(fluid, 1, .5f, .01f, .5f) < .5f, "the terrain is still solid");
+  const auto smoke = sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1);
+  double total = 0;
+  for (float x : smoke) total += x;
+  expect(total > 0, "a source adds smoke to a weather scene");
+  const double windy = meanX(sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4));
+
+  // The same scene with no-slip sides: the wind no longer blows in
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  for (int f : {DCGRID_FACE_NEGATIVE_X, DCGRID_FACE_POSITIVE_X, DCGRID_FACE_NEGATIVE_Z, DCGRID_FACE_POSITIVE_Z})
+    p.faces[f] = {DCGRID_FACE_NO_SLIP, {0, 0, 0}, 0};
+  check(dcgridSetStepParams(sim, &p));
+  check(dcgridReset(sim));
+  waitReady(gpu, sim);
+  steps(gpu, sim, 5);
+  const double walled = meanX(sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4));
+  expect(windy > 5 && std::abs(walled) < windy / 4,
+         "weather follows the faces (mean v.x " + std::to_string(windy) + " with wind, " + std::to_string(walled) + " walled in)");
+  dcgridDestroy(sim);
+
+  dcgridDescDefaults(&desc);
+  desc.faces[0].type = DCGRID_FACE_WIND;
+  expect(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim) == DCGRID_ERROR_INVALID_ARGUMENT,
+         std::string("wind faces need the weather extension: ") + dcgridGetLastError());
+}
+
 /** IEEE half of a float in the normal range (test data only). */
 uint16_t toHalf(float f) {
   uint32_t x;
@@ -509,6 +582,7 @@ int runSelfTest() {
     testTextures(gpu, DCGRID_GRID_UNIFORM);
     testMovingSolids(gpu, DCGRID_GRID_ADAPTIVE);
     testMovingSolids(gpu, DCGRID_GRID_UNIFORM);
+    testWeatherScene(gpu);
     testErrors(gpu);
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());

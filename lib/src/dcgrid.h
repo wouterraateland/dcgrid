@@ -68,6 +68,8 @@ class AdaptiveGrid : public FluidSimulation {
   /** Offsets and sizes in the storage buffers (dcgrid_layout.json), in 4-byte words. */
   std::optional<BufferLayout> L_;
   bool weather_ = false;
+  /** Weather scenes advect the density field once a source has added smoke (since the reset). */
+  bool weatherSmoke_ = false;
   /** Weather settings at creation (the initial terrain surface). */
   DCGridWeather weatherInit_{};
   uint32_t mip2_ = 0;

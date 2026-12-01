@@ -537,7 +537,7 @@ fn cellScore(cellIndex: u32) -> f32 {
   if (params.criterion == CRITERION_SMOKE) {
     if (isWeather()) {
       return 1e3 * (wGet(W_CLOUD, cellIndex) + wGet(W_ICE, cellIndex) + wGet(W_RAIN, cellIndex)) +
-        1e2 * wGet(W_ASH, cellIndex);
+        1e2 * wGet(W_ASH, cellIndex) + cellData[cellIndex] / params.densityScale;
     }
     return cellData[cellIndex] / params.densityScale;
   }
@@ -633,7 +633,7 @@ fn cellExtinction(i: u32) -> f32 {
   if (isWeather()) {
     return CLOUD_DENSITY_RATE * (max(wGet(W_CLOUD, i), 0.0) + max(wGet(W_ICE, i), 0.0)) +
       (SMOKE_DENSITY_RATE + FIRE_DENSITY_RATE) * max(wGet(W_ASH, i), 0.0) +
-      PRECIPITATION_DENSITY_RATE * max(wGet(W_RAIN, i), 0.0);
+      PRECIPITATION_DENSITY_RATE * max(wGet(W_RAIN, i), 0.0) + abs(cellData[i]);
   }
   return abs(cellData[i]);
 }
@@ -754,14 +754,16 @@ fn interpWeather(aux: Aux, field: u32) -> f32 {
   return trilerp(aux.fraction, c);
 }
 
-// Extinction densities for the weather scenes; aux.density is what blocks sunlight (fire does not)
+// Extinction densities for the weather scenes; aux.density is what blocks sunlight (fire does not).
+// Smoke from sources (the density field) shades as in smoke scenes.
 fn weatherSample(aux: ptr<function, Aux>) {
   let a = *aux;
+  (*aux).smoke = max(a.density, 0.0);
   let cloud = CLOUD_DENSITY_RATE * (interpWeather(a, W_CLOUD) + interpWeather(a, W_ICE));
   let ashAmount = interpWeather(a, W_ASH);
   let smoke = SMOKE_DENSITY_RATE * ashAmount;
   let fire = FIRE_DENSITY_RATE * ashAmount * smoothstep(323.15, 523.15, interpWeather(a, W_T));
   let rain = PRECIPITATION_DENSITY_RATE * interpWeather(a, W_RAIN);
   (*aux).weather = max(vec4f(cloud, smoke, fire, rain), vec4f(0.0));
-  (*aux).density = max(cloud + smoke + rain, 0.0);
+  (*aux).density = max(cloud + smoke + rain, 0.0) + (*aux).smoke;
 }

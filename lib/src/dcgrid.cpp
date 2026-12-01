@@ -128,6 +128,7 @@ void AdaptiveGrid::build() {
 
 void AdaptiveGrid::recordReset() {
   generation_++;
+  weatherSmoke_ = false;
   pending_.reset();
   initPending_.reset();
   initRound_ = 0;
@@ -405,6 +406,11 @@ void AdaptiveGrid::weatherStep() {
   const uint64_t W0 = L_->offset("W0");
   std::optional<ProfilePhase> phase;
   phase.emplace("weather physics");
+  // Sources add smoke (the density field, advected below once there is any) and velocity
+  if (flags_.sourceMask) {
+    run("apply_sources", M);
+    weatherSmoke_ = true;
+  }
   run("apply_emission", M);
   advectVelocity();
   run("apply_buoyancy", M);
@@ -429,6 +435,7 @@ void AdaptiveGrid::weatherStep() {
   run("apply_precipitation_transport", M);
   accumulate(uint32_t(W0 + 5 * NC));
   run("apply_state_transitions", M);
+  if (weatherSmoke_) advectDensity();
 
   // Terrain::update
   phase.emplace("terrain surface");

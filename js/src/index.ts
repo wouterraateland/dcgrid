@@ -21,8 +21,10 @@ export const FACE_NAMES: readonly FaceName[] = ["-x", "+x", "-y", "+y", "-z", "+
 /**
  * no_slip: wall with zero velocity. free_slip: wall with zero normal velocity. inflow: prescribed
  * velocity and density (uniform, or per cell with setInflowMap). outflow: values continue past the face.
+ * wind (weather extension only): the weather's horizontal wind blows through; vertical velocity and
+ * density continue past the face.
  */
-export type FaceType = "no_slip" | "free_slip" | "inflow" | "outflow";
+export type FaceType = "no_slip" | "free_slip" | "inflow" | "outflow" | "wind";
 export interface Face {
   type: FaceType;
   /** Inflow velocity in m/s. */
@@ -34,7 +36,10 @@ export interface Face {
 /** What the adaptive grid refines towards: a fixed focus point, vorticity, or smoke density. */
 export type Criterion = "static" | "vorticity" | "density";
 
-/** Weather extension: clouds, rain, fire and ash over a terrain (adaptive grid only). */
+/**
+ * Weather extension: clouds, rain, fire and ash over a terrain (adaptive grid only). The terrain joins
+ * the solids; faces and sources apply as in other scenes (the presets use "wind" faces on the sides).
+ */
 export interface Weather {
   terrain: "hill" | "mountain";
   ignite: boolean;

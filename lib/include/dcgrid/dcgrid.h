@@ -70,6 +70,11 @@ typedef enum DCGridFaceType {
   DCGRID_FACE_INFLOW = 2,
   /** Zero gradient: velocity and density continue past the face. */
   DCGRID_FACE_OUTFLOW = 3,
+  /**
+   * Weather extension only: the horizontal wind (DCGridWeather.wind) blows through the face; vertical
+   * velocity and density continue past it.
+   */
+  DCGRID_FACE_WIND = 4,
 } DCGridFaceType;
 
 /** Face indices in DCGridDesc.faces. */
@@ -92,8 +97,11 @@ typedef struct DCGridFace {
 /** Extensions (DCGridDesc.extensions). */
 enum {
   /**
-   * Weather: temperature, vapor, clouds, ice, rain and ash over a terrain height map, with wind
-   * through the sides. Adaptive grid on WebGPU only. Replaces faces, solids and sources.
+   * Weather: temperature, vapor, clouds, ice, rain and ash over a terrain height map. The terrain
+   * joins the solids, and faces and sources apply as in other scenes (density sources add smoke);
+   * the preset weather scenes blow their wind through the sides with DCGRID_FACE_WIND faces.
+   * Adaptive grid on WebGPU only: its kernels use DCGrid's blocks and terrain surface buffer and
+   * have not been ported to the uniform grid.
    */
   DCGRID_EXTENSION_WEATHER = 1u << 0,
 };

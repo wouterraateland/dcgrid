@@ -13,7 +13,7 @@
 using nlohmann::json;
 
 namespace {
-const char* FACE_TYPES[] = {"no_slip", "free_slip", "inflow", "outflow"};
+const char* FACE_TYPES[] = {"no_slip", "free_slip", "inflow", "outflow", "wind"};
 const char* FACE_NAMES[] = {"-x", "+x", "-y", "+y", "-z", "+z"};
 const char* CRITERIA[] = {"static", "vorticity", "density"};
 const char* CHANNELS[] = {"fluid", "density", "velocity", "fluidity", "cell_size"};

@@ -30,6 +30,7 @@ DCGridFaceType faceType(const std::string& name) {
   if (name == "free_slip") return DCGRID_FACE_FREE_SLIP;
   if (name == "inflow") return DCGRID_FACE_INFLOW;
   if (name == "outflow") return DCGRID_FACE_OUTFLOW;
+  if (name == "wind") return DCGRID_FACE_WIND;
   throw std::invalid_argument("Unknown face type \"" + name + "\" in scenes.json");
 }
 

@@ -101,7 +101,7 @@ fn phase(a: f32) -> f32 { return .8 + (hg(a, .83) * .5 + hg(a, -.3) * .5) * .15;
 
 fn shadeWeather(aux: Aux, pos: vec3f, dir: vec3f, sunDir: vec3f, stepSize: f32, color: ptr<function, vec4f>) {
   let d = aux.weather;
-  if (d.x + d.y + d.z + d.w <= 1e-6) { return; }
+  if (d.x + d.y + d.z + d.w + aux.smoke <= 1e-6) { return; }
   var illumination = params.sunColor.rgb * phase(dot(dir, sunDir));
   if (params.renderShadows != 0u) { illumination *= cachedSunLight(pos); }
   illumination = params.ambientColor.rgb + (1.0 - params.ambient) * illumination;
@@ -109,6 +109,7 @@ fn shadeWeather(aux: Aux, pos: vec3f, dir: vec3f, sunDir: vec3f, stepSize: f32, 
   mixColor(illumination, densityToAlpha(d.x, stepSize), color);
   mixColor(illumination * .2, densityToAlpha(d.y, stepSize), color);
   mixColor(illumination * vec3f(.2, .3, .45), densityToAlpha(d.w, stepSize), color);
+  mixColor(illumination * params.smokeColor.rgb, densityToAlpha(aux.smoke, stepSize), color);
 }
 
 fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
@@ -209,10 +210,13 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   let backgroundAlpha = densityToAlpha(1e-6, dSolid);
 
   if (renderable == R_SCENE && isWeather()) {
-    var light = params.sunColor.rgb * max(0.0, dot(terrainNormal(pos), sunDir));
+    // Terrain, or a solid standing on it: lit by the weather's sun and sky
+    let onSolid = params.solidMask != 0u && solidDistance(pos) < terrainSDF(pos);
+    let normal = select(terrainNormal(pos), sceneNormal(pos), onSolid);
+    var light = params.sunColor.rgb * max(0.0, dot(normal, sunDir));
     if (params.renderShadows != 0u) { light *= lightmarchSurface(pos, sunDir, sunDirInv); }
     light = params.ambientColor.rgb + (1.0 - params.ambient) * light;
-    mixColor(light * terrainColor(pos), 1.0 - backgroundAlpha, &color);
+    mixColor(light * select(terrainColor(pos), solidColorAt(pos), onSolid), 1.0 - backgroundAlpha, &color);
     renderable = R_NONE;
   }
 
@@ -222,12 +226,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
       illumination *= lightmarchSurface(pos, sunDir, sunDirInv);
     }
     illumination = params.ambient + illumination * ambientInv;
-    var solidColor = params.solidColor.rgb;
-    if (params.solidColorTop.w > 0.0) {
-      let t = clamp(pos.y / (params.solidColorTop.w * f32(params.gy)), 0.0, 1.0);
-      solidColor = mix(solidColor, params.solidColorTop.rgb, t);
-    }
-    mixColor(illumination * solidColor, 1.0 - backgroundAlpha, &color);
+    mixColor(illumination * solidColorAt(pos), 1.0 - backgroundAlpha, &color);
   }
 
   if (renderable == R_FLOOR) {
@@ -264,6 +263,13 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   }
 
   return color;
+}
+
+// Solid color at the floor, blending to solidColorTop with height
+fn solidColorAt(pos: vec3f) -> vec3f {
+  if (params.solidColorTop.w <= 0.0) { return params.solidColor.rgb; }
+  let t = clamp(pos.y / (params.solidColorTop.w * f32(params.gy)), 0.0, 1.0);
+  return mix(params.solidColor.rgb, params.solidColorTop.rgb, t);
 }
 
 fn cachedSunLight(pos: vec3f) -> f32 {

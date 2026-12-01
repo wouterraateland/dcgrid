@@ -122,10 +122,13 @@ const FACE_FREE_SLIP: u32 = 1u;
 const FACE_INFLOW: u32 = 2u;
 // Zero gradient: values continue past the face
 const FACE_OUTFLOW: u32 = 3u;
+// Weather extension: the horizontal wind (Params.wind) blows through; vertical velocity and density
+// continue past the face
+const FACE_WIND: u32 = 4u;
 
 // Weather scenes (ported from the weather code that DCGrid was stripped from) simulate temperature,
 // vapor, clouds, ash and rain over a terrain height map. They need the DCGrid surface buffer.
-// The weather extension brings its own terrain (from the DCGrid surface buffer) and boundaries.
+// The terrain joins the solids; faces, solids and sources apply as in other scenes.
 fn isWeather() -> bool { return params.weather != 0u; }
 
 const CRITERION_STATIC: u32 = 0u;
@@ -225,13 +228,19 @@ fn solidFlux(f: f32, x: i32, y: i32, z: i32, scale: i32) -> vec3f {
   return (1.0 - f) * solidVelocity((vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale));
 }
 
+// Weather terrain: a height field inside the domain footprint, with vertical walls at its edges
+fn terrainSDF(p: vec3f) -> f32 {
+  let outside = max(max(-p.x, p.x - f32(params.gx)), max(-p.z, p.z - f32(params.gz)));
+  let edge = clamp(p.xz, vec2f(0.0), vec2f(f32(params.gx), f32(params.gz)) - .5);
+  let above = (p.y - terrainHeightCells(edge.x, edge.y)) * .5;
+  return select(above, max(outside, above), outside > 0.0);
+}
+
 fn sceneSDF(p: vec3f) -> f32 {
   if (isWeather()) {
-    // Height field inside the domain footprint, with vertical walls at its edges
-    let outside = max(max(-p.x, p.x - f32(params.gx)), max(-p.z, p.z - f32(params.gz)));
-    let edge = clamp(p.xz, vec2f(0.0), vec2f(f32(params.gx), f32(params.gz)) - .5);
-    let above = (p.y - terrainHeightCells(edge.x, edge.y)) * .5;
-    return select(above, max(outside, above), outside > 0.0);
+    let terrain = terrainSDF(p);
+    if (params.solidMask == 0u) { return terrain; }
+    return min(terrain, solidDistance(p));
   }
   if (params.solidMask == 0u) { return 1e9; }
   return solidDistance(p);
@@ -259,10 +268,12 @@ fn sceneNormal(p: vec3f) -> vec3f {
 fn hasSolids() -> bool { return params.solidMask != 0u || isWeather(); }
 
 fn getCellFluidity(x: i32, y: i32, z: i32, scale: i32) -> f32 {
-  if (isWeather()) { return 1.0 - terrainOverlap(x, y, z, scale); }
-  if (params.solidMask == 0u) { return 1.0; }
-  let d = solidDistance((vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale));
-  let overlap = clamp(.5 - d / (f32(scale) * 1.73205), 0.0, 1.0);
+  var overlap = 0.0;
+  if (params.solidMask != 0u) {
+    let d = solidDistance((vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale));
+    overlap = clamp(.5 - d / (f32(scale) * 1.73205), 0.0, 1.0);
+  }
+  if (isWeather()) { overlap = max(overlap, terrainOverlap(x, y, z, scale)); }
   return 1.0 - overlap;
 }
 
@@ -294,17 +305,18 @@ fn isOutside(x: i32, y: i32, z: i32, scale: i32) -> bool {
 fn faceType(f: u32) -> u32 { return params.faceType[f / 4u][f % 4u]; }
 
 // The face whose condition applies to a cell outside the domain (6: inside). Where faces meet,
-// inflow wins over no-slip, no-slip over outflow, outflow over free-slip, then the lower index.
+// inflow and wind win over no-slip, no-slip over outflow, outflow over free-slip, then the lower
+// index.
 fn boundaryFace(x: i32, y: i32, z: i32, scale: i32) -> u32 {
   let outside = array<bool, 6>((x < 0), (x * scale >= params.gx), (y < 0), (y * scale >= params.gy), (z < 0),
     (z * scale >= params.gz));
-  // Rank of FACE_NO_SLIP, FACE_FREE_SLIP, FACE_INFLOW, FACE_OUTFLOW
-  let rank = array<u32, 4>(1u, 3u, 0u, 2u);
+  // Rank of FACE_NO_SLIP, FACE_FREE_SLIP, FACE_INFLOW, FACE_OUTFLOW, FACE_WIND
+  let rank = array<u32, 5>(1u, 3u, 0u, 2u, 0u);
   var best = 6u;
-  var bestRank = 4u;
+  var bestRank = 5u;
   for (var f = 0u; f < 6u; f++) {
     if (outside[f]) {
-      let r = rank[min(faceType(f), 3u)];
+      let r = rank[min(faceType(f), 4u)];
       if (r < bestRank) {
         best = f;
         bestRank = r;
@@ -335,19 +347,12 @@ fn faceValue(f: u32, x: i32, y: i32, z: i32, scale: i32) -> vec4f {
 
 // v is the value of the nearest cell inside the domain
 fn velocityBndCond(v: vec3f, x: i32, y: i32, z: i32, scale: i32) -> vec3f {
-  if (isWeather()) {
-    // Sides: wind. Top and bottom: free-slip
-    if (x < 0 || z < 0 || x * scale >= params.gx || z * scale >= params.gz) {
-      return vec3f(params.wind.x, v.y, params.wind.y);
-    }
-    if (y < 0 || y * scale >= params.gy) { return vec3f(v.x, 0.0, v.z); }
-    return v;
-  }
   let f = boundaryFace(x, y, z, scale);
   if (f == 6u) { return v; }
   switch (faceType(f)) {
     case FACE_INFLOW: { return faceValue(f, x, y, z, scale).xyz; }
     case FACE_OUTFLOW: { return v; }
+    case FACE_WIND: { return vec3f(params.wind.x, v.y, params.wind.y); }
     case FACE_FREE_SLIP: {
       var r = v;
       r[f / 2u] = 0.0;
@@ -362,7 +367,7 @@ fn densityBndCond(q: f32, x: i32, y: i32, z: i32, scale: i32) -> f32 {
   if (f == 6u) { return q; }
   switch (faceType(f)) {
     case FACE_INFLOW: { return faceValue(f, x, y, z, scale).w; }
-    case FACE_OUTFLOW: { return q; }
+    case FACE_OUTFLOW, FACE_WIND: { return q; }
     default: { return 0.0; }
   }
 }
@@ -375,8 +380,9 @@ struct Aux {
   ci: array<u32, 8>,
   scale: i32,
   density: f32,
-  // Weather scenes: (cloud + ice, ash, fire, rain) densities
+  // Weather scenes: (cloud + ice, ash, fire, rain) densities, and smoke from sources
   weather: vec4f,
+  smoke: f32,
 }
 
 // Empty-space skipping: each grid module provides emptySpace(pos), the box (in finest cells)

@@ -38,6 +38,14 @@
     "name": "Wildfire",
     "shape": [1, 1, 1],
     "dt": 1,
+    "faces": {
+      "-x": { "type": "wind" },
+      "+x": { "type": "wind" },
+      "-y": { "type": "free_slip" },
+      "+y": { "type": "free_slip" },
+      "-z": { "type": "wind" },
+      "+z": { "type": "wind" }
+    },
     "weather": {
       "terrain": "hill",
       "ignite": true,
@@ -57,6 +65,14 @@
     "name": "Clouds over mountains",
     "shape": [4, 1, 1],
     "dt": 10,
+    "faces": {
+      "-x": { "type": "wind" },
+      "+x": { "type": "wind" },
+      "-y": { "type": "free_slip" },
+      "+y": { "type": "free_slip" },
+      "-z": { "type": "wind" },
+      "+z": { "type": "wind" }
+    },
     "weather": {
       "terrain": "mountain",
       "ignite": false,

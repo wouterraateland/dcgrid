@@ -27,8 +27,11 @@ void validateDesc(const DCGridDesc& d) {
   if (!(d.dt > 0)) fail("The time step must be positive");
   if (d.grid != DCGRID_GRID_ADAPTIVE && d.grid != DCGRID_GRID_UNIFORM) fail("Unknown grid type");
   if (d.criterion > DCGRID_CRITERION_DENSITY) fail("Unknown criterion");
-  for (const DCGridFace& f : d.faces)
-    if (f.type > DCGRID_FACE_OUTFLOW) fail("Unknown face type");
+  for (const DCGridFace& f : d.faces) {
+    if (f.type > DCGRID_FACE_WIND) fail("Unknown face type");
+    if (f.type == DCGRID_FACE_WIND && !(d.extensions & DCGRID_EXTENSION_WEATHER))
+      fail("Wind faces need the weather extension");
+  }
   if (d.extensions & ~uint32_t(DCGRID_EXTENSION_WEATHER)) fail("Unknown extension");
   if ((d.extensions & DCGRID_EXTENSION_WEATHER) && d.grid != DCGRID_GRID_ADAPTIVE)
     fail("The weather extension needs the adaptive grid");
@@ -75,7 +78,7 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"fovScale", c.fovScale},
       {"faceType", faceType},
       {"faceValue", faceValue},
-      {"faceMapped", weather ? 0u : scene.faceMapped},
+      {"faceMapped", scene.faceMapped},
       {"weather", weather},
       {"criterion", uint32_t(d.criterion)},
       {"focus", std::array<float, 4>{d.focus[0], d.focus[1], d.focus[2], d.focus[3]}},
@@ -85,12 +88,12 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"emitRelativeHumidity", d.weather.emitRelativeHumidity},
       {"sunColor", vec3(r.sunColor)},
       {"ambientColor", vec3(r.ambientColor)},
-      {"solidMask", weather ? 0u : scene.solidMask},
-      {"sourceMask", weather ? 0u : scene.sourceMask},
+      {"solidMask", scene.solidMask},
+      {"sourceMask", scene.sourceMask},
       {"sourceVelocityMask", scene.sourceVelocityMask},
       {"solidXform", scene.solidXform},
       {"solidExtent", scene.solidExtent},
-      {"movingSolidMask", weather ? 0u : scene.movingSolidMask},
+      {"movingSolidMask", scene.movingSolidMask},
       {"solidMotion", scene.solidMotion},
       {"sourceXform", scene.sourceXform},
   };

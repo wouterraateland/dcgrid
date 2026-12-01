@@ -130,7 +130,7 @@ The workflow checks that the tag matches the package version, builds the WebAsse
 
 Both backends and every host read the same sources in `lib/`, so most changes are made in one place:
 
-- **Preset scenes** live in `lib/scenes.json`: shape, solid (sphere or hills, turned into a distance volume), faces with optional inflow maps (disk, smoke band), weather settings, camera and colors.
+- **Preset scenes** live in `lib/scenes.json`: shape, solid (sphere or hills, turned into a distance volume), faces with optional inflow maps (disk, smoke band; the weather scenes use wind faces), weather settings, camera and colors.
 - **The `Params` uniform** is defined only by `struct Params` in `lib/shaders/common.wgsl`. The library computes its layout from the source and packs it by field name. `dcgrid --check` checks the layout on the device: a generated shader reads every field back.
 - **DCGrid's storage buffers** are laid out in `lib/shaders/dcgrid_layout.json`. The library sizes the buffers from it and injects each region's offset into the shaders as a constant.
 - **Compute pipelines** are created for every `@compute` entry point in a module, so a new kernel needs no registration.
