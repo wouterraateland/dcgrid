@@ -110,6 +110,16 @@ GitHub's runners have no GPU, so CI ([.github/workflows/ci.yml](.github/workflow
 - `dcgrid --golden tests/golden`: every preset scene (and the uniform grid on the smoke scenes) after 30 steps at 640×360, against the PNGs in `tests/golden`. `--update` rewrites them after an intended change.
 - `npm test` in `js/`: the same API checks through the WebAssembly build, on Dawn for Node.
 
+### Releasing the npm package
+
+Releases publish from GitHub Actions with npm's trusted publishing ([release.yml](.github/workflows/release.yml)): no npm token is stored, and each version carries provenance (the commit and workflow that built it). Set the version in `js/package.json`, commit and push, then push a matching tag:
+
+```sh
+git tag js-v0.2.2 && git push origin js-v0.2.2
+```
+
+The workflow checks that the tag matches the package version, builds the WebAssembly and publishes. It runs in the `npm` environment, where you can require an approval in the repository settings.
+
 ### Shared definitions
 
 Both backends and every host read the same sources in `lib/`, so most changes are made in one place:

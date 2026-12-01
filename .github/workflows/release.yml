@@ -1,0 +1,52 @@
+# Publishes the npm package (js/) when a tag js-v<version> is pushed, with npm's trusted publishing:
+# GitHub's OIDC token proves this workflow's identity to npm, so no npm token is stored, and npm
+# records provenance (the commit and workflow that built each version).
+#
+# Release: set the version in js/package.json, commit, then
+#   git tag js-v0.2.2 && git push origin js-v0.2.2
+#
+# npm side (once, by a maintainer with 2FA): trusts this file in the "npm" environment
+#   npm trust github dcgrid --file release.yml --repo wouterraateland/dcgrid --env npm --allow-publish
+name: Release
+
+on:
+  push:
+    tags: ["js-v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish dcgrid to npm
+    runs-on: ubuntu-24.04
+    # Add required reviewers to this environment in the repository settings to approve releases
+    environment: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Use an npm with trusted publishing (11.5.1 or later)
+        run: npm install -g npm@11.20.0
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.1
+      - name: Check the tag against the package version
+        working-directory: js
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "$TAG" != "js-v$version" ]; then
+            echo "::error::Tag $TAG does not match js/package.json version $version"
+            exit 1
+          fi
+      - name: Install
+        working-directory: js
+        run: npm ci
+      - name: Publish (builds first, see prepublishOnly)
+        working-directory: js
+        run: npm publish --access public
