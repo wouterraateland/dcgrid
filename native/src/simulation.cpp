@@ -39,7 +39,12 @@ void RenderLayouts::create() {
       computeBinding(1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
       computeBinding(2, VK_DESCRIPTOR_TYPE_SAMPLER),
   });
-  light = createSetLayout({computeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
+  light = createSetLayout({
+      computeBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+      computeBinding(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+      computeBinding(6, VK_DESCRIPTOR_TYPE_SAMPLER),
+  });
+  lightDensity = createSetLayout({computeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
   VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   info.magFilter = info.minFilter = VK_FILTER_LINEAR;
   info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -48,7 +53,7 @@ void RenderLayouts::create() {
 
 void RenderLayouts::destroy() {
   vkDestroySampler(gpu.device, sampler, nullptr);
-  for (auto l : {empty, render, light}) vkDestroyDescriptorSetLayout(gpu.device, l, nullptr);
+  for (auto l : {empty, render, light, lightDensity}) vkDestroyDescriptorSetLayout(gpu.device, l, nullptr);
 }
 
 FluidSimulation::FluidSimulation(const SimParams& params, std::vector<VkDescriptorType> bindings)
@@ -59,29 +64,31 @@ FluidSimulation::FluidSimulation(const SimParams& params, std::vector<VkDescript
   computeLayout_ = createPipelineLayout({setLayout_, renderLayouts.empty});
   renderLayout_ = createPipelineLayout({setLayout_, renderLayouts.empty, renderLayouts.render});
   lightLayout_ = createPipelineLayout({setLayout_, renderLayouts.empty, renderLayouts.light});
+  lightDensityLayout_ = createPipelineLayout({setLayout_, renderLayouts.empty, renderLayouts.lightDensity});
 
   std::vector<VkDescriptorPoolSize> sizes = {
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, uint32_t(bindings.size())},
-      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2},
-      {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
-      {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
+      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3},
+      {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2},
+      {VK_DESCRIPTOR_TYPE_SAMPLER, 2},
   };
   VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-  poolInfo.maxSets = 3;
+  poolInfo.maxSets = 4;
   poolInfo.poolSizeCount = uint32_t(sizes.size());
   poolInfo.pPoolSizes = sizes.data();
   VK_CHECK(vkCreateDescriptorPool(gpu.device, &poolInfo, nullptr, &pool_));
-  VkDescriptorSetLayout layouts[] = {setLayout_, renderLayouts.light, renderLayouts.render};
-  VkDescriptorSet sets[3];
+  VkDescriptorSetLayout layouts[] = {setLayout_, renderLayouts.light, renderLayouts.render, renderLayouts.lightDensity};
+  VkDescriptorSet sets[4];
   VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   alloc.descriptorPool = pool_;
-  alloc.descriptorSetCount = 3;
+  alloc.descriptorSetCount = 4;
   alloc.pSetLayouts = layouts;
   VK_CHECK(vkAllocateDescriptorSets(gpu.device, &alloc, sets));
   set_ = sets[0];
   lightWriteSet_ = sets[1];
   renderSet_ = sets[2];
+  densityWriteSet_ = sets[3];
 
   // Light volume of at most 128 voxels along each axis
   const int grid[3] = {params.gx, params.gy, params.gz};
@@ -89,21 +96,41 @@ FluidSimulation::FluidSimulation(const SimParams& params, std::vector<VkDescript
   for (int i = 0; i < 3; i++) lightSize_[i] = std::max(1u, uint32_t(std::ceil(grid[i] / double(lightFactor_))));
   lightTexture_ = Image(VK_IMAGE_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, {lightSize_[0], lightSize_[1], lightSize_[2]},
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-  VkDescriptorImageInfo image{VK_NULL_HANDLE, lightTexture_.view, VK_IMAGE_LAYOUT_GENERAL};
-  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  write.dstSet = lightWriteSet_;
-  write.dstBinding = 3;
-  write.descriptorCount = 1;
-  write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-  write.pImageInfo = &image;
-  vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
+  densityTexture_ = Image(VK_IMAGE_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT, {lightSize_[0], lightSize_[1], lightSize_[2]},
+                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  const VkDescriptorImageInfo images[] = {
+      {VK_NULL_HANDLE, lightTexture_.view, VK_IMAGE_LAYOUT_GENERAL},
+      {VK_NULL_HANDLE, densityTexture_.view, VK_IMAGE_LAYOUT_GENERAL},
+      {renderLayouts.sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
+      {VK_NULL_HANDLE, densityTexture_.view, VK_IMAGE_LAYOUT_GENERAL},
+  };
+  const struct {
+    VkDescriptorSet set;
+    uint32_t binding;
+    VkDescriptorType type;
+  } targets[] = {
+      {lightWriteSet_, 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
+      {lightWriteSet_, 5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
+      {lightWriteSet_, 6, VK_DESCRIPTOR_TYPE_SAMPLER},
+      {densityWriteSet_, 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},
+  };
+  VkWriteDescriptorSet writes[4];
+  for (int i = 0; i < 4; i++) {
+    writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[i].dstSet = targets[i].set;
+    writes[i].dstBinding = targets[i].binding;
+    writes[i].descriptorCount = 1;
+    writes[i].descriptorType = targets[i].type;
+    writes[i].pImageInfo = &images[i];
+  }
+  vkUpdateDescriptorSets(gpu.device, 4, writes, 0, nullptr);
 }
 
 FluidSimulation::~FluidSimulation() {
   runner_.waitIdle();
   for (auto& [name, p] : pipelines_) vkDestroyPipeline(gpu.device, p, nullptr);
   for (auto m : modules_) vkDestroyShaderModule(gpu.device, m, nullptr);
-  for (auto l : {computeLayout_, renderLayout_, lightLayout_}) vkDestroyPipelineLayout(gpu.device, l, nullptr);
+  for (auto l : {computeLayout_, renderLayout_, lightLayout_, lightDensityLayout_}) vkDestroyPipelineLayout(gpu.device, l, nullptr);
   vkDestroyDescriptorPool(gpu.device, pool_, nullptr);
   vkDestroyDescriptorSetLayout(gpu.device, setLayout_, nullptr);
 }
@@ -113,7 +140,10 @@ void FluidSimulation::buildPipelines(const std::string& source, const std::vecto
   VkShaderModule module = compileWgsl(argsAsPushConstants(source), label);
   modules_.push_back(module);
   auto pipelines = createComputePipelines(module, entryPoints, [&](const std::string& entry) {
-    return entry == "render" ? renderLayout_ : entry == "light_volume" ? lightLayout_ : computeLayout_;
+    if (entry == "render") return renderLayout_;
+    if (entry == "light_volume") return lightLayout_;
+    if (entry == "light_density") return lightDensityLayout_;
+    return computeLayout_;
   });
   pipelines_.insert(pipelines.begin(), pipelines.end());
 }
@@ -154,10 +184,17 @@ void FluidSimulation::writeParams(const SimParams& params, const CameraState& ca
 
 uint64_t FluidSimulation::submitStep(std::function<void()> onComplete) {
   lastStep_ = runner_.submit(std::move(onComplete));
+  if (lastStep_) stepsInFlight_.push_back(lastStep_);
   return lastStep_;
 }
 
 bool FluidSimulation::stepping() { return !runner_.done(lastStep_); }
+
+int FluidSimulation::stepsInFlight() {
+  runner_.poll();
+  std::erase_if(stepsInFlight_, [&](uint64_t id) { return runner_.done(id); });
+  return int(stepsInFlight_.size());
+}
 bool FluidSimulation::rendering() { return !runner_.done(lastRender_); }
 
 void FluidSimulation::render(const Image& out) {
@@ -165,6 +202,8 @@ void FluidSimulation::render(const Image& out) {
     ProfilePhase phase("light volume");
     lightDirty_ = false;
     auto [x, y, z] = lightSize_;
+    runner_.dispatch(pipelines_.at("light_density"), lightDensityLayout_, set_, {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4},
+                     {x, y, z, lightFactor_}, densityWriteSet_, "light_density");
     runner_.dispatch(pipelines_.at("light_volume"), lightLayout_, set_, {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4},
                      {x, y, z, lightFactor_}, lightWriteSet_, "light_volume");
   }

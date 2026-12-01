@@ -144,7 +144,8 @@ class App {
   // Simulation state
   std::unique_ptr<FluidSimulation> sim_;
   bool paused_ = false;
-  bool stepInFlight_ = false;
+  /** Steps submitted and not yet seen finished; the next step is recorded while one still runs. */
+  int stepsInFlight_ = 0;
   bool buildRequested_ = true;
   bool buildStatusShown_ = false;
   bool resetRequested_ = false;
@@ -487,7 +488,7 @@ void App::buildSimulation() {
   error_.clear();
   vkDeviceWaitIdle(gpu.device);
   sim_.reset();
-  stepInFlight_ = false;
+  stepsInFlight_ = 0;
   try {
     std::unique_ptr<FluidSimulation> s;
     if (settings.gridType == GridType::Uniform) {
@@ -513,7 +514,7 @@ void App::buildSimulation() {
 void App::resetSimulation() {
   if (!sim_) return;
   sim_->waitIdle();
-  stepInFlight_ = false;
+  stepsInFlight_ = 0;
   writeParams();
   sim_->reset();
   iteration_ = 0;
@@ -570,11 +571,11 @@ void App::drawPanel() {
 
   if (ImGui::Button(paused_ ? "Run" : "Pause", {70, 0})) paused_ = !paused_;
   ImGui::SameLine();
-  if (ImGui::Button("Step", {70, 0}) && sim_ && !stepInFlight_) {
+  if (ImGui::Button("Step", {70, 0}) && sim_ && stepsInFlight_ == 0) {
     paused_ = true;
     writeParams();
     sim_->step();
-    stepInFlight_ = true;
+    stepsInFlight_++;
   }
   ImGui::SameLine();
   if (ImGui::Button("Reset", {70, 0})) resetRequested_ = true;
@@ -826,8 +827,8 @@ void App::run() {
     }
 
     if (sim_ && !buildRequested_) {
-      if (stepInFlight_ && !sim_->stepping()) {
-        stepInFlight_ = false;
+      const int inFlight = sim_->stepsInFlight();
+      for (; stepsInFlight_ > inFlight; stepsInFlight_--) {
         iteration_++;
         dirty_ = true;
         double end = now();
@@ -846,10 +847,11 @@ void App::run() {
         lastView_ = view;
         dirty_ = true;
       }
-      if (!paused_ && !stepInFlight_) {
+      // Keep a second step queued so the GPU does not idle while the next one is recorded
+      if (!paused_ && stepsInFlight_ < 2) {
         writeParams();
         sim_->step();
-        stepInFlight_ = true;
+        stepsInFlight_++;
       }
       // Only raymarch when something changed, and keep at most one raymarch in flight
       if (dirty_ && !sim_->rendering()) {
@@ -888,6 +890,7 @@ int main(int argc, char** argv) {
         else if (key == "--renders") options.renders = std::atoi(argv[i + 1]);
         else if (key == "--cooldown") options.cooldownSeconds = std::atof(argv[i + 1]);
         else if (key == "--config") options.config = std::atoi(argv[i + 1]);
+        else if (key == "--dump") options.dump = argv[i + 1];
         i++;
       }
       return runBenchmark(options);

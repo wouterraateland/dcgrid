@@ -6,6 +6,11 @@
 @group(2) @binding(1) var lightTex: texture_3d<f32>;
 @group(2) @binding(2) var lightSampler: sampler;
 @group(2) @binding(3) var lightOut: texture_storage_3d<rgba16float, write>;
+// Extinction density at light-volume resolution: written by light_density, then marched through by
+// light_volume with hardware filtering instead of sampling the grid at every shadow-ray step
+@group(2) @binding(4) var densityOut: texture_storage_3d<rgba16float, write>;
+@group(2) @binding(5) var densityTex: texture_3d<f32>;
+@group(2) @binding(6) var densitySampler: sampler;
 
 const Z_NEAR: f32 = 10.0;
 const STEP_MULTIPLIER: f32 = 1.0;
@@ -256,11 +261,46 @@ fn cachedSunLight(pos: vec3f) -> f32 {
 
 // args.a, b, c: volume size, args.d: finest cells per light voxel
 @compute @workgroup_size(4, 4, 4)
+fn light_density(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= args.a || gid.y >= args.b || gid.z >= args.c) { return; }
+  let aux = sampleGrid((vec3f(gid) + .5) * f32(args.d));
+  textureStore(densityOut, gid, vec4f(aux.density, 0.0, 0.0, 1.0));
+}
+
+// lightmarchChannel with the fluid part read from densityTex
+fn lightmarchCached(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f) -> f32 {
+  var lightTransport = lightmarchChannel(origin, sunDir, sunDirInv, false);
+  if (lightTransport <= 0.0) { return 0.0; }
+  let nf = rayDomainIntersections(origin, sunDirInv);
+  var dNear = nf.x;
+  var dFar = nf.y;
+  if (dNear < dFar && dFar > 0.0) {
+    var pos = origin;
+    if (dNear > 0.0) {
+      pos += sunDir * dNear;
+      dFar -= dNear;
+    }
+    let invSize = 1.0 / vec3f(f32(params.gx), f32(params.gy), f32(params.gz));
+    let stepSize = max(dFar / f32(params.shadowSamples), 1e-1);
+    var density = 0.0;
+    var dCurrent = stepSize;
+    for (var i = 0u; i < params.shadowSamples && dCurrent < dFar && density < 5.0; i++) {
+      pos += sunDir * stepSize;
+      density += textureSampleLevel(densityTex, densitySampler, pos * invSize, 0.0).r * params.dx * stepSize;
+      dCurrent += stepSize;
+    }
+    lightTransport *= exp(-density);
+  }
+  return lightTransport;
+}
+
+// Needs light_density first
+@compute @workgroup_size(4, 4, 4)
 fn light_volume(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= args.a || gid.y >= args.b || gid.z >= args.c) { return; }
   let pos = (vec3f(gid) + .5) * f32(args.d);
   let sunDir = params.sunDir.xyz;
-  let t = lightmarchChannel(pos, sunDir, 1.0 / safeDir(sunDir), true);
+  let t = lightmarchCached(pos, sunDir, 1.0 / safeDir(sunDir));
   textureStore(lightOut, gid, vec4f(t, 0.0, 0.0, 1.0));
 }
 

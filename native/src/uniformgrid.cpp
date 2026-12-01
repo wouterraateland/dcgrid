@@ -14,7 +14,7 @@ uint32_t mipmapCells(int w, int h, int d) {
 
 const std::vector<std::string> ENTRY_POINTS = {
     "set_fluidity", "advect_velocity", "advect_density", "calc_divergence", "restrict_divergence",
-    "jacobi",       "prolongate",      "apply_pressure", "render",          "light_volume",
+    "jacobi",       "prolongate",      "apply_pressure", "render",          "light_density", "light_volume",
 };
 
 std::vector<VkDescriptorType> bindingTypes(int storageBuffers) {

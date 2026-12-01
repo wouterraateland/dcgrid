@@ -14,8 +14,10 @@ struct RenderLayouts {
   VkDescriptorSetLayout empty;
   /** Output image, light volume (sampled) and its sampler. */
   VkDescriptorSetLayout render;
-  /** Light volume (storage). */
+  /** Light volume (storage), light density (sampled) and its sampler. */
   VkDescriptorSetLayout light;
+  /** Light density (storage). */
+  VkDescriptorSetLayout lightDensity;
   VkSampler sampler;
 
   void create();
@@ -45,6 +47,8 @@ class FluidSimulation {
   void writeParams(const SimParams& params, const CameraState& camera);
   /** True while the last submitted step is running. */
   bool stepping();
+  /** Submitted steps that have not finished yet (runs completion callbacks). */
+  int stepsInFlight();
   /** True while the last submitted render is running. */
   bool rendering();
   /** Recompute the light volume before the next render. */
@@ -71,18 +75,22 @@ class FluidSimulation {
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
   VkDescriptorPool pool_ = VK_NULL_HANDLE;
   VkDescriptorSet set_ = VK_NULL_HANDLE;
-  VkPipelineLayout computeLayout_ = VK_NULL_HANDLE, renderLayout_ = VK_NULL_HANDLE, lightLayout_ = VK_NULL_HANDLE;
+  VkPipelineLayout computeLayout_ = VK_NULL_HANDLE, renderLayout_ = VK_NULL_HANDLE, lightLayout_ = VK_NULL_HANDLE,
+                   lightDensityLayout_ = VK_NULL_HANDLE;
   std::vector<VkShaderModule> modules_;
   std::unordered_map<std::string, VkPipeline> pipelines_;
 
   // Low-resolution sun transmittance volume (LightVolume in simulation.ts). Shadowing every smoke
   // sample by marching towards the sun is slow; sampling this volume costs one texture fetch.
-  Image lightTexture_;
+  // It is built in two passes: light_density samples the grid once per voxel into densityTexture_,
+  // then light_volume marches towards the sun through that texture.
+  Image lightTexture_, densityTexture_;
   std::array<uint32_t, 3> lightSize_{};
   uint32_t lightFactor_ = 1;
-  VkDescriptorSet lightWriteSet_ = VK_NULL_HANDLE, renderSet_ = VK_NULL_HANDLE;
+  VkDescriptorSet lightWriteSet_ = VK_NULL_HANDLE, densityWriteSet_ = VK_NULL_HANDLE, renderSet_ = VK_NULL_HANDLE;
   VkImageView renderSetView_ = VK_NULL_HANDLE;
   bool lightDirty_ = true;
 
   uint64_t lastStep_ = 0, lastRender_ = 0;
+  std::vector<uint64_t> stepsInFlight_;
 };

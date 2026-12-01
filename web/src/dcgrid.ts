@@ -49,6 +49,7 @@ const PLAIN_ENTRY_POINTS = [
   "surface_state",
   "surface_mip",
   "render",
+  "light_density",
   "light_volume",
 ];
 const ATOMIC_ENTRY_POINTS = ["refine_subblocks", "refill_hash_table", "move_blocks"];
@@ -580,7 +581,9 @@ export class DCGridSimulation implements FluidSimulation {
   }
 
   render(out: GPUTextureView, width: number, height: number) {
-    this.light.update((wg, args, group) => this.runner.dispatch(this.pipelines.light_volume, this.bindGroup, wg, args, [group]));
+    this.light.update((entry, wg, args, group) =>
+      this.runner.dispatch(this.pipelines[entry], this.bindGroup, wg, args, [group]),
+    );
     const group = this.light.renderGroup(out);
     this.runner.dispatch(this.pipelines.render, this.bindGroup, [Math.ceil(width / 8), Math.ceil(height / 8)], [], [group]);
     this.runner.submit();

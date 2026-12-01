@@ -1,6 +1,6 @@
 # DCGrid performance profile (Vulkan port, Apple M1)
 
-What every algorithm in the simulation and renderer costs, measured per kernel with GPU timestamps, and where the time could be won back. Nothing in this report has been optimized yet; the only code change is profiling in `dcgrid --benchmark --profile`.
+What every algorithm in the simulation and renderer costs, measured per kernel with GPU timestamps, and where the time could be won back. The measurements in the sections below were taken before any optimization; the profiling lives in `dcgrid --benchmark --profile`. Two optimizations have since been implemented: see [Implemented optimizations](#implemented-optimizations).
 
 ## Setup
 
@@ -153,7 +153,7 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
 1. **Empty-space skipping in the raymarch.** Add a cheap per-step kernel that writes each block's maximum density, or maximum extinction for weather, dilated by one cell for trilinear support (`M` threads, well under 1 ms). In `raymarch`, when the block under the ray is empty, jump to the ray's exit from that block (4·scale cells) instead of stepping half a cell at a time. A coarse occupancy bit per level-L block lets the march skip large empty regions in one step. The DCGrid blocks already form the acceleration structure, and the hash lookup that `sampleGrid` does anyway finds the block.
    - **Expected gain:** 2–4× on the fluid part of the raymarch for smoke plumes that fill a small part of the domain (Sphere DCGrid and uniform), so about 45–70 ms per Sphere DCGrid frame. On Clouds the gain depends on cloud cover, plausibly 1.5–2×, or 150–250 ms.
    - **Risk:** low to medium. Block borders need the dilation, and the step length must not skip thin features.
-2. **Make the light volume cheap.**
+2. **Make the light volume cheap.** *Implemented in a different form (a density texture marched with hardware filtering): 37–78 ms → 4–6 ms. See [Implemented optimizations](#implemented-optimizations).*
    - **(a) Cache static geometry:** keep the solid or terrain soft-shadow term (the 100-iteration SDF march) in its own channel or texture, computed once per scene and camera-independent, and only march the fluid part per step.
    - **(b) Lower the update rate:** recompute every 2–4 steps, or when enough steps have passed, instead of after every step.
    - **(c) Sweep instead of marching:** each voxel takes its upstream neighbour's transmittance along the sun direction (one dispatch per slice, or a few passes with shared memory) instead of 32 samples, which makes the cost O(voxels) instead of O(voxels × 32).
@@ -174,7 +174,7 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
 
 ### Simulation step (15–30% of the iteration)
 
-7. **Overlap CPU recording with GPU execution** (hotspot 7). Record and submit step N+1 while step N runs: the adaptation already tolerates a readback that arrives a step late. Also reuse two persistent staging buffers for the readback instead of allocating one per step, and move `selectBest` off the recording path (for example, run it in the readback completion callback, or replace it with a GPU top-k: a histogram threshold followed by compaction).
+7. **Overlap CPU recording with GPU execution** (hotspot 7). *The first part, keeping a second step in flight, is implemented in the native app: 3–14% per DCGrid step. Persistent staging buffers and moving `selectBest` off the recording path are still open.* Record and submit step N+1 while step N runs: the adaptation already tolerates a readback that arrives a step late. Also reuse two persistent staging buffers for the readback instead of allocating one per step, and move `selectBest` off the recording path (for example, run it in the readback completion callback, or replace it with a GPU top-k: a histogram threshold followed by compaction).
    - **Expected gain:** the measured gap between waiting and back-to-back stepping, 4–12 ms per DCGrid step (10–15% of the step).
    - **Risk:** low to medium. The app loop and `stepping()` need to allow two steps in flight.
 8. **Faster Jacobi smoothing** (hotspot 3; L0–L2 Jacobi is 15 ms on Sphere DCGrid and 15 ms on Clouds).
@@ -212,10 +212,58 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
 
 ## Suggested order
 
-1. Light-volume changes (item 2) and terrain or solid shadows from the cache (item 3): simple, low risk, 20–30% of an iteration.
+1. ~~Light-volume changes (item 2)~~ (done). Terrain or solid shadows from the cache (item 3): simple and low risk, worth about 20–25% of a Clouds iteration.
 2. Empty-space skipping (item 1): the largest single gain.
-3. Overlap CPU and GPU in stepping (item 7) and weather and advection cleanups (items 9–12): about 10–20% of a step at low risk.
+3. The rest of item 7 (persistent staging buffers, `selectBest` off the recording path; two steps in flight is done) and the weather and advection cleanups (items 9–12): about 10–20% of a step at low risk.
 4. Solver work (item 8), with a divergence check.
+
+## Implemented optimizations
+
+Measured with the same command and settings as above, after the two changes (run 3, plus two extra Clouds step runs).
+
+### Light volume from a density texture (item 2)
+
+`light_volume` used to call `sampleGrid` (hash walk and trilinear gather) 32 times per voxel. It is now two passes:
+
+1. `light_density` samples the grid once per light voxel into a second `rgba16float` 3D texture of the same size.
+2. `light_volume` marches the same 32 shadow-ray steps through that texture with `textureSampleLevel`, using hardware trilinear filtering.
+
+The solid and terrain soft-shadow SDF march is unchanged. The change is in the shared WGSL (`raymarch.wgsl`) and in both ports (`native/src/simulation.cpp`, `web/src/simulation.ts`); the light layout gets bindings 5–6, and a new `lightDensity` layout has binding 4.
+
+| | Before | After |
+|---|---:|---:|
+| Sphere DCGrid: `light_volume` (+ `light_density`) | 37–56 ms | 2.4 + 3.0 = 5.4 ms |
+| Sphere DCGrid: full render | 133–140 ms | 96 ms |
+| Uniform 128: light volume | 9–12 ms | 2.8 + 1.0 = 3.8 ms |
+| Uniform 128: full render | 51–59 ms | 44 ms |
+| Clouds: light volume | 47–78 ms | 1.4 + 4.2 = 5.6 ms |
+| Clouds: full render | 472–530 ms | 416 ms |
+
+**Image check:** on the same simulation state, the old and the new light volume give renders that differ by a mean of 0.01–0.1 / 255 per channel. On Sphere, no pixel differs by more than 9/255. On Clouds, 0.085% of pixels differ by more than 8/255, all on cloud edges. That comes from the light-voxel trilinear filtering of the density; side by side the two images look identical. `--dump DIR` saves each configuration's default render as a PPM for such checks.
+
+The light volume is now 1–10% of a render, so it has dropped out of the hotspot list. Item 2's remaining ideas (caching the static term, a lower update rate) would save at most a few ms. On Clouds, the terrain shadow `lightmarch` (item 3) is now the largest shadow cost: 431 ms for the raymarch with shadows against 309 ms without.
+
+### Two steps in flight (item 7, first part)
+
+The native app now submits the next step while the previous one still runs, with at most 2 in flight (`FluidSimulation::stepsInFlight()`; the loop in `native/src/main.cpp`). The DCGrid adaptation already handles a score readback that arrives a step late: no new scores are requested while one readback is pending, so the scores still describe the current topology. The profile mode measures this as "with at most 2 in flight".
+
+| Step, ms | Waiting after each step | At most 2 in flight |
+|---|---:|---:|
+| Sphere DCGrid | 46.7 | 40.3 (−14%) |
+| Sphere uniform | 21.4 | 21.3 (no change: recording takes 0.3 ms) |
+| Clouds DCGrid (3 runs) | 86.3 / 82.7 / 78.5 | 92.6 / 74.6 / 76.3 |
+
+On Clouds, two of the three runs show a 3–10% gain. The third shows a 7% loss, inside that configuration's p10–p90 spread of ±10%. The web port's loop is unchanged.
+
+### Effect on the app
+
+The time per iteration (step plus render) is now roughly:
+
+- Sphere DCGrid: 180 → 135 ms
+- Uniform: 75 → 65 ms
+- Clouds: 600 → 490 ms
+
+The raymarch itself (empty-space skipping, item 1; terrain shadows from the cache, item 3) is now by far the largest cost: 67% of a Sphere DCGrid iteration and 85% of a Clouds iteration.
 
 ## Reproducing
 
@@ -223,11 +271,12 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
 cmake -S native -B native/build && cmake --build native/build -j
 ./native/build/dcgrid --benchmark --profile --steps 30 --renders 6 --cooldown 30   # all configurations
 ./native/build/dcgrid --benchmark --profile --config 2 --steps 10 --renders 6       # Clouds only
+./native/build/dcgrid --benchmark --profile --steps 10 --renders 4 --dump out       # also save renders as PPM
 ```
 
 `--profile` prints, for each configuration:
 
-- wall-time step statistics, waiting after each step and back to back
+- wall-time step statistics: waiting after each step, at most 2 in flight, and back to back
 - GPU time per phase and per command, with the level appended to per-level kernels
 - CPU timers
 - grid occupancy

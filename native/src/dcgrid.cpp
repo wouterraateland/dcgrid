@@ -24,7 +24,7 @@ const std::vector<std::string> PLAIN_ENTRY_POINTS = {
     // weather.wgsl
     "apply_emission", "apply_buoyancy", "apply_vorticity", "advect_quantities", "calc_precipitation_transport",
     "apply_precipitation_transport", "apply_state_transitions", "gather_slice", "surface_advect", "surface_flush",
-    "surface_diffuse", "surface_state", "surface_mip", "render", "light_volume"};
+    "surface_diffuse", "surface_state", "surface_mip", "render", "light_density", "light_volume"};
 const std::vector<std::string> ATOMIC_ENTRY_POINTS = {"refine_subblocks", "refill_hash_table", "move_blocks"};
 
 /**

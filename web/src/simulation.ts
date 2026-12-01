@@ -3,8 +3,10 @@ import type { GridTables, Vec3 } from "./params";
 export interface RenderLayouts {
   /** Output image, light volume (sampled) and its sampler. */
   render: GPUBindGroupLayout;
-  /** Light volume (storage). */
+  /** Light volume (storage), light density (sampled) and its sampler. */
   light: GPUBindGroupLayout;
+  /** Light density (storage). */
+  lightDensity: GPUBindGroupLayout;
 }
 
 export interface FluidSimulation {
@@ -38,6 +40,17 @@ export function createRenderLayouts(device: GPUDevice): RenderLayouts {
           visibility: GPUShaderStage.COMPUTE,
           storageTexture: { access: "write-only", format: "rgba16float", viewDimension: "3d" },
         },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "float", viewDimension: "3d" } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: "filtering" } },
+      ],
+    }),
+    lightDensity: device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 4,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: "write-only", format: "rgba16float", viewDimension: "3d" },
+        },
       ],
     }),
   };
@@ -52,19 +65,31 @@ export function pipelineLayoutFor(
   const compute = device.createPipelineLayout({ bindGroupLayouts: [simLayout, argsLayout] });
   const render = device.createPipelineLayout({ bindGroupLayouts: [simLayout, argsLayout, layouts.render] });
   const light = device.createPipelineLayout({ bindGroupLayouts: [simLayout, argsLayout, layouts.light] });
-  return (entryPoint: string) => (entryPoint === "render" ? render : entryPoint === "light_volume" ? light : compute);
+  const lightDensity = device.createPipelineLayout({ bindGroupLayouts: [simLayout, argsLayout, layouts.lightDensity] });
+  return (entryPoint: string) =>
+    entryPoint === "render"
+      ? render
+      : entryPoint === "light_volume"
+        ? light
+        : entryPoint === "light_density"
+          ? lightDensity
+          : compute;
 }
 
 /**
  * Low-resolution sun transmittance volume. Shadowing every smoke sample by marching towards the sun
- * is what made rendering slow; sampling this volume instead costs one texture fetch.
+ * is what made rendering slow; sampling this volume instead costs one texture fetch. It is built in
+ * two passes: light_density samples the grid once per voxel into a density texture, then
+ * light_volume marches towards the sun through that texture.
  */
 export class LightVolume {
   readonly size: Vec3;
   readonly factor: number;
   private texture: GPUTexture;
+  private density: GPUTexture;
   private sampler: GPUSampler;
   private writeGroup: GPUBindGroup;
+  private densityGroup: GPUBindGroup;
   private renderGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   dirty = true;
 
@@ -77,16 +102,42 @@ export class LightVolume {
       format: "rgba16float",
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
     });
+    this.density = device.createTexture({
+      size: this.size,
+      dimension: "3d",
+      format: "rgba16float",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    });
     this.sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-    this.writeGroup = device.createBindGroup({ layout: layouts.light, entries: [{ binding: 3, resource: this.texture.createView() }] });
+    this.writeGroup = device.createBindGroup({
+      layout: layouts.light,
+      entries: [
+        { binding: 3, resource: this.texture.createView() },
+        { binding: 5, resource: this.density.createView() },
+        { binding: 6, resource: this.sampler },
+      ],
+    });
+    this.densityGroup = device.createBindGroup({
+      layout: layouts.lightDensity,
+      entries: [{ binding: 4, resource: this.density.createView() }],
+    });
   }
 
-  /** Dispatch arguments and bind group for the light_volume kernel. */
-  update(dispatch: (wg: [number, number, number], args: number[], group: GPUBindGroup) => void) {
+  /** Dispatches light_density and light_volume when the volume is out of date. */
+  update(
+    dispatch: (
+      entryPoint: "light_density" | "light_volume",
+      wg: [number, number, number],
+      args: number[],
+      group: GPUBindGroup,
+    ) => void,
+  ) {
     if (!this.dirty) return;
     this.dirty = false;
     const [x, y, z] = this.size;
-    dispatch([Math.ceil(x / 4), Math.ceil(y / 4), Math.ceil(z / 4)], [x, y, z, this.factor], this.writeGroup);
+    const wg: [number, number, number] = [Math.ceil(x / 4), Math.ceil(y / 4), Math.ceil(z / 4)];
+    dispatch("light_density", wg, [x, y, z, this.factor], this.densityGroup);
+    dispatch("light_volume", wg, [x, y, z, this.factor], this.writeGroup);
   }
 
   renderGroup(out: GPUTextureView) {
@@ -107,5 +158,6 @@ export class LightVolume {
 
   destroy() {
     this.texture.destroy();
+    this.density.destroy();
   }
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 struct BenchmarkOptions {
   int steps = 60;
   int renders = 20;
@@ -8,6 +10,8 @@ struct BenchmarkOptions {
   bool profile = false;
   /** Only run this configuration (index), or all when negative. */
   int config = -1;
+  /** Directory to save each configuration's default render to as a PPM (profile mode), or empty. */
+  std::string dump;
 };
 
 /**

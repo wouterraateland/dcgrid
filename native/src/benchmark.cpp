@@ -172,6 +172,24 @@ void printGpuProfile(const char* title, const char* unit, int count, double wall
                 100 * a.ms / total, a.n * perCount, 1000 * a.ms / a.n);
 }
 
+/** Writes an rgba8 image (general layout, transfer source) as a binary PPM. */
+void savePpm(const Image& image, const std::string& path) {
+  const uint32_t w = image.extent.width, h = image.extent.height;
+  Buffer staging(4ull * w * h, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+  gpu.immediate([&](VkCommandBuffer cmd) {
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {w, h, 1};
+    vkCmdCopyImageToBuffer(cmd, image.image, VK_IMAGE_LAYOUT_GENERAL, staging.buffer, 1, &region);
+  });
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) throw std::runtime_error("Cannot write " + path);
+  std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+  const uint8_t* px = static_cast<const uint8_t*>(staging.mapped);
+  for (size_t i = 0; i < size_t(w) * h; i++) std::fwrite(px + 4 * i, 1, 3, f);
+  std::fclose(f);
+}
+
 void printCpuProfile() {
   if (profiler.cpu.empty()) return;
   std::printf("\n| CPU timer | median ms | mean ms | max ms | calls |\n|---|---:|---:|---:|---:|\n");
@@ -198,7 +216,8 @@ int runProfile(const BenchmarkOptions& options) {
   if (!gpu.props.limits.timestampComputeAndGraphics) std::printf("Warning: timestampComputeAndGraphics is false\n");
   std::fflush(stdout);
 
-  Image out(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {W, H, 1}, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+  Image out(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {W, H, 1},
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
   Image half(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {W / 2, H / 2, 1},
              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
   for (size_t ci = 0; ci < CONFIGS.size(); ci++) {
@@ -239,15 +258,25 @@ int runProfile(const BenchmarkOptions& options) {
     }
     sim->waitIdle();
     const double pipelinedMs = seconds(t0, Clock::now()) * 1000 / std::max(1, pipelined);
+    // As the app runs: record the next step while at most one other is still running
+    t0 = Clock::now();
+    int overlapped = 0;
+    for (; overlapped < options.steps && thermal.check(); overlapped++) {
+      while (sim->stepsInFlight() >= 2) std::this_thread::yield();
+      sim->writeParams(params, cam);
+      sim->step();
+    }
+    sim->waitIdle();
+    const double overlappedMs = seconds(t0, Clock::now()) * 1000 / std::max(1, overlapped);
     profiler.clear();
     profiler.enabled = true;
     int profiledSteps = 0;
     for (; profiledSteps < options.steps && thermal.check(); profiledSteps++) syncStep();
     profiler.enabled = false;
     const Stats st = stats(sync);
-    std::printf("\nSteps: %.2f ms median (p10 %.2f, p90 %.2f) waiting after each step; %.2f ms per step back to "
-                "back (%d steps)\n",
-                st.median, st.p10, st.p90, pipelinedMs, pipelined);
+    std::printf("\nSteps: %.2f ms median (p10 %.2f, p90 %.2f) waiting after each step; %.2f ms per step with at "
+                "most 2 in flight (as the app runs); %.2f ms per step back to back (%d steps)\n",
+                st.median, st.p10, st.p90, overlappedMs, pipelinedMs, pipelined);
     printGpuProfile("Step", "step", profiledSteps, st.median);
     printCpuProfile();
     std::printf("\nGrid after the run:");
@@ -301,6 +330,7 @@ int runProfile(const BenchmarkOptions& options) {
       sim->waitIdle();
     }
     profiler.enabled = false;
+    if (!options.dump.empty()) savePpm(out, options.dump + "/config" + std::to_string(ci) + ".ppm");
     printGpuProfile("Render", "frame", profiledRenders, defaultRender);
     std::printf("\nThermal state during the run: %s%s\n", thermalName(thermal.worst),
                 thermal.aborted ? " (run stopped)" : "");
