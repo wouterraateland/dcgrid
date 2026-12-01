@@ -20,15 +20,13 @@
   "links": [
     { "name": "PARENT", "size": "M" },
     { "name": "CHILD", "size": "8 M" },
-    { "name": "FLAGS", "size": "M" }
+    { "name": "FLAGS", "size": "M" },
+    { "name": "LOADS", "size": "8" },
+    { "name": "FREE", "size": "M" }
   ],
   "hash": [
     { "name": "HASH_KEYS", "size": "4 M" },
     { "name": "HASH_VALUES", "size": "4 M" }
-  ],
-  "meta": [
-    { "name": "LOADS", "size": "8" },
-    { "name": "FREE", "size": "M" }
   ],
   "scores": [
     { "name": "SUBBLOCK_SCORES", "size": "8 M" },

@@ -23,8 +23,8 @@ const HT: u32 = HASH_VALUES;
 @group(0) @binding(1) var<storage, read_write> cellData: array<f32>;
 @group(0) @binding(2) var<storage, read_write> apron: array<u32>;
 @group(0) @binding(3) var<storage, read_write> blockPos: array<vec4i>;
-@group(0) @binding(7) var<storage, read_write> scores: array<f32>;
-@group(0) @binding(8) var<storage, read_write> work: array<u32>;
+@group(0) @binding(6) var<storage, read_write> scores: array<f32>;
+@group(0) @binding(7) var<storage, read_write> work: array<u32>;
 
 // Tables are indexed in place: passing a uniform array to a function does not translate to Metal
 // in the Vulkan port (SPIRV-Cross)
@@ -127,7 +127,7 @@ const SL_ICE: u32 = 17u;
 const SL_RAIN: u32 = 18u;
 const S_FIELDS: u32 = 19u;
 
-@group(0) @binding(9) var<storage, read_write> surface: array<f32>;
+@group(0) @binding(8) var<storage, read_write> surface: array<f32>;
 
 fn mip2Idx(x: i32, z: i32, scale: i32) -> u32 {
   let n = u32(params.gx) * u32(params.gz);

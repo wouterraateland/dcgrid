@@ -20,6 +20,9 @@ struct Device {
   Device(const Device&) = delete;
   Device& operator=(const Device&) = delete;
 
-  /** Picks an adapter (one that can present to `surface`, if given) and creates the device. */
-  void create(WGPUSurface surface = nullptr);
+  /**
+   * Picks an adapter (one that can present to `surface`, if given) and creates the device, with the
+   * adapter's limits or WebGPU's defaults.
+   */
+  void create(WGPUSurface surface = nullptr, bool defaultLimits = false);
 };

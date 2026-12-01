@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "camera.h"
 #include "device.h"
 #include "gpu.h"
 #include "session.h"
@@ -1076,6 +1077,44 @@ void testLimits(const Device& gpu) {
   expect(dcgridQueryLimitsWebGPU(gpu.device, &desc, &l) == DCGRID_ERROR_INVALID_ARGUMENT, "too small a size is rejected");
 }
 
+/** The adaptive grid, the weather extension and the render module on a device with WebGPU's default limits. */
+void testDefaultLimits() {
+  std::printf("Default limits\n");
+  Device gpu;
+  gpu.create(nullptr, true);
+  WGPULimits deviceLimits = WGPU_LIMITS_INIT;
+  wgpuDeviceGetLimits(gpu.device, &deviceLimits);
+  expect(deviceLimits.maxStorageBuffersPerShaderStage == 8, "the device allows 8 storage buffers per stage");
+  DCGridDesc desc;
+  DCGridSceneView view;
+  dcgridDescDefaults(&desc);
+  for (uint32_t scene = 0; scene < dcgridSceneCount(); scene++) {
+    if (std::string(dcgridSceneName(scene)) != "Wildfire") continue;
+    check(dcgridSceneDescribe(scene, 64, &desc, &view));
+    desc.maxBlocks = 3000;
+    DCGridSimulation* sim = nullptr;
+    check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+    waitReady(gpu, sim);
+    check(dcgridSceneApply(sim, scene));
+    DCGridRenderer* renderer = nullptr;
+    check(dcgridRendererCreate(sim, &renderer));
+    steps(gpu, sim, 3);
+    waitUntil(gpu.ctx, [&] {
+      dcgridPoll(sim);
+      return dcgridRendererIsReady(renderer) != 0;
+    });
+    Texture target(gpu.ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, {64, 64, 1},
+                   WGPUTextureUsage_StorageBinding);
+    const DCGridCamera camera = cameraState(frameScene(view));
+    DCGridRenderSettings settings;
+    dcgridRenderSettingsDefaults(&settings);
+    check(dcgridRender(renderer, &camera, &settings, target.texture));
+    expect(dcgridGetStatus(sim) == DCGRID_SUCCESS, "a weather scene steps and renders with 8 storage buffers");
+    dcgridRendererDestroy(renderer);
+    dcgridDestroy(sim);
+  }
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -1132,6 +1171,7 @@ int runSelfTest() {
     testRefinementScores(gpu);
     testLimits(gpu);
     testErrors(gpu);
+    testDefaultLimits();
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());
   }

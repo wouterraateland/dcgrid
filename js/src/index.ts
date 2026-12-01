@@ -546,9 +546,8 @@ export class DCGrid {
   }
 
   /**
-   * Device limits to request for the largest grids the adapter can run: its own maximum storage
-   * buffers per shader stage (the adaptive grid needs 9, the uniform grid 5), storage binding size
-   * and buffer size.
+   * Device limits to request for the largest grids the adapter can run: its storage binding size and
+   * buffer size (and its storage buffers per shader stage; both grids fit WebGPU's default of 8).
    */
   static requiredLimits(adapter: GPUAdapter): Record<string, number> {
     const L = adapter.limits;

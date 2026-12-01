@@ -3,12 +3,11 @@
 
 @group(0) @binding(4) var<storage, read_write> links: array<u32>;
 @group(0) @binding(5) var<storage, read_write> hashTbl: array<u32>;
-@group(0) @binding(6) var<storage, read_write> metaBuf: array<u32>;
 
 fn parentIndex(b: u32) -> u32 { return links[b]; }
 fn childIndex(s: u32) -> u32 { return links[CHILD + s]; }
 fn blockFlags(b: u32) -> u32 { return links[FLAGS + b]; }
-fn blockLoads(l: u32) -> u32 { return metaBuf[l]; }
+fn blockLoads(l: u32) -> u32 { return links[LOADS + l]; }
 
 // Returns (found, value)
 fn hashFind(key: u32, level: u32) -> vec2u {

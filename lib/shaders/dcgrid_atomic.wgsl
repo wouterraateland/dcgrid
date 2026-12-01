@@ -1,9 +1,8 @@
 // DCGrid kernels that need atomics: k_dcgrid_refine_subblocks, k_dcgrid_refill_hash_table,
-// k_dcgrid_move_blocks. links, hash and meta are bound as atomic arrays here.
+// k_dcgrid_move_blocks. links and hash are bound as atomic arrays here.
 
 @group(0) @binding(4) var<storage, read_write> links: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> hashTbl: array<atomic<u32>>;
-@group(0) @binding(6) var<storage, read_write> metaBuf: array<atomic<u32>>;
 
 // Claims an empty slot for a key without atomicCompareExchangeWeak, which Safari on iOS 27 cannot
 // compile (WebKit emits Metal that the iOS 27 compiler rejects). atomicAnd clears the top bit, which
@@ -36,12 +35,12 @@ fn insertBlock(position: vec3i, level: u32) -> u32 {
       return atomicLoad(&hashTbl[HT + o + slot]);
     }
     if (prev == HASH_EMPTY) {
-      let allocated = atomicAdd(&metaBuf[level], 1u);
+      let allocated = atomicAdd(&links[LOADS + level], 1u);
       if (allocated >= maxBlocksLevel(level)) {
-        atomicSub(&metaBuf[level], 1u);
+        atomicSub(&links[LOADS + level], 1u);
         return NOT_FOUND;
       }
-      let blockIndex = atomicLoad(&metaBuf[FREE + levelOffset(level) + allocated]);
+      let blockIndex = atomicLoad(&links[FREE + levelOffset(level) + allocated]);
       atomicStore(&hashTbl[HT + o + slot], blockIndex);
       blockPos[blockIndex] = vec4i(position, i32(level));
       return blockIndex;

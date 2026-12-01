@@ -133,6 +133,20 @@ test("reports the levels a size gets and the device's largest grid", () => {
   assert.throws(() => dcgrid.queryLimits(device, { size: [2, 64, 64], cellSize: 100 }), (e) => e.code === "invalid_argument");
 });
 
+test("runs the adaptive grid on a device with default limits", async () => {
+  const small = await (await gpu.requestAdapter()).requestDevice();
+  assert.equal(small.limits.maxStorageBuffersPerShaderStage, 8);
+  const scene = dcgrid.describeScene("Wildfire", 64, { maxBlocks: 3000 });
+  const sim = dcgrid.create(small, scene.desc);
+  await sim.whenReady();
+  sim.applyScene("Wildfire");
+  for (let i = 0; i < 3; i++) sim.step();
+  await sim.idle();
+  assert.equal(sim.stats().steps, 3);
+  sim.destroy();
+  small.destroy();
+});
+
 test("names the device limit a large grid needs", async () => {
   const small = await (await gpu.requestAdapter()).requestDevice();
   const scene = dcgrid.describeScene(4, 256, { maxBlocks: 40000 });

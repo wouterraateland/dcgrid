@@ -97,7 +97,7 @@ class AdaptiveGrid : public FluidSimulation {
   std::optional<TerrainMaps> terrain_;
   uint32_t mip2_ = 0;
 
-  Buffer cellData_, apron_, blockPos_, links_, hash_, meta_, scores_, work_, surface_;
+  Buffer cellData_, apron_, blockPos_, links_, hash_, scores_, work_, surface_;
 
   uint32_t lastMoved_ = 0, lastRefined_ = 0;
   Phase phase_ = Phase::Move;

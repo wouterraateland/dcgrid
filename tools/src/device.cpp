@@ -28,7 +28,7 @@ Device::~Device() {
   if (instance) wgpuInstanceRelease(instance);
 }
 
-void Device::create(WGPUSurface surface) {
+void Device::create(WGPUSurface surface, bool defaultLimits) {
   WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
   options.powerPreference = WGPUPowerPreference_HighPerformance;
   options.compatibleSurface = surface;
@@ -57,7 +57,7 @@ void Device::create(WGPUSurface surface) {
   if (adapterName.empty()) adapterName = str(info.description);
   wgpuAdapterInfoFreeMembers(info);
 
-  // Ask for everything the adapter supports: DCGrid binds 9 storage buffers and large ones
+  // Ask for everything the adapter supports: large grids need large storage buffers
   WGPULimits limits = WGPU_LIMITS_INIT;
   wgpuAdapterGetLimits(adapter, &limits);
   const bool timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
@@ -65,7 +65,7 @@ void Device::create(WGPUSurface surface) {
 
   WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
   desc.label = sv("dcgrid");
-  desc.requiredLimits = &limits;
+  desc.requiredLimits = defaultLimits ? nullptr : &limits;
   desc.requiredFeatureCount = timestamps ? 1 : 0;
   desc.requiredFeatures = features;
   desc.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType, WGPUStringView message, void*, void*) {

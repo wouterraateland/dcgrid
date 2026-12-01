@@ -27,7 +27,7 @@ class WebGPUSimulation : public DCGridSimulation {
     ctx_.queue = queueRef_;
     ctx_.timestamps = wgpuDeviceHasFeature(device, WGPUFeatureName_TimestampQuery);
     if (wgpuDeviceGetLimits(device, &ctx_.limits) != WGPUStatus_Success) ctx_.limits = WGPU_LIMITS_INIT;
-    const uint32_t buffers = desc.grid == DCGRID_GRID_ADAPTIVE ? 9 : 6;  // as in dcgridQueryLimitsWebGPU
+    const uint32_t buffers = desc.grid == DCGRID_GRID_ADAPTIVE ? 8 : 6;  // as in dcgridQueryLimitsWebGPU
     const uint32_t available = ctx_.limits.maxStorageBuffersPerShaderStage;
     if (available != WGPU_LIMIT_U32_UNDEFINED && available > 0 && available < buffers)
       throw std::invalid_argument("The " + std::string(desc.grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform") +
@@ -123,7 +123,7 @@ DCGridResult dcgridQueryLimitsWebGPU(WGPUDevice device, const DCGridDesc* desc, 
     *limits = AdaptiveGrid::limits(*desc, maxBuffer);
     // The uniform grid's largest buffers: velocity and temporaries (3 floats per cell), scalars
     limits->maxCells = maxBuffer / (4 * std::max<uint64_t>(3, desc->scalarCount));
-    limits->storageBuffers = desc->grid == DCGRID_GRID_ADAPTIVE ? 9 : 6;
+    limits->storageBuffers = desc->grid == DCGRID_GRID_ADAPTIVE ? 8 : 6;
     limits->deviceStorageBuffers = device_limits.maxStorageBuffersPerShaderStage;
   });
 }

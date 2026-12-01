@@ -70,7 +70,7 @@ DCGridLimits AdaptiveGrid::limits(const DCGridDesc& desc, uint64_t maxBuffer) {
   };
   const BufferLayout one = layout(1), two = layout(2);
   uint64_t blocks = 0xffffffffu;
-  for (const char* buffer : {"cellData", "apron", "blockPos", "links", "hash", "meta", "scores", "work"}) {
+  for (const char* buffer : {"cellData", "apron", "blockPos", "links", "hash", "scores", "work"}) {
     const uint64_t perBlock = two.words(buffer) - one.words(buffer), fixed = one.words(buffer) - perBlock;
     if (perBlock && maxBuffer / 4 > fixed) blocks = std::min(blocks, (maxBuffer / 4 - fixed) / perBlock);
   }
@@ -79,7 +79,7 @@ DCGridLimits AdaptiveGrid::limits(const DCGridDesc& desc, uint64_t maxBuffer) {
 }
 
 AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
-    : FluidSimulation(ctx, desc, 9), size_{int(desc.size[0]), int(desc.size[1]), int(desc.size[2])} {
+    : FluidSimulation(ctx, desc, 8), size_{int(desc.size[0]), int(desc.size[1]), int(desc.size[2])} {
   const uint32_t maxNumBlocks = desc.maxBlocks;
   const int levels = int(levelsFor(desc.size, true));
   levels_ = levels;
@@ -138,11 +138,10 @@ AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
   blockPos_ = storage("blockPos");
   links_ = storage("links");
   hash_ = storage("hash");
-  meta_ = storage("meta");
   scores_ = storage("scores");
   work_ = storage("work");
 
-  bindBuffers({&paramsBuffer_, &cellData_, &apron_, &blockPos_, &links_, &hash_, &meta_, &scores_, &work_, &surface_});
+  bindBuffers({&paramsBuffer_, &cellData_, &apron_, &blockPos_, &links_, &hash_, &scores_, &work_, &surface_});
 }
 
 std::string AdaptiveGrid::gridSource() const {
@@ -198,10 +197,11 @@ void AdaptiveGrid::recordReset() {
   blockLoads_.assign(levels_, 0);
   for (int l = 0; l < levels_; l++) blockLoads_[l] = maxNumBlocksLevel_[l] == fullBlocksLevel_[l] ? maxNumBlocksLevel_[l] : 0;
   moveLimit_.assign(levels_, 0);
-  std::vector<uint32_t> meta(L.words("meta"), 0);
-  for (int l = 0; l < levels_; l++) meta[L.offset("LOADS") + l] = blockLoads_[l];
-  for (uint32_t i = 0; i < M; i++) meta[L.offset("FREE") + i] = i;
-  runner_.write(meta_, 0, meta.data(), 4 * meta.size());
+  // The block loads and the free list follow the links (LOADS, then FREE)
+  std::vector<uint32_t> meta(L.size("LOADS") + L.size("FREE"), 0);
+  for (int l = 0; l < levels_; l++) meta[l] = blockLoads_[l];
+  for (uint32_t i = 0; i < M; i++) meta[L.size("LOADS") + i] = i;
+  runner_.write(links_, 4 * L.offset("LOADS"), meta.data(), 4 * meta.size());
 
   runner_.fill(cellData_);
   runner_.fill(apron_);
@@ -346,7 +346,7 @@ std::shared_ptr<AdaptiveGrid::PendingScores> AdaptiveGrid::requestScores() {
   p->staging = std::make_unique<Buffer>(ctx_, 4 * (scoreWords + L.size("LOADS")),
                                         WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, "score readback");
   runner_.copy(scores_, 0, *p->staging, 0, 4 * scoreWords);
-  runner_.copy(meta_, 4 * L.offset("LOADS"), *p->staging, 4 * scoreWords, 4 * L.size("LOADS"));
+  runner_.copy(links_, 4 * L.offset("LOADS"), *p->staging, 4 * scoreWords, 4 * L.size("LOADS"));
   return p;
 }
 

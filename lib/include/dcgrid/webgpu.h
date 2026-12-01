@@ -13,8 +13,9 @@ extern "C" {
 
 /**
  * Creates a simulation on a device the caller owns. The instance is used to process callbacks
- * (wgpuInstanceProcessEvents; wgpuDevicePoll on wgpu-native). The device needs the adapter's
- * storage buffer limit (10 per shader stage for the adaptive grid). Returns at once: pipelines
+ * (wgpuInstanceProcessEvents; wgpuDevicePoll on wgpu-native). WebGPU's default limits suffice (the
+ * adaptive grid binds 8 storage buffers per shader stage, the uniform grid 6); large grids need the
+ * adapter's storage buffer sizes (dcgridQueryLimitsWebGPU). Returns at once: pipelines
  * compile in the background; dcgridPoll until dcgridIsReady.
  */
 DCGridResult dcgridCreateWebGPU(WGPUInstance instance, WGPUDevice device, const DCGridDesc* desc,

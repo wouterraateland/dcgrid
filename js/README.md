@@ -110,7 +110,7 @@ Nothing blocks. `create` and `reset` return at once; `whenReady()` resolves once
 
 `dcgrid.queryLimits(device, desc)` tells before creating a simulation what a size and a device allow: the levels the adaptive grid gets for the size (each level halves the cells and needs a whole number of them along every axis, so 100 × 60 × 100 gets 3 of the 4 its smallest side allows; `paddedSize` gets them all), the blocks the coarsest level needs (`minBlocks`) and the most the device's largest storage buffer holds (`maxBlocks`; `maxCells` for the uniform grid).
 
-The adaptive grid binds 9 storage buffers per shader stage and the uniform grid 6, above WebGPU's default of 8 for the adaptive grid; `DCGrid.requestDevice(adapter?)` and `DCGrid.requiredLimits(adapter)` request what the adapter allows.
+The adaptive grid binds 8 storage buffers per shader stage and the uniform grid 6, so both run on a device with WebGPU's default limits. Large grids need larger storage buffers than the default 128 MiB binding: `DCGrid.requestDevice(adapter?)` and `DCGrid.requiredLimits(adapter)` request what the adapter allows.
 
 ## Building
 
