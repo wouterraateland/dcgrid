@@ -1,6 +1,7 @@
-# Deploys the web demo to Vercel. The site is built here, where the Emscripten SDK is cached between
-# runs, and uploaded ready-built (vercel deploy --prebuilt): Vercel's own builds downloaded and
-# unpacked Emscripten (300 MB) and CMake every time. web/vercel.json turns those builds off.
+# Deploys the web demo to Vercel. The site is built here and uploaded ready-built (vercel deploy
+# --prebuilt), so Vercel's build machines no longer download and unpack Emscripten (300 MB) and
+# CMake. Installing Emscripten on GitHub's runners takes about 30 s, which is free for a public
+# repository; caching it would save little. web/vercel.json turns Vercel's own builds off.
 #
 # Needs a repository secret VERCEL_TOKEN (a Vercel access token for the team that owns the project).
 name: Deploy
@@ -33,7 +34,6 @@ jobs:
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: 7.0.1
-          actions-cache-folder: emsdk-cache
       - name: Check the Vercel token
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}

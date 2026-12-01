@@ -68,7 +68,7 @@ npm run dev     # after one build; `npm run build --prefix ../js` rebuilds the p
 
 Then open http://localhost:5173.
 
-The hosted demo is built by GitHub Actions ([deploy.yml](.github/workflows/deploy.yml)), which caches Emscripten between runs, and uploaded to Vercel ready-built: production from `main`, previews from pull requests. Vercel's own Git builds are off (`web/vercel.json`).
+The hosted demo is built by GitHub Actions ([deploy.yml](.github/workflows/deploy.yml)) and uploaded to Vercel ready-built: production from `main`, previews from pull requests. Vercel's own Git builds are off (`web/vercel.json`).
 
 The panel has five scenes: sphere obstacle, open plume, wind over hills, and two weather scenes ported from the original weather code (wildfire on a hill, and clouds forming over mountains). The weather scenes simulate temperature, vapor, clouds, ash and rain over a terrain surface and run on DCGrid only. There are three DCGrid adaptivity criteria: vorticity, smoke density, and a static distance-based criterion. Smoke shadows come from a low-resolution light volume that is recomputed once per simulation step, and the page only renders when the simulation, camera or settings change.
 
