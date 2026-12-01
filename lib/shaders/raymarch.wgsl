@@ -52,7 +52,9 @@ fn lightmarchChannel(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f, withFluid: 
 
   if (params.renderSolids != 0u && hasSolids()) {
     var dScene = 0.0;
-    for (var i = 0; i < 100; i++) {
+    // The steps grow with the distance to the solids; far beyond them nothing can shade, and the
+    // march would otherwise run on to infinite positions
+    for (var i = 0; i < 100 && dScene < 1e12; i++) {
       let sdf = sceneSDF(origin + sunDir * dScene);
       if (dScene > 0.0) {
         lightTransport = min(lightTransport, (sdf / dScene) / .06);

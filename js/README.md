@@ -44,10 +44,10 @@ await sim.whenReady();
 ## Scenes
 
 - **Faces**: each of `-x`, `+x`, `-y`, `+y`, `-z`, `+z` is `no_slip` (default), `free_slip`, `inflow` or `outflow`. Inflow faces take a uniform velocity and density, or a value per cell with `sim.setInflowMap(face, Float32Array)`.
-- **Solids**: `sim.setSolids({ size, data })`, a signed distance in meters (negative inside).
-- **Sources**: `sim.setSources(density, velocity)`, rates per second added every step.
+- **Solids**: up to 8 slots, `sim.setSolid(index, { size, data }, placement)`, each a signed distance in meters (negative inside); they combine as their union. `sim.setSolids(volume)` sets slot 0 over the whole domain and clears the others.
+- **Sources**: up to 4 slots, `sim.setSource(index, volume, placement)`, density per second (scalar volume) or velocity in m/s² (vector volume) added every step. `sim.setSources(density, velocity)` sets slots 0 and 1 over the whole domain.
 
-Volumes span the domain at any resolution, x fastest, with voxels on the domain's corners. `dcgrid.describeScene(scene, resolution)` and `sim.applyScene(scene)` load the five preset scenes of the demo by index or by name (`dcgrid.scenes`: sphere obstacle, open plume, wind over hills, wildfire, clouds over mountains; the last two use the weather extension). A preset scene's inflow maps follow later changes to their faces' velocity and density in `sim.setStepParams`; maps you set with `setInflowMap` are kept as given.
+Volumes have any resolution, x fastest, with voxels on the corners of their box. A placement `{ center, size, rotation }` puts the box in the domain (meters, rotated about its center by a quaternion); without one it spans the domain. `sim.placeSolid(index, placement)` and `sim.placeSource(index, placement)` move a volume without uploading it again. `dcgrid.describeScene(scene, resolution)` and `sim.applyScene(scene)` load the five preset scenes of the demo by index or by name (`dcgrid.scenes`: sphere obstacle, open plume, wind over hills, wildfire, clouds over mountains; the last two use the weather extension). A preset scene's inflow maps follow later changes to their faces' velocity and density in `sim.setStepParams`; maps you set with `setInflowMap` are kept as given.
 
 ## Output
 

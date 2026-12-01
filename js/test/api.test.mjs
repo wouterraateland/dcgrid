@@ -151,6 +151,40 @@ for (const grid of ["adaptive", "uniform"]) {
   });
 }
 
+test("places solids and sources", async () => {
+  const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
+  await sim.whenReady();
+  const n = 16, ball = new Float32Array(n ** 3);
+  for (let z = 0; z < n; z++)
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++)
+        ball[(z * n + y) * n + x] = (Math.hypot(x / (n - 1) - 0.5, y / (n - 1) - 0.5, z / (n - 1) - 0.5) - 0.4) * 2400;
+  const at = (v, x, y, z) => v[(Math.floor(z / 200) * 32 + Math.floor(y / 200)) * 32 + Math.floor(x / 200)];
+  sim.setSolid(0, { size: [n, n, n], data: ball }, { center: [1600, 3200, 3200], size: [2400, 2400, 2400] });
+  sim.setSolid(5, { size: [n, n, n], data: ball }, { center: [4800, 3200, 3200], size: [2400, 2400, 2400] });
+  sim.setSource(1, { size: [2, 2, 2], data: new Float32Array(8).fill(1) }, { center: [1200, 1200, 1200], size: [1600, 1600, 1600] });
+  sim.step();
+  await sim.idle();
+  const scalar = volumeTexture(32, "r32float");
+  await sim.sampleField("fluidity", scalar);
+  let fluid = await readVolume(scalar, 1);
+  assert.ok(at(fluid, 1600, 3200, 3200) < 0.01 && at(fluid, 4800, 3200, 3200) < 0.01, "two solids");
+  assert.ok(at(fluid, 3200, 3200, 3200) > 0.99, "fluid between them");
+  await sim.sampleField("density", scalar);
+  const rho = await readVolume(scalar, 1);
+  assert.ok(at(rho, 1200, 1200, 1200) > 0.5 && at(rho, 5200, 5200, 5200) === 0, "density in the source's box only");
+
+  sim.placeSolid(5, { center: [4800, 1600, 3200], size: [2400, 2400, 2400] });
+  sim.step();
+  await sim.idle();
+  await sim.sampleField("fluidity", scalar);
+  fluid = await readVolume(scalar, 1);
+  assert.ok(at(fluid, 4800, 3200, 3200) > 0.99 && at(fluid, 4800, 1600, 3200) < 0.01, "a moved solid");
+  assert.throws(() => sim.placeSolid(2, { center: [0, 0, 0] }), (e) => e.code === "invalid_argument");
+  assert.throws(() => sim.setSolid(8, null), (e) => e.code === "invalid_argument");
+  sim.destroy();
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

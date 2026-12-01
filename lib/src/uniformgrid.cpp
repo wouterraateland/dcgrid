@@ -68,7 +68,7 @@ void UniformGrid::setFluidity() {
 
 void UniformGrid::recordStep() {
   std::optional<ProfilePhase> phase;
-  if (flags_.sources) {
+  if (flags_.sourceMask) {
     phase.emplace("sources");
     runLevel("apply_sources", 0, {0});
   }

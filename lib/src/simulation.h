@@ -72,6 +72,11 @@ class FluidSimulation {
 
   void setSolids(const DCGridHostVolume* sdf);
   void setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity);
+  /** Slots with placements (the API layer checks indices and placements). */
+  void setSolid(uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid);
+  void placeSolid(uint32_t index, const DCGridSolid& solid);
+  void setSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement);
+  void placeSource(uint32_t index, const DCGridPlacement& placement);
   void setInflowMap(uint32_t face, const float* values);
 
   /** Records a field resample into a 3D texture; false while the field pipelines compile. */
@@ -130,9 +135,21 @@ class FluidSimulation {
   BindGroup group_, sceneGroup_;
 
  private:
+  /** A solid or source slot: its volume texture, if set. */
+  struct SceneVolume {
+    Texture texture;
+    bool set() const { return texture.texture != nullptr; }
+  };
+
   void rebuildSceneGroup();
   void submitBeforeReplacingSceneTextures();
   void uploadFaceMaps();
+  /** Recomputes what depends on the solids (fluidity; the render module's light volume). */
+  void solidsChanged();
+  void storeSolid(uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid);
+  void storeSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement);
+  void placeSolidRows(uint32_t index, const DCGridPlacement& placement);
+  void placeSourceRows(uint32_t index, const DCGridPlacement& placement);
 
   State state_ = State::Building;
   bool resetRequested_ = true;
@@ -141,7 +158,11 @@ class FluidSimulation {
   std::vector<uint64_t> stepsInFlight_;
   std::vector<PipelineLayout> extraLayouts_;
 
-  Texture solidSdf_, sourceDensity_, sourceVelocity_, faceMaps_;
+  std::array<SceneVolume, DCGRID_MAX_SOLIDS> solids_;
+  std::array<SceneVolume, DCGRID_MAX_SOURCES> sources_;
+  /** Bound to empty slots. */
+  Texture emptyVolume_;
+  Texture faceMaps_;
   Sampler sceneSampler_;
   std::array<std::vector<float>, 6> faceMapData_;
 

@@ -127,6 +127,8 @@ Texture emptyVolume(const GpuContext& ctx, WGPUTextureFormat format) {
   return t;
 }
 
+constexpr uint32_t FACE_MAPS_BINDING = DCGRID_MAX_SOLIDS + DCGRID_MAX_SOURCES;
+
 void validateVolume(const DCGridHostVolume& v, bool vector) {
   if (!v.data || v.size[0] == 0 || v.size[1] == 0 || v.size[2] == 0)
     throw std::invalid_argument("A volume needs data and a nonzero size");
@@ -154,21 +156,20 @@ FluidSimulation::FluidSimulation(const GpuContext& ctx, const DCGridDesc& desc, 
     entries.push_back(e);
   }
   groupLayout_ = createLayout(ctx, entries);
-  sceneLayout_ = createLayout(ctx, {sampledTexture(0, WGPUTextureViewDimension_3D),
-                                    sampledTexture(1, WGPUTextureViewDimension_3D),
-                                    sampledTexture(2, WGPUTextureViewDimension_3D),
-                                    sampledTexture(3, WGPUTextureViewDimension_2DArray,
-                                                   WGPUTextureSampleType_UnfilterableFloat),
-                                    filteringSampler(4)});
+  // Solid slots, source slots, face maps, sampler (common.wgsl @group(2))
+  std::vector<WGPUBindGroupLayoutEntry> scene;
+  for (uint32_t i = 0; i < DCGRID_MAX_SOLIDS + DCGRID_MAX_SOURCES; i++)
+    scene.push_back(sampledTexture(i, WGPUTextureViewDimension_3D));
+  scene.push_back(sampledTexture(FACE_MAPS_BINDING, WGPUTextureViewDimension_2DArray, WGPUTextureSampleType_UnfilterableFloat));
+  scene.push_back(filteringSampler(FACE_MAPS_BINDING + 1));
+  sceneLayout_ = createLayout(ctx, scene);
   computeLayout_ = createPipelineLayout(ctx, {groupLayout_, runner_.argsLayout(), sceneLayout_});
 
   WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
   s.magFilter = WGPUFilterMode_Linear;
   s.minFilter = WGPUFilterMode_Linear;
   sceneSampler_ = Sampler(wgpuDeviceCreateSampler(ctx.device, &s));
-  solidSdf_ = emptyVolume(ctx, WGPUTextureFormat_R16Float);
-  sourceDensity_ = emptyVolume(ctx, WGPUTextureFormat_R16Float);
-  sourceVelocity_ = emptyVolume(ctx, WGPUTextureFormat_RGBA16Float);
+  emptyVolume_ = emptyVolume(ctx, WGPUTextureFormat_RGBA16Float);
   uploadFaceMaps();
 }
 
@@ -292,12 +293,14 @@ void FluidSimulation::flush() { runner_.submit(); }
 // ------------------------------------------------------------------ scene input
 
 void FluidSimulation::rebuildSceneGroup() {
-  sceneGroup_ = createGroup(ctx_, sceneLayout_,
-                            {{0, solidSdf_.view},
-                             {1, sourceDensity_.view},
-                             {2, sourceVelocity_.view},
-                             {3, faceMaps_.view},
-                             {4, nullptr, sceneSampler_}});
+  std::vector<GroupEntry> entries;
+  for (uint32_t i = 0; i < DCGRID_MAX_SOLIDS; i++)
+    entries.push_back({i, (solids_[i].set() ? solids_[i].texture : emptyVolume_).view});
+  for (uint32_t i = 0; i < DCGRID_MAX_SOURCES; i++)
+    entries.push_back({DCGRID_MAX_SOLIDS + i, (sources_[i].set() ? sources_[i].texture : emptyVolume_).view});
+  entries.push_back({FACE_MAPS_BINDING, faceMaps_.view});
+  entries.push_back({FACE_MAPS_BINDING + 1, nullptr, sceneSampler_});
+  sceneGroup_ = createGroup(ctx_, sceneLayout_, entries);
 }
 
 void FluidSimulation::submitBeforeReplacingSceneTextures() {
@@ -307,16 +310,7 @@ void FluidSimulation::submitBeforeReplacingSceneTextures() {
   if (runner_.recording()) runner_.submit();
 }
 
-void FluidSimulation::setSolids(const DCGridHostVolume* sdf) {
-  if (sdf) validateVolume(*sdf, false);
-  submitBeforeReplacingSceneTextures();
-  if (sdf) {
-    solidSdf_ = uploadVolume(ctx_, *sdf, 1);
-  } else {
-    solidSdf_ = emptyVolume(ctx_, WGPUTextureFormat_R16Float);
-  }
-  flags_.solids = sdf != nullptr;
-  rebuildSceneGroup();
+void FluidSimulation::solidsChanged() {
   version_++;
   if (state_ == State::Ready || (state_ == State::Resetting && !resetRequested_)) {
     writeParams();
@@ -324,13 +318,85 @@ void FluidSimulation::setSolids(const DCGridHostVolume* sdf) {
   }
 }
 
+void FluidSimulation::placeSolidRows(uint32_t index, const DCGridPlacement& placement) {
+  placementRows(placement, desc_, &flags_.solidXform[12 * index], &flags_.solidExtent[4 * index]);
+}
+
+void FluidSimulation::placeSourceRows(uint32_t index, const DCGridPlacement& placement) {
+  float extent[4];
+  placementRows(placement, desc_, &flags_.sourceXform[12 * index], extent);
+}
+
+void FluidSimulation::storeSolid(uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid) {
+  SceneVolume& slot = solids_[index];
+  if (sdf) {
+    slot.texture = uploadVolume(ctx_, *sdf, 1);
+    placeSolidRows(index, solid ? solid->placement : DCGridPlacement{});
+    flags_.solidMask |= 1u << index;
+  } else {
+    slot.texture = Texture();
+    flags_.solidMask &= ~(1u << index);
+  }
+}
+
+void FluidSimulation::storeSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement) {
+  SceneVolume& slot = sources_[index];
+  if (volume) {
+    const bool vector = volume->channels != 1;
+    slot.texture = uploadVolume(ctx_, *volume, vector ? 4 : 1);
+    placeSourceRows(index, placement ? *placement : DCGridPlacement{});
+    flags_.sourceMask |= 1u << index;
+    if (vector)
+      flags_.sourceVelocityMask |= 1u << index;
+    else
+      flags_.sourceVelocityMask &= ~(1u << index);
+  } else {
+    slot.texture = Texture();
+    flags_.sourceMask &= ~(1u << index);
+    flags_.sourceVelocityMask &= ~(1u << index);
+  }
+}
+
+void FluidSimulation::setSolid(uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid) {
+  if (sdf) validateVolume(*sdf, false);
+  submitBeforeReplacingSceneTextures();
+  storeSolid(index, sdf, solid);
+  rebuildSceneGroup();
+  solidsChanged();
+}
+
+void FluidSimulation::placeSolid(uint32_t index, const DCGridSolid& solid) {
+  if (!solids_[index].set()) throw std::invalid_argument("Solid " + std::to_string(index) + " is not set");
+  placeSolidRows(index, solid.placement);
+  solidsChanged();
+}
+
+void FluidSimulation::setSolids(const DCGridHostVolume* sdf) {
+  if (sdf) validateVolume(*sdf, false);
+  submitBeforeReplacingSceneTextures();
+  for (uint32_t i = 0; i < DCGRID_MAX_SOLIDS; i++) storeSolid(i, i == 0 ? sdf : nullptr, nullptr);
+  rebuildSceneGroup();
+  solidsChanged();
+}
+
+void FluidSimulation::setSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement) {
+  if (volume) validateVolume(*volume, volume->channels != 1);
+  submitBeforeReplacingSceneTextures();
+  storeSource(index, volume, placement);
+  rebuildSceneGroup();
+}
+
+void FluidSimulation::placeSource(uint32_t index, const DCGridPlacement& placement) {
+  if (!sources_[index].set()) throw std::invalid_argument("Source " + std::to_string(index) + " is not set");
+  placeSourceRows(index, placement);
+}
+
 void FluidSimulation::setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity) {
   if (density) validateVolume(*density, false);
   if (velocity) validateVolume(*velocity, true);
   submitBeforeReplacingSceneTextures();
-  sourceDensity_ = density ? uploadVolume(ctx_, *density, 1) : emptyVolume(ctx_, WGPUTextureFormat_R16Float);
-  sourceVelocity_ = velocity ? uploadVolume(ctx_, *velocity, 4) : emptyVolume(ctx_, WGPUTextureFormat_RGBA16Float);
-  flags_.sources = density || velocity;
+  for (uint32_t i = 0; i < DCGRID_MAX_SOURCES; i++)
+    storeSource(i, i == 0 ? density : i == 1 ? velocity : nullptr, nullptr);
   rebuildSceneGroup();
 }
 

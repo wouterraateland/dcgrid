@@ -9,7 +9,7 @@ Status: phases 1–5 done (2026-12-01). One library (`lib/`) replaces the two ho
 | Who uses the library | Web/JS developers and native C/C++ code (engines, research code) |
 | How the app is distributed | The browser demo is the only distributed app; native builds are developer tools |
 | What native tools must do | Headless benchmark, per-kernel GPU profiling, desktop window, offline rendering |
-| How users describe a scene | Volumes: a solid volume and source volumes (density, velocity), plus per-face domain boundaries |
+| How users describe a scene | Volumes: up to 8 solid and 4 source volumes (density or velocity), each placed in a box, plus per-face domain boundaries |
 | Rendering | An optional render module; the core only simulates and exposes fields |
 | CUDA | A backend behind the same API, supporting the core smoke solver; features it lacks report "unsupported" |
 | Licence | GPL-3.0 (unchanged) |

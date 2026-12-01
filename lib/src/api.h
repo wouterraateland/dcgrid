@@ -10,6 +10,16 @@
 #include <string>
 #include <vector>
 
+/** The backend does not implement a feature (DCGRID_ERROR_UNSUPPORTED). */
+struct Unsupported : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+/** Not ready yet (DCGRID_ERROR_NOT_READY). */
+struct NotReady : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 /** A simulation backend (WebGPU or CUDA). */
 struct DCGridSimulation {
   virtual ~DCGridSimulation() = default;
@@ -25,6 +35,19 @@ struct DCGridSimulation {
   virtual void setStepParams(const DCGridStepParams& params) = 0;
   virtual void setSolids(const DCGridHostVolume* sdf) = 0;
   virtual void setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity) = 0;
+  /** Solid and source slots with placements (validated by the API layer). */
+  virtual void setSolid(uint32_t, const DCGridHostVolume*, const DCGridSolid*) {
+    throw Unsupported("This backend has a single solid volume (dcgridSetSolids)");
+  }
+  virtual void placeSolid(uint32_t, const DCGridSolid&) {
+    throw Unsupported("This backend has a single solid volume (dcgridSetSolids)");
+  }
+  virtual void setSource(uint32_t, const DCGridHostVolume*, const DCGridPlacement*) {
+    throw Unsupported("This backend has whole-domain sources only (dcgridSetSources)");
+  }
+  virtual void placeSource(uint32_t, const DCGridPlacement&) {
+    throw Unsupported("This backend has whole-domain sources only (dcgridSetSources)");
+  }
   virtual void setInflowMap(uint32_t face, const float* values) = 0;
   virtual void stats(DCGridStats& stats) const = 0;
 
@@ -34,16 +57,6 @@ struct DCGridSimulation {
    * (dcgridSetInflowMap) are kept as given.
    */
   int sceneInflowMap[6] = {-1, -1, -1, -1, -1, -1};
-};
-
-/** The backend does not implement a feature (DCGRID_ERROR_UNSUPPORTED). */
-struct Unsupported : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
-/** Not ready yet (DCGRID_ERROR_NOT_READY). */
-struct NotReady : std::runtime_error {
-  using std::runtime_error::runtime_error;
 };
 
 void setLastError(const std::string& message);
@@ -68,6 +81,10 @@ DCGridResult guard(F&& f) {
     return DCGRID_ERROR_DEVICE;
   }
 }
+
+/** Throw std::invalid_argument for placements and solids the backends cannot use. */
+void validatePlacement(const DCGridPlacement& placement);
+void validateSolid(const DCGridSolid& solid);
 
 /** Throws if a nested API call failed (keeping its message). */
 void checked(DCGridResult result);

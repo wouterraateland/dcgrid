@@ -142,6 +142,16 @@ DCGridRenderSettings settingsFromJson(const json& j) {
   return s;
 }
 
+/** A placement from JSON ({center, size, rotation}; missing fields are zero: the whole domain). */
+DCGridPlacement placementFromJson(const json& j) {
+  DCGridPlacement p{};
+  if (j.is_null()) return p;
+  readArray(j, "center", p.center);
+  readArray(j, "size", p.size);
+  readArray(j, "rotation", p.rotation);
+  return p;
+}
+
 char* toJs(const json& j) {
   const std::string s = j.dump();
   char* out = static_cast<char*>(std::malloc(s.size() + 1));
@@ -272,6 +282,27 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetVolume(DCGridSimulation* sim, int k
   DCGridHostVolume o{{ox, oy, oz}, kind == 1 ? 4u : 1u, otherData};
   const DCGridHostVolume* op = otherData ? &o : nullptr;
   return kind == 1 ? dcgridSetSources(sim, vp, op) : dcgridSetSources(sim, op, vp);
+}
+
+/** A solid or source slot from a host volume (data null removes it) and a placement (JSON or null). */
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetSlot(DCGridSimulation* sim, int solid, uint32_t index, uint32_t nx,
+                                                  uint32_t ny, uint32_t nz, uint32_t channels, const float* data,
+                                                  const char* placement) {
+  return guarded([&] {
+    DCGridHostVolume v{{nx, ny, nz}, channels, data};
+    const json j = json::parse(placement);
+    DCGridSolid s{placementFromJson(j)};
+    if (solid) return dcgridSetSolid(sim, index, data ? &v : nullptr, j.is_null() ? nullptr : &s);
+    return dcgridSetSource(sim, index, data ? &v : nullptr, j.is_null() ? nullptr : &s.placement);
+  });
+}
+
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsPlaceSlot(DCGridSimulation* sim, int solid, uint32_t index, const char* placement) {
+  return guarded([&] {
+    const json j = json::parse(placement);
+    DCGridSolid s{placementFromJson(j)};
+    return solid ? dcgridPlaceSolid(sim, index, &s) : dcgridPlaceSource(sim, index, &s.placement);
+  });
 }
 
 EMSCRIPTEN_KEEPALIVE DCGridRenderer* dcgridJsCreateRenderer(DCGridSimulation* sim) {

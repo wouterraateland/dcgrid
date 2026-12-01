@@ -1,6 +1,7 @@
 #include "api.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -10,7 +11,22 @@ struct ApiError : std::runtime_error {
   DCGridResult result;
   ApiError(DCGridResult r, const std::string& message) : std::runtime_error(message), result(r) {}
 };
+bool finite(const float* v, int n) {
+  for (int i = 0; i < n; i++)
+    if (!std::isfinite(v[i])) return false;
+  return true;
+}
 }  // namespace
+
+void validatePlacement(const DCGridPlacement& p) {
+  if (!finite(p.center, 3) || !finite(p.size, 3) || !finite(p.rotation, 4))
+    throw std::invalid_argument("Placements need finite numbers");
+  const bool whole = p.size[0] == 0 && p.size[1] == 0 && p.size[2] == 0;
+  if (!whole && !(p.size[0] > 0 && p.size[1] > 0 && p.size[2] > 0))
+    throw std::invalid_argument("A placement's size is positive along every axis, or zero for the whole domain");
+}
+
+void validateSolid(const DCGridSolid& s) { validatePlacement(s.placement); }
 
 void setLastError(const std::string& message) { lastError = message; }
 
@@ -112,6 +128,43 @@ DCGridResult dcgridSetStepParams(DCGridSimulation* sim, const DCGridStepParams* 
         refreshSceneInflowMap(sim, f);
       }
     }
+  });
+}
+
+DCGridResult dcgridSetSolid(DCGridSimulation* sim, uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    if (index >= DCGRID_MAX_SOLIDS) throw std::invalid_argument("Solids are numbered 0 to " + std::to_string(DCGRID_MAX_SOLIDS - 1));
+    if (solid) validateSolid(*solid);
+    sim->setSolid(index, sdf, solid);
+  });
+}
+
+DCGridResult dcgridPlaceSolid(DCGridSimulation* sim, uint32_t index, const DCGridSolid* solid) {
+  return guard([&] {
+    if (!sim || !solid) throw std::invalid_argument("dcgridPlaceSolid needs a simulation and a solid");
+    if (index >= DCGRID_MAX_SOLIDS) throw std::invalid_argument("Solids are numbered 0 to " + std::to_string(DCGRID_MAX_SOLIDS - 1));
+    validateSolid(*solid);
+    sim->placeSolid(index, *solid);
+  });
+}
+
+DCGridResult dcgridSetSource(DCGridSimulation* sim, uint32_t index, const DCGridHostVolume* volume,
+                             const DCGridPlacement* placement) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    if (index >= DCGRID_MAX_SOURCES) throw std::invalid_argument("Sources are numbered 0 to " + std::to_string(DCGRID_MAX_SOURCES - 1));
+    if (placement) validatePlacement(*placement);
+    sim->setSource(index, volume, placement);
+  });
+}
+
+DCGridResult dcgridPlaceSource(DCGridSimulation* sim, uint32_t index, const DCGridPlacement* placement) {
+  return guard([&] {
+    if (!sim || !placement) throw std::invalid_argument("dcgridPlaceSource needs a simulation and a placement");
+    if (index >= DCGRID_MAX_SOURCES) throw std::invalid_argument("Sources are numbered 0 to " + std::to_string(DCGRID_MAX_SOURCES - 1));
+    validatePlacement(*placement);
+    sim->placeSource(index, *placement);
   });
 }
 

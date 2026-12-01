@@ -200,6 +200,103 @@ void testGrid(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+/** Signed distance volume (meters, for a cubic box of `boxSize` m) of n³ voxels over [0, 1]³. */
+std::vector<float> sdfVolume(uint32_t n, float boxSize, const std::function<float(float, float, float)>& local) {
+  std::vector<float> v(size_t(n) * n * n);
+  for (uint32_t z = 0; z < n; z++)
+    for (uint32_t y = 0; y < n; y++)
+      for (uint32_t x = 0; x < n; x++)
+        v[(size_t(z) * n + y) * n + x] = local(float(x) / (n - 1), float(y) / (n - 1), float(z) / (n - 1)) * boxSize;
+  return v;
+}
+
+DCGridPlacement box(float x, float y, float z, float size, std::array<float, 4> rotation = {0, 0, 0, 0}) {
+  DCGridPlacement p{};
+  p.center[0] = x, p.center[1] = y, p.center[2] = z;
+  p.size[0] = p.size[1] = p.size[2] = size;
+  std::copy(rotation.begin(), rotation.end(), p.rotation);
+  return p;
+}
+
+/** Solid and source slots with placements: union, rotation, moving, errors. */
+void testSlots(const Device& gpu, DCGridGrid grid) {
+  std::printf("%s grid: solid and source slots\n", grid == DCGRID_GRID_ADAPTIVE ? "Adaptive" : "Uniform");
+  const GpuContext& ctx = gpu.ctx;
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.grid = grid;
+  desc.size[0] = desc.size[1] = desc.size[2] = 64;
+  desc.cellSize = 100;  // a 6400 m cube
+  desc.maxBlocks = 4096 + 512 + 64 + 8 + 1;  // room to refine every level
+  desc.dt = 1;
+  desc.criterion = DCGRID_CRITERION_STATIC;
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  waitReady(gpu, sim);
+  const uint32_t n = 32;  // texel i at (i + 1/2) · 200 m
+  Texture scalar = fieldTexture(ctx, n, WGPUTextureFormat_R32Float);
+  auto at = [&](const std::vector<float>& v, float x, float y, float z) {
+    auto i = [&](float m) { return std::min(n - 1, uint32_t(m / 200)); };
+    return v[(size_t(i(z)) * n + i(y)) * n + i(x)];
+  };
+
+  // Two balls from one volume, in boxes of 2400 m at x = 1600 and 4800
+  const std::vector<float> ball = sdfVolume(16, 2400, [](float x, float y, float z) {
+    return std::sqrt((x - .5f) * (x - .5f) + (y - .5f) * (y - .5f) + (z - .5f) * (z - .5f)) - .4f;
+  });
+  DCGridHostVolume ballVolume{{16, 16, 16}, 1, ball.data()};
+  DCGridSolid a{box(1600, 3200, 3200, 2400)}, b{box(4800, 3200, 3200, 2400)};
+  check(dcgridSetSolid(sim, 0, &ballVolume, &a));
+  check(dcgridSetSolid(sim, 3, &ballVolume, &b));
+  steps(gpu, sim, 1);
+  auto fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(at(fluid, 1600, 3200, 3200) < .01f && at(fluid, 4800, 3200, 3200) < .01f, "two placed solids");
+  expect(at(fluid, 3200, 3200, 3200) > .99f, "fluid between them");
+
+  // Move solid 3 down: its old place is fluid again
+  b.placement.center[1] = 1600;
+  check(dcgridPlaceSolid(sim, 3, &b));
+  steps(gpu, sim, 1);
+  fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(at(fluid, 4800, 3200, 3200) > .99f && at(fluid, 4800, 1600, 3200) < .01f, "a moved solid");
+
+  // A slab thin along the box's x, rotated 90° about z: thin along y in the domain
+  const std::vector<float> slab = sdfVolume(16, 3200, [](float x, float, float) { return std::abs(x - .5f) - .1f; });
+  DCGridHostVolume slabVolume{{16, 16, 16}, 1, slab.data()};
+  const float s = std::sqrt(.5f);
+  DCGridSolid rotated{box(3200, 3200, 3200, 3200, {0, 0, s, s})};
+  check(dcgridSetSolid(sim, 0, &slabVolume, &rotated));
+  check(dcgridSetSolid(sim, 3, nullptr, nullptr));
+  steps(gpu, sim, 1);
+  fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(at(fluid, 3200 + 1000, 3200, 3200) < .01f && at(fluid, 3200, 3200 + 1000, 3200) > .99f,
+         "a rotated solid (" + std::to_string(at(fluid, 4200, 3200, 3200)) + ", " + std::to_string(at(fluid, 3200, 4200, 3200)) + ")");
+  expect(at(fluid, 3200, 3200, 3200 + 2000) > .99f, "nothing outside a solid's box");
+
+  // A density source in a box at one corner only
+  check(dcgridSetSolids(sim, nullptr));
+  const std::vector<float> ones(8, 1);
+  DCGridHostVolume one{{2, 2, 2}, 1, ones.data()};
+  const DCGridPlacement corner = box(1200, 1200, 1200, 1600);
+  check(dcgridSetSource(sim, 2, &one, &corner));
+  steps(gpu, sim, 1);
+  auto rho = sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1);
+  expect(at(rho, 1200, 1200, 1200) > .5f && at(rho, 5200, 5200, 5200) == 0, "a placed source (" + std::to_string(at(rho, 1200, 1200, 1200)) + ")");
+  const DCGridPlacement other = box(5200, 5200, 5200, 1600);
+  check(dcgridPlaceSource(sim, 2, &other));
+  steps(gpu, sim, 1);
+  rho = sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1);
+  expect(at(rho, 5200, 5200, 5200) > .5f, "a moved source");
+
+  expect(dcgridSetSolid(sim, DCGRID_MAX_SOLIDS, &ballVolume, nullptr) == DCGRID_ERROR_INVALID_ARGUMENT, "solid index out of range");
+  expect(dcgridPlaceSolid(sim, 5, &a) == DCGRID_ERROR_INVALID_ARGUMENT, "moving an unset solid");
+  DCGridSolid flat = a;
+  flat.placement.size[1] = 0;
+  expect(dcgridSetSolid(sim, 1, &ballVolume, &flat) == DCGRID_ERROR_INVALID_ARGUMENT, "a box without height");
+  expect(dcgridSetSource(sim, DCGRID_MAX_SOURCES, &one, nullptr) == DCGRID_ERROR_INVALID_ARGUMENT, "source index out of range");
+  dcgridDestroy(sim);
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -231,6 +328,8 @@ int runSelfTest() {
   try {
     testGrid(gpu, DCGRID_GRID_ADAPTIVE);
     testGrid(gpu, DCGRID_GRID_UNIFORM);
+    testSlots(gpu, DCGRID_GRID_ADAPTIVE);
+    testSlots(gpu, DCGRID_GRID_UNIFORM);
     testErrors(gpu);
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());

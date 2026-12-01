@@ -109,8 +109,9 @@ fn apply_sources(@builtin(global_invocation_id) g: vec3u) {
   if (!inDomain(g)) { return; }
   let p = vec3i(g);
   let i = idx3(p.x, p.y, p.z);
-  density[i] += params.dt * sourceDensityAt(p.x, p.y, p.z, 1);
-  let v = params.dt * sourceVelocityAt(p.x, p.y, p.z, 1);
+  let s = sourceAt(p.x, p.y, p.z, 1);
+  density[i] += params.dt * s.w;
+  let v = params.dt * s.xyz;
   velocity[3u * i] += v.x;
   velocity[3u * i + 1u] += v.y;
   velocity[3u * i + 2u] += v.z;

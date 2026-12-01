@@ -7,12 +7,14 @@
  * reads back asynchronously.
  *
  * Scenes are described with volumes and per-face boundaries:
- *   - solids: a signed distance volume in meters (negative inside a solid);
- *   - sources: density and velocity rates per second, added every step;
+ *   - solids: up to DCGRID_MAX_SOLIDS signed distance volumes in meters (negative inside a solid);
+ *   - sources: up to DCGRID_MAX_SOURCES volumes of density or velocity rates per second, added
+ *     every step;
  *   - the six domain faces: no-slip, free-slip, inflow (uniform or per cell) or outflow.
- * Volumes span the whole domain at any resolution, with voxels on its corners: voxel (0, 0, 0) at
- * the domain's origin and voxel (n - 1) at the far side along each axis. They are sampled with
- * trilinear filtering (in half precision on WebGPU).
+ * Each volume fills a box placed in the domain (DCGridPlacement; by default the whole domain), at
+ * any resolution, with voxels on the box's corners: voxel (0, 0, 0) at its lower corner and voxel
+ * (n - 1) at the far side along each axis. They are sampled with trilinear filtering (in half
+ * precision on WebGPU).
  *
  * Output: dcgridSampleField resamples a field into a 3D texture for any renderer. The optional
  * render module (dcgrid/render.h) raymarches the simulation into a 2D texture.
@@ -180,9 +182,50 @@ typedef struct DCGridHostVolume {
   const float* data;
 } DCGridHostVolume;
 
-/** Solid signed distance in meters (negative inside); NULL removes solids. */
+/** Solid and source slots (dcgridSetSolid, dcgridSetSource). */
+#define DCGRID_MAX_SOLIDS 8
+#define DCGRID_MAX_SOURCES 4
+
+/**
+ * Where a volume lies in the domain: a box with its center and extent in meters (domain
+ * coordinates), rotated about its center. The volume's voxels lie on the box's corners. A box with
+ * a zero extent spans the whole domain (center and rotation are then ignored).
+ */
+typedef struct DCGridPlacement {
+  float center[3];
+  float size[3];
+  /** Unit quaternion (x, y, z, w); all zeros for no rotation. */
+  float rotation[4];
+} DCGridPlacement;
+
+typedef struct DCGridSolid {
+  DCGridPlacement placement;
+} DCGridSolid;
+
+/**
+ * Solid `index` (below DCGRID_MAX_SOLIDS): a signed distance volume in meters (negative inside)
+ * placed in the domain; NULL `sdf` removes it, NULL `solid` spans the domain. Solids combine as
+ * their union.
+ */
+DCGridResult dcgridSetSolid(DCGridSimulation* sim, uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid);
+/** Moves a solid that is set, without uploading its volume again. */
+DCGridResult dcgridPlaceSolid(DCGridSimulation* sim, uint32_t index, const DCGridSolid* solid);
+/**
+ * Source `index` (below DCGRID_MAX_SOURCES), added every step: density per second (1 channel) or
+ * velocity in m/s² (3 or 4 channels) placed in the domain; NULL `volume` removes it, NULL
+ * `placement` spans the domain. Sources add up.
+ */
+DCGridResult dcgridSetSource(DCGridSimulation* sim, uint32_t index, const DCGridHostVolume* volume,
+                             const DCGridPlacement* placement);
+/** Moves a source that is set, without uploading its volume again. */
+DCGridResult dcgridPlaceSource(DCGridSimulation* sim, uint32_t index, const DCGridPlacement* placement);
+
+/** Removes every solid and sets solid 0 to `sdf` over the whole domain (NULL: no solids). */
 DCGridResult dcgridSetSolids(DCGridSimulation* sim, const DCGridHostVolume* sdf);
-/** Density per second (1 channel) and velocity in m/s² (4 channels); NULL removes a source. */
+/**
+ * Removes every source and sets source 0 to `density` (1 channel) and source 1 to `velocity`
+ * (3 or 4 channels) over the whole domain; NULL leaves a slot empty.
+ */
 DCGridResult dcgridSetSources(DCGridSimulation* sim, const DCGridHostVolume* density, const DCGridHostVolume* velocity);
 /**
  * Per-cell inflow for an inflow face: 4 floats (velocity xyz in m/s, density) per finest cell of

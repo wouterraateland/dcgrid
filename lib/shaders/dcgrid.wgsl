@@ -311,8 +311,9 @@ fn apply_sources(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg
   if (!c.valid) { return; }
   let scale = 1 << c.level;
   let i = c.cellIndex;
-  cellData[i] += params.dt * sourceDensityAt(c.pos.x, c.pos.y, c.pos.z, scale);
-  setVelocity(i, velocityAt(i) + params.dt * sourceVelocityAt(c.pos.x, c.pos.y, c.pos.z, scale));
+  let s = sourceAt(c.pos.x, c.pos.y, c.pos.z, scale);
+  cellData[i] += params.dt * s.w;
+  setVelocity(i, velocityAt(i) + params.dt * s.xyz);
 }
 
 @compute @workgroup_size(64)

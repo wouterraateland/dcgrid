@@ -4,9 +4,9 @@
 // (packParams in params.ts / params.cpp), so fields can be added or reordered here freely.
 struct Params {
   gx: i32, gy: i32, gz: i32, dt: f32,
-  dx: f32, rdx: f32, densityScale: f32, solids: u32,
+  dx: f32, rdx: f32, densityScale: f32,
   renderSolids: u32, renderShadows: u32, renderPrecise: u32, renderChannel: u32,
-  aaSamples: f32, ambient: f32, shadowSamples: u32, sources: u32,
+  aaSamples: f32, ambient: f32, shadowSamples: u32,
   backgroundColor: vec4f, floorColor: vec4f, smokeColor: vec4f,
   // Solid color: solidColor at the floor, blending to solidColorTop.rgb at solidColorTop.w × gy
   // (no blend when w = 0)
@@ -35,16 +35,79 @@ struct Params {
   emitRelativeHumidity: f32,
   sunColor: vec4f,
   ambientColor: vec4f,
+  // Scene volumes: a bit per slot that is set (sources: and per velocity source). Per slot, three
+  // rows map a point in finest cells to the volume box's [0, 1]³ (local = (dot(row.xyz, p) + row.w));
+  // solids also keep the box extent in cells (xyz)
+  solidMask: u32, sourceMask: u32, sourceVelocityMask: u32,
+  solidXform: array<vec4f, 24>,
+  solidExtent: array<vec4f, 8>,
+  sourceXform: array<vec4f, 12>,
 }
 
-// Scene input (@group(2)): solid signed distance in meters (negative inside), source rates per
-// second (density; velocity xyz), inflow maps per face. Volumes span the domain at any resolution,
-// with voxels on its corners (volumeCoords).
-@group(2) @binding(0) var solidSdf: texture_3d<f32>;
-@group(2) @binding(1) var sourceDensity: texture_3d<f32>;
-@group(2) @binding(2) var sourceVelocity: texture_3d<f32>;
-@group(2) @binding(3) var faceMaps: texture_2d_array<f32>;
-@group(2) @binding(4) var sceneSampler: sampler;
+// Scene input (@group(2)): solid signed distances in meters (negative inside), source rates per
+// second (density in r, or velocity in xyz), inflow maps per face. Each volume fills a box placed in
+// the domain (Params.solidXform, sourceXform), with voxels on the box's corners (volumeCoords).
+// WGSL cannot index bindings, so the slots are spelled out (sampleSolid, sampleSource).
+const MAX_SOLIDS: u32 = 8u;
+const MAX_SOURCES: u32 = 4u;
+@group(2) @binding(0) var solid0: texture_3d<f32>;
+@group(2) @binding(1) var solid1: texture_3d<f32>;
+@group(2) @binding(2) var solid2: texture_3d<f32>;
+@group(2) @binding(3) var solid3: texture_3d<f32>;
+@group(2) @binding(4) var solid4: texture_3d<f32>;
+@group(2) @binding(5) var solid5: texture_3d<f32>;
+@group(2) @binding(6) var solid6: texture_3d<f32>;
+@group(2) @binding(7) var solid7: texture_3d<f32>;
+@group(2) @binding(8) var source0: texture_3d<f32>;
+@group(2) @binding(9) var source1: texture_3d<f32>;
+@group(2) @binding(10) var source2: texture_3d<f32>;
+@group(2) @binding(11) var source3: texture_3d<f32>;
+@group(2) @binding(12) var faceMaps: texture_2d_array<f32>;
+@group(2) @binding(13) var sceneSampler: sampler;
+
+fn solidDims(i: u32) -> vec3u {
+  switch (i) {
+    case 0u: { return textureDimensions(solid0); }
+    case 1u: { return textureDimensions(solid1); }
+    case 2u: { return textureDimensions(solid2); }
+    case 3u: { return textureDimensions(solid3); }
+    case 4u: { return textureDimensions(solid4); }
+    case 5u: { return textureDimensions(solid5); }
+    case 6u: { return textureDimensions(solid6); }
+    default: { return textureDimensions(solid7); }
+  }
+}
+
+fn sampleSolid(i: u32, uvw: vec3f) -> f32 {
+  switch (i) {
+    case 0u: { return textureSampleLevel(solid0, sceneSampler, uvw, 0.0).r; }
+    case 1u: { return textureSampleLevel(solid1, sceneSampler, uvw, 0.0).r; }
+    case 2u: { return textureSampleLevel(solid2, sceneSampler, uvw, 0.0).r; }
+    case 3u: { return textureSampleLevel(solid3, sceneSampler, uvw, 0.0).r; }
+    case 4u: { return textureSampleLevel(solid4, sceneSampler, uvw, 0.0).r; }
+    case 5u: { return textureSampleLevel(solid5, sceneSampler, uvw, 0.0).r; }
+    case 6u: { return textureSampleLevel(solid6, sceneSampler, uvw, 0.0).r; }
+    default: { return textureSampleLevel(solid7, sceneSampler, uvw, 0.0).r; }
+  }
+}
+
+fn sourceDims(i: u32) -> vec3u {
+  switch (i) {
+    case 0u: { return textureDimensions(source0); }
+    case 1u: { return textureDimensions(source1); }
+    case 2u: { return textureDimensions(source2); }
+    default: { return textureDimensions(source3); }
+  }
+}
+
+fn sampleSource(i: u32, uvw: vec3f) -> vec4f {
+  switch (i) {
+    case 0u: { return textureSampleLevel(source0, sceneSampler, uvw, 0.0); }
+    case 1u: { return textureSampleLevel(source1, sceneSampler, uvw, 0.0); }
+    case 2u: { return textureSampleLevel(source2, sceneSampler, uvw, 0.0); }
+    default: { return textureSampleLevel(source3, sceneSampler, uvw, 0.0); }
+  }
+}
 
 // Boundary condition of a domain face. The hosts look these up by name (FACE_*).
 // No-slip wall: zero velocity, no density
@@ -88,21 +151,49 @@ fn clampPos(p: vec3i) -> vec3i {
 
 fn domainSize() -> vec3f { return vec3f(f32(params.gx), f32(params.gy), f32(params.gz)); }
 
-// Texture coordinates of a point (finest cells) in a scene volume. Volumes have voxels on the
-// domain's corners: voxel 0 at 0, voxel n - 1 at the far side.
-fn volumeCoords(p: vec3f, n: vec3u) -> vec3f {
+// Texture coordinates of a point in a scene volume's box ([0, 1]³). Volumes have voxels on the
+// box's corners: voxel 0 at 0, voxel n - 1 at the far side.
+fn volumeCoords(local: vec3f, n: vec3u) -> vec3f {
   let size = vec3f(n);
-  return p / domainSize() * (size - 1.0) / size + .5 / size;
+  return local * (size - 1.0) / size + .5 / size;
 }
 
-// Distance to solids in finest cells (a lower bound outside the domain)
-fn solidDistance(p: vec3f) -> f32 {
-  let q = clamp(p, vec3f(0.0), domainSize());
-  let outside = length(p - q);
-  let uvw = volumeCoords(q, textureDimensions(solidSdf));
-  let d = textureSampleLevel(solidSdf, sceneSampler, uvw, 0.0).r * params.rdx;
-  // Outside, the distance to the nearest domain point bounds the distance to any solid
+fn xform(rows: ptr<function, array<vec4f, 3>>, p: vec3f) -> vec3f {
+  return vec3f(dot((*rows)[0].xyz, p) + (*rows)[0].w, dot((*rows)[1].xyz, p) + (*rows)[1].w,
+    dot((*rows)[2].xyz, p) + (*rows)[2].w);
+}
+
+fn solidLocal(i: u32, p: vec3f) -> vec3f {
+  var rows = array<vec4f, 3>(params.solidXform[3u * i], params.solidXform[3u * i + 1u], params.solidXform[3u * i + 2u]);
+  return xform(&rows, p);
+}
+
+// Distance from p to the box of solid i, in finest cells (0 inside)
+fn solidBoxDistance(i: u32, local: vec3f) -> f32 {
+  return length((local - clamp(local, vec3f(0.0), vec3f(1.0))) * params.solidExtent[i].xyz);
+}
+
+// Distance to solid i in finest cells (a lower bound outside its box)
+fn solidDistanceOf(i: u32, local: vec3f, outside: f32) -> f32 {
+  let q = clamp(local, vec3f(0.0), vec3f(1.0));
+  let d = sampleSolid(i, volumeCoords(q, solidDims(i))) * params.rdx;
+  // Outside, the distance to the nearest box point bounds the distance to the solid
   return select(d, max(outside, d - outside), outside > 0.0);
+}
+
+// Distance to the union of the solids in finest cells (FLT_MAX without solids). Not capped: the
+// soft-shadow march grows its steps with the distance and must not see a far-away cap as a solid.
+fn solidDistance(p: vec3f) -> f32 {
+  var d = FLT_MAX;
+  for (var i = 0u; i < MAX_SOLIDS; i++) {
+    if (((params.solidMask >> i) & 1u) == 0u) { continue; }
+    let local = solidLocal(i, p);
+    let outside = solidBoxDistance(i, local);
+    // The box distance bounds the solid's: skip the texture when it cannot be nearer
+    if (outside >= d) { continue; }
+    d = min(d, solidDistanceOf(i, local, outside));
+  }
+  return d;
 }
 
 fn sceneSDF(p: vec3f) -> f32 {
@@ -113,7 +204,7 @@ fn sceneSDF(p: vec3f) -> f32 {
     let above = (p.y - terrainHeightCells(edge.x, edge.y)) * .5;
     return select(above, max(outside, above), outside > 0.0);
   }
-  if (params.solids == 0u) { return 1e9; }
+  if (params.solidMask == 0u) { return 1e9; }
   return solidDistance(p);
 }
 
@@ -136,25 +227,34 @@ fn sceneNormal(p: vec3f) -> vec3f {
     sceneSDF(p + vec3f(0.0, 0.0, e)) - sceneSDF(p - vec3f(0.0, 0.0, e))));
 }
 
-fn hasSolids() -> bool { return params.solids != 0u || isWeather(); }
+fn hasSolids() -> bool { return params.solidMask != 0u || isWeather(); }
 
 fn getCellFluidity(x: i32, y: i32, z: i32, scale: i32) -> f32 {
   if (isWeather()) { return 1.0 - terrainOverlap(x, y, z, scale); }
-  if (params.solids == 0u) { return 1.0; }
+  if (params.solidMask == 0u) { return 1.0; }
   let d = solidDistance((vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale));
   let overlap = clamp(.5 - d / (f32(scale) * 1.73205), 0.0, 1.0);
   return 1.0 - overlap;
 }
 
-// Source rates at the center of a cell
-fn sourceDensityAt(x: i32, y: i32, z: i32, scale: i32) -> f32 {
+// Source rates at the center of a cell: velocity (xyz) and density (w), summed over the sources
+// whose box holds it
+fn sourceAt(x: i32, y: i32, z: i32, scale: i32) -> vec4f {
   let p = (vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale);
-  return textureSampleLevel(sourceDensity, sceneSampler, volumeCoords(p, textureDimensions(sourceDensity)), 0.0).r;
-}
-
-fn sourceVelocityAt(x: i32, y: i32, z: i32, scale: i32) -> vec3f {
-  let p = (vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale);
-  return textureSampleLevel(sourceVelocity, sceneSampler, volumeCoords(p, textureDimensions(sourceVelocity)), 0.0).xyz;
+  var r = vec4f(0.0);
+  for (var i = 0u; i < MAX_SOURCES; i++) {
+    if (((params.sourceMask >> i) & 1u) == 0u) { continue; }
+    var rows = array<vec4f, 3>(params.sourceXform[3u * i], params.sourceXform[3u * i + 1u], params.sourceXform[3u * i + 2u]);
+    let local = xform(&rows, p);
+    if (any(local < vec3f(0.0)) || any(local > vec3f(1.0))) { continue; }
+    let s = sampleSource(i, volumeCoords(local, sourceDims(i)));
+    if (((params.sourceVelocityMask >> i) & 1u) != 0u) {
+      r += vec4f(s.xyz, 0.0);
+    } else {
+      r.w += s.r;
+    }
+  }
+  return r;
 }
 
 fn isOutside(x: i32, y: i32, z: i32, scale: i32) -> bool {

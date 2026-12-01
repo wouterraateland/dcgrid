@@ -388,7 +388,7 @@ uint32_t AdaptiveGrid::refineSubblocks(ScoreSnapshot& s) {
 
 void AdaptiveGrid::recordStep() {
   if (weather_) return weatherStep();
-  if (flags_.sources) {
+  if (flags_.sourceMask) {
     ProfilePhase phase("sources");
     run("apply_sources", M_);
   }

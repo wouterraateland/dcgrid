@@ -54,8 +54,6 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"dx", d.cellSize},
       {"rdx", 1 / d.cellSize},
       {"densityScale", d.densityScale},
-      {"solids", scene.solids && !weather},
-      {"sources", scene.sources && !weather},
       {"renderSolids", r.solids != 0},
       {"renderShadows", r.shadows != 0},
       {"renderPrecise", r.precise != 0},
@@ -87,6 +85,12 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"emitRelativeHumidity", d.weather.emitRelativeHumidity},
       {"sunColor", vec3(r.sunColor)},
       {"ambientColor", vec3(r.ambientColor)},
+      {"solidMask", weather ? 0u : scene.solidMask},
+      {"sourceMask", weather ? 0u : scene.sourceMask},
+      {"sourceVelocityMask", scene.sourceVelocityMask},
+      {"solidXform", scene.solidXform},
+      {"solidExtent", scene.solidExtent},
+      {"sourceXform", scene.sourceXform},
   };
   if (tables) {
     values.insert({{"maxNumBlocks", tables->maxNumBlocks},
@@ -102,6 +106,40 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
                                                        "levelOffsets",      "maxNumBlocksLevel", "fullBlocksLevel",
                                                        "hashTableSize",     "hashTableOffset"};
   return packStruct(paramsLayout(), values, tableFields);
+}
+
+void placementRows(const DCGridPlacement& p, const DCGridDesc& d, float rows[12], float extent[4]) {
+  double center[3], size[3];
+  const bool whole = p.size[0] == 0 && p.size[1] == 0 && p.size[2] == 0;
+  for (int i = 0; i < 3; i++) {
+    size[i] = whole ? double(d.size[i]) : double(p.size[i]) / d.cellSize;
+    center[i] = whole ? .5 * d.size[i] : double(p.center[i]) / d.cellSize;
+  }
+  // Rotation matrix of the unit quaternion (identity for all zeros); its columns are the box axes
+  double q[4] = {p.rotation[0], p.rotation[1], p.rotation[2], p.rotation[3]};
+  const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  if (whole || n == 0) {
+    q[0] = q[1] = q[2] = 0;
+    q[3] = 1;
+  } else {
+    for (double& c : q) c /= n;
+  }
+  const double x = q[0], y = q[1], z = q[2], w = q[3];
+  const double R[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+                          {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+                          {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
+  // local = Rᵀ (p - center) / size + 1/2
+  for (int k = 0; k < 3; k++) {
+    double offset = .5;
+    for (int i = 0; i < 3; i++) {
+      const double r = R[i][k] / size[k];
+      rows[4 * k + i] = float(r);
+      offset -= r * center[i];
+    }
+    rows[4 * k + 3] = float(offset);
+    extent[k] = float(size[k]);
+  }
+  extent[3] = 0;
 }
 
 void checkParamsLayout(const GpuContext& ctx) {

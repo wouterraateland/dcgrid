@@ -80,14 +80,28 @@ export interface StepParams {
 }
 
 /**
- * A dense volume spanning the domain, x fastest, then y, then z. Voxels lie on the domain's corners:
- * voxel 0 at the origin and voxel n - 1 at the far side along each axis.
+ * A dense volume, x fastest, then y, then z, filling its box (the whole domain unless placed). Voxels
+ * lie on the box's corners: voxel 0 at its lower corner and voxel n - 1 at the far side along each axis.
  */
 export interface Volume {
   size: Vec3;
   data: Float32Array;
   /** 1 for scalars; 3 or 4 for vectors (w ignored). Defaults to data.length / voxels. */
   channels?: number;
+}
+
+/** Solid and source slots (Simulation.setSolid, setSource). */
+export const MAX_SOLIDS = 8;
+export const MAX_SOURCES = 4;
+
+/**
+ * Where a volume lies in the domain: a box with its center and size in meters, rotated about its
+ * center by a unit quaternion (x, y, z, w). Without a size it spans the whole domain.
+ */
+export interface Placement {
+  center?: Vec3;
+  size?: Vec3;
+  rotation?: [number, number, number, number];
 }
 
 export type Field = "density" | "velocity" | "fluidity" | "cell_size";
@@ -493,15 +507,44 @@ export class Simulation {
     this.dcgrid.check(this.dcgrid.withString(JSON.stringify(params), (s) => this.m._dcgridJsSetStepParams(this.ptr, s)));
   }
 
-  /** Solid signed distance in meters (negative inside); null removes solids. */
+  /** Removes every solid and sets solid 0 to a signed distance in meters (negative inside) over the whole domain; null: no solids. */
   setSolids(sdf: Volume | null): void {
     this.setVolume(0, sdf, null);
   }
 
-  /** Density per second (scalar) and velocity in m/s² (vector) added every step; null removes one. */
+  /**
+   * Removes every source and sets source 0 to density per second (scalar) and source 1 to velocity
+   * in m/s² (vector) over the whole domain; null leaves a slot empty.
+   */
   setSources(density: Volume | null, velocity: Volume | null): void {
     this.sources = { density, velocity };
     this.setVolume(1, density, velocity);
+  }
+
+  /**
+   * Solid `index` (below MAX_SOLIDS): a signed distance volume in meters (negative inside) filling
+   * `placement` (by default the whole domain); null removes it. Solids combine as their union.
+   */
+  setSolid(index: number, sdf: Volume | null, placement?: Placement): void {
+    this.setSlot(1, index, sdf, placement);
+  }
+
+  /** Moves a solid that is set, without uploading its volume again. */
+  placeSolid(index: number, placement: Placement): void {
+    this.placeSlot(1, index, placement);
+  }
+
+  /**
+   * Source `index` (below MAX_SOURCES), added every step: density per second (scalar volume) or
+   * velocity in m/s² (vector volume) filling `placement` (by default the whole domain); null removes it.
+   */
+  setSource(index: number, volume: Volume | null, placement?: Placement): void {
+    this.setSlot(0, index, volume, placement);
+  }
+
+  /** Moves a source that is set, without uploading its volume again. */
+  placeSource(index: number, placement: Placement): void {
+    this.placeSlot(0, index, placement);
   }
 
   /**
@@ -558,17 +601,25 @@ export class Simulation {
     this.m._dcgridDestroy(this.ptr);
   }
 
+  private setSlot(solid: number, index: number, volume: Volume | null, placement: Placement | undefined) {
+    const [nx, ny, nz, channels] = volumeShape(volume);
+    const code = this.dcgrid.withFloats(volume?.data ?? null, (p) =>
+      this.dcgrid.withString(JSON.stringify(placement ?? null), (s) =>
+        this.m._dcgridJsSetSlot(this.ptr, solid, index, nx, ny, nz, channels, p, s),
+      ),
+    );
+    this.dcgrid.check(code);
+  }
+
+  private placeSlot(solid: number, index: number, placement: Placement) {
+    this.dcgrid.check(
+      this.dcgrid.withString(JSON.stringify(placement), (s) => this.m._dcgridJsPlaceSlot(this.ptr, solid, index, s)),
+    );
+  }
+
   private setVolume(kind: number, volume: Volume | null, other: Volume | null) {
-    const shape = (v: Volume | null) => {
-      if (!v) return [0, 0, 0, 0];
-      const voxels = v.size[0] * v.size[1] * v.size[2];
-      const channels = v.channels ?? v.data.length / voxels;
-      if (!Number.isInteger(channels) || v.data.length !== voxels * channels)
-        throw new DCGridError("Volume data does not match its size", "invalid_argument");
-      return [...v.size, channels];
-    };
-    const [nx, ny, nz, channels] = shape(volume);
-    const [ox, oy, oz] = shape(other);
+    const [nx, ny, nz, channels] = volumeShape(volume);
+    const [ox, oy, oz] = volumeShape(other);
     const code = this.dcgrid.withFloats(volume?.data ?? null, (p) =>
       this.dcgrid.withFloats(other?.data ?? null, (q) =>
         this.m._dcgridJsSetVolume(this.ptr, kind, nx, ny, nz, channels, p, q, ox, oy, oz),
@@ -576,6 +627,16 @@ export class Simulation {
     );
     this.dcgrid.check(code);
   }
+}
+
+/** Size and channels of a volume (zeros for null); throws if its data does not match. */
+function volumeShape(v: Volume | null): number[] {
+  if (!v) return [0, 0, 0, 0];
+  const voxels = v.size[0] * v.size[1] * v.size[2];
+  const channels = v.channels ?? v.data.length / voxels;
+  if (!Number.isInteger(channels) || v.data.length !== voxels * channels)
+    throw new DCGridError("Volume data does not match its size", "invalid_argument");
+  return [...v.size, channels];
 }
 
 export class Renderer {

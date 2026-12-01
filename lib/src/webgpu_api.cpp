@@ -58,6 +58,10 @@ class WebGPUSimulation : public DCGridSimulation {
   void setStepParams(const DCGridStepParams& p) override { sim_->setStepParams(p); }
   void setSolids(const DCGridHostVolume* sdf) override { sim_->setSolids(sdf); }
   void setSources(const DCGridHostVolume* d, const DCGridHostVolume* v) override { sim_->setSources(d, v); }
+  void setSolid(uint32_t i, const DCGridHostVolume* sdf, const DCGridSolid* s) override { sim_->setSolid(i, sdf, s); }
+  void placeSolid(uint32_t i, const DCGridSolid& s) override { sim_->placeSolid(i, s); }
+  void setSource(uint32_t i, const DCGridHostVolume* v, const DCGridPlacement* p) override { sim_->setSource(i, v, p); }
+  void placeSource(uint32_t i, const DCGridPlacement& p) override { sim_->placeSource(i, p); }
   void setInflowMap(uint32_t face, const float* values) override { sim_->setInflowMap(face, values); }
   void stats(DCGridStats& s) const override {
     sim_->stats(s);

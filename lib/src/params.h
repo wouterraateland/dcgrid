@@ -26,12 +26,24 @@ struct ViewState {
   std::array<uint32_t, 2> resolution{1, 1};
 };
 
-/** Which scene inputs are set. */
+/** Scene inputs as the uniform sees them (Params.solidMask and the fields after it). */
 struct SceneFlags {
-  bool solids = false, sources = false;
+  /** Bit per solid and source slot that is set, and per source that holds velocity. */
+  uint32_t solidMask = 0, sourceMask = 0, sourceVelocityMask = 0;
+  /** Per slot: three rows mapping finest cells to the volume box's [0, 1]³ (placementRows). */
+  std::array<float, 12 * DCGRID_MAX_SOLIDS> solidXform{};
+  /** Per solid: the box extent in finest cells. */
+  std::array<float, 4 * DCGRID_MAX_SOLIDS> solidExtent{};
+  std::array<float, 12 * DCGRID_MAX_SOURCES> sourceXform{};
   /** Bit per face with an inflow map. */
   uint32_t faceMapped = 0;
 };
+
+/**
+ * The rows that map a point in finest cells to a placement's box ([0, 1]³ inside), and the box
+ * extent in finest cells (xyz).
+ */
+void placementRows(const DCGridPlacement& placement, const DCGridDesc& desc, float rows[12], float extent[4]);
 
 /**
  * Checks on the device that packParams writes every field where the shader compiler reads it (see
