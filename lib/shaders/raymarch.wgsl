@@ -36,6 +36,11 @@ fn smokeColorAt(density: f32) -> vec3f {
 
 fn renderSample(pos: vec3f) -> Aux {
   var aux = sampleGrid(pos);
+  if (params.emissionField == 1u) {
+    aux.emit = max(select(aux.density, aux.smoke, isWeather()), 0.0);
+  } else if (params.emissionField >= 2u) {
+    aux.emit = max(interpScalar(aux, params.emissionField - 2u), 0.0);
+  }
   let smoke = smokeColorAt(select(max(aux.density, 0.0), aux.smoke, isWeather()));
   aux.tint = smoke;
   if (params.renderScalars == 0u) { return aux; }
@@ -141,12 +146,112 @@ fn shadeWeather(aux: Aux, pos: vec3f, dir: vec3f, sunDir: vec3f, stepSize: f32, 
   if (d.x + d.y + d.z + d.w + aux.smoke <= 1e-6) { return; }
   var illumination = params.sunColor.rgb * phase(dot(dir, sunDir));
   if (params.renderShadows != 0u) { illumination *= cachedSunLight(pos); }
-  illumination = params.ambientColor.rgb + (1.0 - params.ambient) * illumination;
+  illumination = params.ambientColor.rgb + (1.0 - params.ambient) * illumination + volumeLights(pos);
   mixColor(params.fireColor.rgb, densityToAlpha(d.z, stepSize), color);
   mixColor(illumination * params.cloudColor.rgb, densityToAlpha(d.x, stepSize), color);
   mixColor(illumination * params.ashColor.rgb, densityToAlpha(d.y, stepSize), color);
   mixColor(illumination * params.rainColor.rgb, densityToAlpha(d.w, stepSize), color);
   mixColor(illumination * aux.tint, densityToAlpha(aux.smoke, stepSize), color);
+}
+
+// ---------------------------------------------------------------- lights besides the sun
+
+const LIGHT_DIRECTIONAL: u32 = 0u;
+const LIGHT_POINT: u32 = 1u;
+const LIGHT_SPOT: u32 = 2u;
+
+// Glow of the emissive field at a value (emissionRamp)
+fn emissionColorAt(v: f32) -> vec3f {
+  let n = params.emissionRampCount;
+  if (n == 0u) { return vec3f(0.0); }
+  var c = params.emissionRamp[0].rgb;
+  for (var i = 1u; i < n; i++) {
+    let a = params.emissionRamp[i - 1u];
+    let b = params.emissionRamp[i];
+    if (v > a.w) { c = mix(a.rgb, b.rgb, clamp((v - a.w) / max(b.w - a.w, 1e-12), 0.0, 1.0)); }
+  }
+  return c;
+}
+
+// Smoke transmittance from p to q (cells), marched through the light volume's density
+fn smokeTransmittance(p: vec3f, q: vec3f) -> f32 {
+  const STEPS: u32 = 16u;
+  let d = q - p;
+  let step = length(d) / f32(STEPS);
+  var density = 0.0;
+  for (var i = 0u; i < STEPS; i++) {
+    let s = p + d * ((f32(i) + .5) / f32(STEPS));
+    if (any(s < vec3f(0.0)) || any(s > domainSize())) { continue; }
+    density += textureSampleLevel(lightTex, lightSampler, s * invDomainSize(), 0.0).g * params.dx * step;
+  }
+  return exp(-density);
+}
+
+// Soft shadow of the solids between p and q (cells), as lightmarchChannel's
+fn solidShadow(p: vec3f, q: vec3f) -> f32 {
+  if (params.renderSolids == 0u || !hasSolids()) { return 1.0; }
+  let d = q - p;
+  let len = length(d);
+  let dir = d / max(len, 1e-6);
+  var t = 1.0;
+  var dScene = 1e-1;
+  for (var i = 0; i < 100 && dScene < len; i++) {
+    let sdf = sceneSDF(p + dir * dScene);
+    t = min(t, (sdf / dScene) / .06);
+    if (t <= 1e-2) { return 0.0; }
+    dScene += max(sdf, 1e-2);
+  }
+  return t;
+}
+
+struct LightRay { radiance: vec3f, toLight: vec3f }
+
+// Light i arriving at p (cells): its radiance after falloff, cone and shadows, and the direction
+// towards it. surface: shadowed by solids too.
+fn lightRay(i: u32, p: vec3f, surface: bool) -> LightRay {
+  let color = params.lightColor[i].rgb;
+  let lp = params.lightPosition[i];
+  let spot = params.lightSpot[i];
+  let shadows = spot.z != 0.0;
+  if (params.lightType[i] == LIGHT_DIRECTIONAL) {
+    let toLight = -params.lightDirection[i].xyz;
+    var t = 1.0;
+    if (shadows && params.renderShadows != 0u) {
+      // Its channel of the transmittance volume (the smoke), and the solids
+      if (spot.w == 2.0) { t = textureSampleLevel(lightTex, lightSampler, p * invDomainSize(), 0.0).b; }
+      if (spot.w == 3.0) { t = textureSampleLevel(lightTex, lightSampler, p * invDomainSize(), 0.0).a; }
+      if (surface) { t *= solidShadow(p, p + toLight * 1e4); }
+    }
+    return LightRay(color * t, toLight);
+  }
+  let d = lp.xyz - p;
+  let len = length(d);
+  let toLight = d / max(len, 1e-6);
+  var r = color;
+  if (lp.w > 0.0) { r /= 1.0 + (len / lp.w) * (len / lp.w); }
+  if (params.lightType[i] == LIGHT_SPOT) { r *= smoothstep(spot.y, spot.x, dot(-toLight, params.lightDirection[i].xyz)); }
+  if (shadows && params.renderShadows != 0u && any(r > vec3f(0.0))) {
+    r *= smokeTransmittance(p, lp.xyz);
+    if (surface) { r *= solidShadow(p, lp.xyz); }
+  }
+  return LightRay(r, toLight);
+}
+
+// Light the extra lights scatter at a smoke sample
+fn volumeLights(p: vec3f) -> vec3f {
+  var l = vec3f(0.0);
+  for (var i = 0u; i < params.lightCount; i++) { l += lightRay(i, p, false).radiance; }
+  return l;
+}
+
+// Light the extra lights bring onto a surface with normal n
+fn surfaceLights(p: vec3f, n: vec3f) -> vec3f {
+  var l = vec3f(0.0);
+  for (var i = 0u; i < params.lightCount; i++) {
+    let r = lightRay(i, p + n * .5, true);
+    l += r.radiance * max(0.0, dot(n, r.toLight));
+  }
+  return l;
 }
 
 fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
@@ -229,6 +334,9 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
         let aux = renderSample(mid);
         stepLength = .5 * f32(aux.scale);
         if (isWeather()) {
+          if (aux.emit > 0.0) {
+            mixColor(emissionColorAt(aux.emit), densityToAlpha(params.emissionOpacity * aux.emit, length(pos - prevPos)), &color);
+          }
           shadeWeather(aux, mid, dir, sunDir, length(pos - prevPos), &color);
         } else if (aux.density > 1e-6) {
           let sampleAlpha = densityToAlpha(aux.density, length(pos - prevPos));
@@ -238,7 +346,18 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
             illumination *= cachedSunLight(mid);
           }
           illumination = params.ambient + illumination * ambientInv;
-          mixColor(illumination * aux.tint, sampleAlpha, &color);
+          let lit = (illumination + volumeLights(mid)) * aux.tint;
+          if (params.emissionField == 0u) {
+            mixColor(lit, sampleAlpha, &color);
+          } else {
+            // The glow adds its light to the smoke's; where it is more opaque than the smoke, it shows itself
+            let glowAlpha = densityToAlpha(params.emissionOpacity * aux.emit, length(pos - prevPos));
+            let alpha = max(sampleAlpha, glowAlpha);
+            mixColor((sampleAlpha * lit + glowAlpha * emissionColorAt(aux.emit)) / alpha, alpha, &color);
+          }
+        } else if (aux.emit > 0.0) {
+          // Glow without smoke (a hot field, say)
+          mixColor(emissionColorAt(aux.emit), densityToAlpha(params.emissionOpacity * aux.emit, length(pos - prevPos)), &color);
         }
       }
     }
@@ -253,18 +372,19 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
     let normal = select(terrainNormal(pos), sceneNormal(pos), onSolid);
     var light = params.sunColor.rgb * max(0.0, dot(normal, sunDir));
     if (params.renderShadows != 0u) { light *= lightmarchSurface(pos, sunDir, sunDirInv); }
-    light = params.ambientColor.rgb + (1.0 - params.ambient) * light;
+    light = params.ambientColor.rgb + (1.0 - params.ambient) * light + surfaceLights(pos, normal);
     mixColor(light * select(terrainColor(pos), solidColorAt(pos), onSolid), 1.0 - backgroundAlpha, &color);
     renderable = R_NONE;
   }
 
   if (renderable == R_SCENE) {
-    illumination = max(0.0, dot(sceneNormal(pos), sunDir));
+    let normal = sceneNormal(pos);
+    illumination = max(0.0, dot(normal, sunDir));
     if (params.renderShadows != 0u) {
       illumination *= lightmarchSurface(pos, sunDir, sunDirInv);
     }
     illumination = params.ambient + illumination * ambientInv;
-    mixColor(illumination * solidColorAt(pos), 1.0 - backgroundAlpha, &color);
+    mixColor((illumination + surfaceLights(pos, normal)) * solidColorAt(pos), 1.0 - backgroundAlpha, &color);
   }
 
   if (renderable == R_FLOOR) {
@@ -276,8 +396,9 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
     illumination = params.ambient + illumination * ambientInv;
     // Checkerboard pattern
     let gx = f32(params.gx);
-    if (params.floorPattern == 1u) { illumination *= 1.0 + .1 * (abs(floor(pos.x / gx) + floor(pos.z / gx)) % 2.0); }
-    mixColor(illumination * params.floorColor.rgb, 1.0 - backgroundAlpha, &color);
+    var floorLight = illumination + surfaceLights(pos, vec3f(0.0, 1.0, 0.0));
+    if (params.floorPattern == 1u) { floorLight *= 1.0 + .1 * (abs(floor(pos.x / gx) + floor(pos.z / gx)) % 2.0); }
+    mixColor(floorLight * params.floorColor.rgb, 1.0 - backgroundAlpha, &color);
   }
 
   if (renderable == R_DEBUG) {
@@ -378,7 +499,16 @@ fn light_volume(@builtin(global_invocation_id) gid: vec3u) {
   let pos = (vec3f(gid) + .5) * f32(args.d);
   let sunDir = params.sunDir.xyz;
   let t = lightmarchCached(pos, sunDir, 1.0 / safeDir(sunDir));
-  textureStore(lightOut, gid, vec4f(t, textureLoad(densityTex, gid, 0).r, 0.0, 1.0));
+  // Shadowed directional lights besides the sun in blue and alpha
+  var extra = vec2f(0.0, 1.0);
+  for (var i = 0u; i < params.lightCount; i++) {
+    let channel = params.lightSpot[i].w;
+    if (channel < 2.0) { continue; }
+    let toLight = -params.lightDirection[i].xyz;
+    let tl = lightmarchCached(pos, toLight, 1.0 / safeDir(toLight));
+    if (channel == 2.0) { extra.x = tl; } else { extra.y = tl; }
+  }
+  textureStore(lightOut, gid, vec4f(t, textureLoad(densityTex, gid, 0).r, extra));
 }
 
 // A point in clip space to domain meters (matrix camera)

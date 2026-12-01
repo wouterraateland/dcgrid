@@ -267,7 +267,7 @@ export type Camera = BasisCamera | MatrixCamera;
  */
 export interface MatrixCamera {
   inverseViewProjection: ArrayLike<number>;
-  /** Direction the sunlight travels in. */
+  /** Direction towards the sun (unit length). */
   sunDirection: Vec3;
 }
 
@@ -279,8 +279,31 @@ export interface BasisCamera {
   forward: Vec3;
   /** sin of half the field of view along the longer image side. */
   fovScale: number;
-  /** Direction the sunlight travels in. */
+  /** Direction towards the sun (unit length). */
   sunDirection: Vec3;
+}
+
+/** Lights besides the sun (RenderSettings.lights). */
+export const MAX_LIGHTS = 4;
+
+export interface Light {
+  type: "directional" | "point" | "spot";
+  /** Linear color (default white), scaled by intensity (default 1: the sun at full strength). */
+  color?: Vec3;
+  intensity?: number;
+  /** Point and spot lights: position in meters (world coordinates, like the camera). */
+  position?: Vec3;
+  /** Directional and spot lights: the direction the light shines in. */
+  direction?: Vec3;
+  /** Point and spot lights: distance in meters at which the light falls to half; 0: no falloff. */
+  range?: number;
+  /** Spot lights: half angles in radians, full inside the first, none beyond the second. */
+  spotAngles?: [number, number];
+  /**
+   * The smoke (and solids, on surfaces) occlude it. The first two shadowed directional lights use the
+   * transmittance volume as the sun does; point and spot lights march through the smoke, costing more.
+   */
+  shadows?: boolean;
 }
 
 export type RenderChannel = "fluid" | "density" | "velocity" | "fluidity" | "cell_size";
@@ -341,6 +364,16 @@ export interface RenderSettings {
   ashColor: Vec3;
   rainColor: Vec3;
   cloudColor: Vec3;
+  /** Up to MAX_LIGHTS lights besides the sun, lighting the smoke, solids, floor and weather. */
+  lights: Light[];
+  /**
+   * Emissive smoke: a field glows in the color emissionRamp gives for its value (up to 4 stops
+   * [r, g, b, value], ascending; colors may exceed 1), with emissionOpacity per unit of it. The glow
+   * adds its light to the smoke's; for glowing density an opacity of at most 1 only adds light.
+   */
+  emissionField: "none" | "density" | ScalarField;
+  emissionOpacity: number;
+  emissionRamp: [number, number, number, number][];
 }
 
 export interface SceneInfo {

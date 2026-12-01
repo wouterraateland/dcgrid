@@ -21,6 +21,36 @@ typedef enum DCGridRenderChannel {
   DCGRID_RENDER_CELL_SIZE = 4,
 } DCGridRenderChannel;
 
+/** Lights besides the sun (DCGridRenderSettings.lights). */
+#define DCGRID_MAX_LIGHTS 4
+
+typedef enum DCGridLightType {
+  DCGRID_LIGHT_DIRECTIONAL = 0,
+  DCGRID_LIGHT_POINT = 1,
+  DCGRID_LIGHT_SPOT = 2,
+} DCGridLightType;
+
+typedef struct DCGridLight {
+  DCGridLightType type;
+  /** Linear color, scaled by intensity (1 matches the sun at full strength). */
+  float color[3];
+  float intensity;
+  /** Point and spot lights: position in meters (world coordinates, like the camera). */
+  float position[3];
+  /** Directional and spot lights: the direction the light shines in (opposite to sunDirection's sense). */
+  float direction[3];
+  /** Point and spot lights: distance in meters at which the light falls to half (1 / (1 + (d / range)²)); 0: no falloff. */
+  float range;
+  /** Spot lights: half angles in radians, full inside the first, none beyond the second. */
+  float spotAngles[2];
+  /**
+   * Shadows: the smoke (and solids, on surfaces) occlude the light. The first two shadowed
+   * directional lights use the transmittance volume as the sun does; point and spot lights march
+   * through the smoke at light-volume resolution, which costs more per sample.
+   */
+  uint32_t shadows;
+} DCGridLight;
+
 typedef struct DCGridCamera {
   /** Position in meters (world coordinates: see DCGridRenderSettings.domainPosition). */
   float eye[3];
@@ -28,7 +58,7 @@ typedef struct DCGridCamera {
   float right[3], up[3], forward[3];
   /** sin of half the field of view along the longer image side. */
   float fovScale;
-  /** Direction the sunlight travels in. */
+  /** Direction towards the sun (unit length). */
   float sunDirection[3];
   /**
    * With useMatrix set, the camera is this matrix instead of eye, the basis and fovScale: the inverse
@@ -92,6 +122,21 @@ typedef struct DCGridRenderSettings {
   uint32_t floor, floorPattern;
   /** Weather extension: colors of fire (emitted), ash, rain and clouds (lit). */
   float fireColor[3], ashColor[3], rainColor[3], cloudColor[3];
+  /** Lights besides the sun (camera.sunDirection), lighting the smoke, solids, floor and weather. */
+  uint32_t lightCount;
+  DCGridLight lights[DCGRID_MAX_LIGHTS];
+  /**
+   * Emissive smoke: a field glows in the color the ramp gives for its value (up to 4 stops of rgb
+   * at a value w, ascending; colors may exceed 1), with an opacity per unit of it. The glow adds its
+   * light to the smoke's and shows on its own where it is more opaque than the smoke: for glowing
+   * smoke (the density) an opacity of at most 1 only adds light; for a hot field without much smoke
+   * the opacity makes it visible.
+   * emissionField: 0 none, 1 the density, 2 + i extra scalar field i (a temperature, say).
+   */
+  uint32_t emissionField;
+  float emissionOpacity;
+  uint32_t emissionRampCount;
+  float emissionRamp[4][4];
 } DCGridRenderSettings;
 
 void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);

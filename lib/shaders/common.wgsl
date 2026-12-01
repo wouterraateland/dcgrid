@@ -69,6 +69,20 @@ struct Params {
   smokeRamp: array<vec4f, 4>,
   // Weather colors
   fireColor: vec4f, ashColor: vec4f, rainColor: vec4f, cloudColor: vec4f,
+  // Lights besides the sun (domain cells): type (LIGHT_*), color × intensity, position (xyz) with
+  // range (w), direction, spot (cos inner, cos outer), shadows (z: 1) and light-volume channel (w: 2
+  // or 3, 0 for none)
+  lightCount: u32,
+  lightType: vec4u,
+  lightColor: array<vec4f, 4>,
+  lightPosition: array<vec4f, 4>,
+  lightDirection: array<vec4f, 4>,
+  lightSpot: array<vec4f, 4>,
+  // Emissive smoke: field (0 none, 1 density, 2 + k scalar k), opacity per unit, color stops
+  emissionField: u32,
+  emissionOpacity: f32,
+  emissionRampCount: u32,
+  emissionRamp: array<vec4f, 4>,
   ambientColor: vec4f,
   // Scene volumes: a bit per slot that is set (sources: and per velocity source). Per slot, three
   // rows map a point in finest cells to the volume box's [0, 1]³ (local = (dot(row.xyz, p) + row.w));
@@ -471,6 +485,8 @@ struct Aux {
   smoke: f32,
   // Color of the smoke (the density and the extra scalar fields drawn in colors of their own)
   tint: vec3f,
+  // Value of the emissive field (Params.emissionField)
+  emit: f32,
 }
 
 // Empty-space skipping: each grid module provides emptySpace(pos), the box (in finest cells)
@@ -509,9 +525,10 @@ fn interpScalar(aux: Aux, k: u32) -> f32 {
   return trilerp(aux.fraction, c);
 }
 
-// Opacity the extra scalar fields drawn in color add to a cell (empty-space bounds)
+// Opacity the extra scalar fields drawn in color (or glowing) add to a cell (empty-space bounds)
 fn scalarExtinction(i: u32) -> f32 {
   var e = 0.0;
+  if (params.emissionField >= 2u) { e += params.emissionOpacity * abs(scalarAt(params.emissionField - 2u, i)); }
   for (var k = 0u; k < params.scalarCount; k++) {
     if (((params.renderScalars >> k) & 1u) != 0u) { e += params.scalarColors[k].w * abs(scalarAt(k, i)); }
   }

@@ -591,6 +591,47 @@ const perspective = (tanX, tanY, n, f) => [1 / tanX, 0, 0, 0, 0, 1 / tanY, 0, 0,
 const orthographic = (halfX, halfY, n, f) => [1 / halfX, 0, 0, 0, 0, 1 / halfY, 0, 0, 0, 0, 1 / (n - f), 0, 0, 0, n / (n - f), 1];
 const translate = (x, y) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1];
 
+test("lights the smoke with a point light and makes it glow", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene("Open plume");
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 20; i++) sim.step();
+  await sim.idle();
+  const W = 160, H = 90;
+  const shot = async (settings) => {
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+    renderer.render(orbitCamera(sceneOrbit(scene.view)), { ...scene.render, ...settings }, target);
+    const buffer = device.createBuffer({ size: 768 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(buffer.getMappedRange()).slice();
+    let r = 0, g = 0, b = 0;
+    for (let i = 0; i < px.length; i += 4) (r += px[i]), (g += px[i + 1]), (b += px[i + 2]);
+    return { r, g, b, px };
+  };
+  const base = await shot({});
+  assert.deepEqual((await shot({ lights: [], emissionField: "none" })).px, base.px, "no lights and no glow change nothing");
+  const center = [3200, 3200, 3200];
+  const lit = await shot({ lights: [{ type: "point", color: [1, 0.2, 0.1], intensity: 3, position: center, range: 2000, shadows: true }] });
+  assert.ok(lit.r - lit.b > base.r - base.b + 1000, `a red point light inside the smoke reddens it (${lit.r - lit.b} vs ${base.r - base.b})`);
+  const spot = await shot({ lights: [{ type: "spot", color: [0, 0, 1], intensity: 3, position: center, direction: [0, -1, 0], spotAngles: [1.2, 1.5] }] });
+  assert.ok(spot.b > base.b + 1000, `a blue spot light (${spot.b} vs ${base.b})`);
+  const sun2 = await shot({ lights: [{ type: "directional", color: [0, 1, 0], direction: [1, -1, 0], shadows: true }] });
+  assert.ok(sun2.g > base.g + 1000, "a green directional light with shadows");
+  // Dark smoke alone: an 8-bit target clamps the glow at 1
+  const dark = await shot({ smokeColor: [0.05, 0.05, 0.05], solids: false });
+  const glow = await shot({ smokeColor: [0.05, 0.05, 0.05], solids: false, emissionField: "density", emissionOpacity: 500, emissionRamp: [[0, 0, 0, 0], [4, 2, 0.5, 0.002]] });
+  assert.ok(glow.r > dark.r * 1.5 && glow.r > glow.b * 3, `an emissive plume glows orange (r ${glow.r} vs ${dark.r}, b ${glow.b})`);
+  const t = device.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING });
+  assert.throws(() => renderer.render(orbitCamera(sceneOrbit(scene.view)), { emissionField: "scalar0" }, t), (e) => e.code === "invalid_argument");
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("renders from view-projection matrices", async () => {
   const scene = dcgrid.describeScene("Sphere obstacle", 64, { grid: "uniform" });
   const sim = dcgrid.create(device, scene.desc);

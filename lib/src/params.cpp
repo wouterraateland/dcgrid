@@ -68,7 +68,28 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
     for (int i = 0; i < DCGRID_MAX_SCALARS; i++) faceScalars[4 * f + i] = d.faces[f].scalars[i];
   }
   std::array<float, 4> scalarDecay{}, scalarBuoyancy{};
-  std::array<float, 16> smokeRamp{};
+  std::array<float, 16> smokeRamp{}, emissionRamp{}, lightColor{}, lightPosition{}, lightDirection{}, lightSpot{};
+  std::array<uint32_t, 4> lightType{};
+  for (int i = 0; i < 16; i++) emissionRamp[i] = r.emissionRamp[i / 4][i % 4];
+  const uint32_t lightCount = std::min(r.lightCount, uint32_t(DCGRID_MAX_LIGHTS));
+  uint32_t channel = 2;
+  for (uint32_t i = 0; i < lightCount; i++) {
+    // Positions and ranges in cells (the renderer has moved the lights into domain coordinates)
+    const DCGridLight& l = r.lights[i];
+    lightType[i] = l.type;
+    for (int c = 0; c < 3; c++) {
+      lightColor[4 * i + c] = l.color[c] * l.intensity;
+      lightPosition[4 * i + c] = l.position[c] / d.cellSize;
+      lightDirection[4 * i + c] = l.direction[c];
+    }
+    const double n = std::hypot(l.direction[0], l.direction[1], l.direction[2]);
+    for (int c = 0; c < 3 && n > 0; c++) lightDirection[4 * i + c] = float(l.direction[c] / n);
+    lightPosition[4 * i + 3] = l.range / d.cellSize;
+    lightSpot[4 * i] = std::cos(l.spotAngles[0]);
+    lightSpot[4 * i + 1] = std::cos(l.spotAngles[1]);
+    lightSpot[4 * i + 2] = l.shadows ? 1.f : 0.f;
+    if (l.shadows && l.type == DCGRID_LIGHT_DIRECTIONAL && channel <= 3) lightSpot[4 * i + 3] = float(channel++);
+  }
   for (int i = 0; i < 16; i++) smokeRamp[i] = r.smokeRamp[i / 4][i % 4];
   std::array<float, 4 * DCGRID_MAX_SCALARS> scalarColors{};
   uint32_t renderScalars = 0, scoreSourceMask = 0;
@@ -157,6 +178,16 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"floorPattern", r.floorPattern},
       {"smokeRampCount", std::min(r.smokeRampCount, 4u)},
       {"smokeRamp", smokeRamp},
+      {"lightCount", lightCount},
+      {"lightType", lightType},
+      {"lightColor", lightColor},
+      {"lightPosition", lightPosition},
+      {"lightDirection", lightDirection},
+      {"lightSpot", lightSpot},
+      {"emissionField", r.emissionField},
+      {"emissionOpacity", r.emissionOpacity},
+      {"emissionRampCount", std::min(r.emissionRampCount, 4u)},
+      {"emissionRamp", emissionRamp},
       {"fireColor", vec3(r.fireColor)},
       {"ashColor", vec3(r.ashColor)},
       {"rainColor", vec3(r.rainColor)},

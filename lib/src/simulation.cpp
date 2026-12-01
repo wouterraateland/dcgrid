@@ -685,12 +685,12 @@ std::string Renderer::error() const { return build_->done() ? build_->message() 
 bool Renderer::busy() { return !sim_.runner_.done(lastRender_); }
 
 namespace {
-/** The camera in domain coordinates: the inverse of the settings' domain transform applied to it. */
-DCGridCamera domainCamera(const DCGridCamera& world, const DCGridRenderSettings& s) {
+/** The rotation of the settings' domain transform; false if the transform is the identity. */
+bool domainRotation(const DCGridRenderSettings& s, double R[3][3]) {
   double q[4] = {s.domainRotation[0], s.domainRotation[1], s.domainRotation[2], s.domainRotation[3]};
   const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
   const bool moved = s.domainPosition[0] != 0 || s.domainPosition[1] != 0 || s.domainPosition[2] != 0;
-  if (n == 0 && !moved) return world;
+  if (n == 0 && !moved) return false;
   if (n == 0) {
     q[0] = q[1] = q[2] = 0;
     q[3] = 1;
@@ -698,15 +698,37 @@ DCGridCamera domainCamera(const DCGridCamera& world, const DCGridRenderSettings&
     for (double& c : q) c /= n;
   }
   const double x = q[0], y = q[1], z = q[2], w = q[3];
-  const double R[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+  const double M[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
                           {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
                           {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
-  // Domain = Rᵀ (world - position) for points, Rᵀ world for directions
-  auto toDomain = [&](const float* v, float* out, bool point) {
-    double d[3];
-    for (int i = 0; i < 3; i++) d[i] = v[i] - (point ? s.domainPosition[i] : 0.f);
-    for (int k = 0; k < 3; k++) out[k] = float(R[0][k] * d[0] + R[1][k] * d[1] + R[2][k] * d[2]);
-  };
+  std::memcpy(R, M, sizeof M);
+  return true;
+}
+
+/** Domain = Rᵀ (world - position) for points, Rᵀ world for directions. */
+void toDomain(const double R[3][3], const DCGridRenderSettings& s, const float* v, float* out, bool point) {
+  double d[3];
+  for (int i = 0; i < 3; i++) d[i] = v[i] - (point ? s.domainPosition[i] : 0.f);
+  for (int k = 0; k < 3; k++) out[k] = float(R[0][k] * d[0] + R[1][k] * d[1] + R[2][k] * d[2]);
+}
+
+/** The settings with the lights moved into domain coordinates. */
+DCGridRenderSettings domainLights(const DCGridRenderSettings& world) {
+  double R[3][3];
+  if (!domainRotation(world, R)) return world;
+  DCGridRenderSettings s = world;
+  for (uint32_t i = 0; i < std::min(world.lightCount, uint32_t(DCGRID_MAX_LIGHTS)); i++) {
+    toDomain(R, world, world.lights[i].position, s.lights[i].position, true);
+    toDomain(R, world, world.lights[i].direction, s.lights[i].direction, false);
+  }
+  return s;
+}
+
+/** The camera in domain coordinates: the inverse of the settings' domain transform applied to it. */
+DCGridCamera domainCamera(const DCGridCamera& world, const DCGridRenderSettings& s) {
+  double R[3][3];
+  if (!domainRotation(s, R)) return world;
+  auto toDomain = [&](const float* v, float* out, bool point) { ::toDomain(R, s, v, out, point); };
   DCGridCamera c = world;
   if (world.useMatrix) {
     // Domain = D × world with D = [Rᵀ, -Rᵀ position]; the matrix maps clip to world, so D × matrix
@@ -743,9 +765,15 @@ void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSetting
   if (settings.lightResolution > 1024) throw std::invalid_argument("The light volume has at most 1024 voxels per axis");
   const uint32_t voxels = settings.lightResolution ? settings.lightResolution : 128;
   if (voxels != lightVoxels_) resizeLight(voxels);
+  if (settings.lightCount > DCGRID_MAX_LIGHTS) throw std::invalid_argument("At most 4 lights besides the sun");
+  for (uint32_t i = 0; i < settings.lightCount; i++)
+    if (settings.lights[i].type > DCGRID_LIGHT_SPOT) throw std::invalid_argument("Unknown light type");
+  if (settings.emissionField > 1 + sim_.desc_.scalarCount)
+    throw std::invalid_argument("The emission field is 0 (none), 1 (density) or 2 + an extra scalar field");
+  if (settings.smokeRampCount > 4 || settings.emissionRampCount > 4) throw std::invalid_argument("Ramps have at most 4 stops");
   ViewState& view = sim_.view_;
   view.camera = camera;
-  view.settings = settings;
+  view.settings = domainLights(settings);
   view.resolution = {w, h};
   sim_.writeParams();
   auto& pipelines = build_->pipelines;

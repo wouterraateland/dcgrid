@@ -17,6 +17,8 @@ const char* FACE_TYPES[] = {"no_slip", "free_slip", "inflow", "outflow", "wind"}
 const char* FACE_NAMES[] = {"-x", "+x", "-y", "+y", "-z", "+z"};
 const char* CRITERIA[] = {"static", "vorticity", "density", "user"};
 const char* ADVECTION[] = {"semi_lagrangian", "maccormack"};
+const char* LIGHT_TYPES[] = {"directional", "point", "spot"};
+const char* EMISSION_FIELDS[] = {"none", "density", "scalar0", "scalar1", "scalar2", "scalar3"};
 const char* CHANNELS[] = {"fluid", "density", "velocity", "fluidity", "cell_size"};
 
 template <size_t N>
@@ -202,7 +204,24 @@ json settingsToJson(const DCGridRenderSettings& s) {
           {"fireColor", array(s.fireColor)},
           {"ashColor", array(s.ashColor)},
           {"rainColor", array(s.rainColor)},
-          {"cloudColor", array(s.cloudColor)}};
+          {"cloudColor", array(s.cloudColor)},
+          {"lights", [&] {
+             json out = json::array();
+             for (uint32_t i = 0; i < s.lightCount && i < DCGRID_MAX_LIGHTS; i++) {
+               const DCGridLight& l = s.lights[i];
+               out.push_back({{"type", LIGHT_TYPES[l.type]}, {"color", array(l.color)}, {"intensity", l.intensity},
+                              {"position", array(l.position)}, {"direction", array(l.direction)}, {"range", l.range},
+                              {"spotAngles", array(l.spotAngles)}, {"shadows", l.shadows != 0}});
+             }
+             return out;
+           }()},
+          {"emissionField", EMISSION_FIELDS[std::min(s.emissionField, 5u)]},
+          {"emissionOpacity", s.emissionOpacity},
+          {"emissionRamp", [&] {
+             json r = json::array();
+             for (uint32_t i = 0; i < s.emissionRampCount && i < 4; i++) r.push_back(array(s.emissionRamp[i]));
+             return r;
+           }()}};
 }
 
 DCGridRenderSettings settingsFromJson(const json& j) {
@@ -243,6 +262,33 @@ DCGridRenderSettings settingsFromJson(const json& j) {
   readArray(j, "ashColor", s.ashColor);
   readArray(j, "rainColor", s.rainColor);
   readArray(j, "cloudColor", s.cloudColor);
+  if (j.contains("lights")) {
+    const json& ls = j["lights"];
+    if (ls.size() > DCGRID_MAX_LIGHTS) throw std::invalid_argument("At most 4 lights besides the sun");
+    s.lightCount = uint32_t(ls.size());
+    for (size_t i = 0; i < ls.size(); i++) {
+      const json& l = ls[i];
+      DCGridLight& o = s.lights[i];
+      o = DCGridLight{};
+      o.type = DCGridLightType(lookup(LIGHT_TYPES, l.value("type", "point"), "light type"));
+      o.color[0] = o.color[1] = o.color[2] = 1;
+      readArray(l, "color", o.color);
+      o.intensity = l.value("intensity", 1.f);
+      readArray(l, "position", o.position);
+      readArray(l, "direction", o.direction);
+      o.range = l.value("range", 0.f);
+      readArray(l, "spotAngles", o.spotAngles);
+      o.shadows = l.value("shadows", false) ? 1 : 0;
+    }
+  }
+  if (j.contains("emissionField")) s.emissionField = lookup(EMISSION_FIELDS, j["emissionField"], "emission field");
+  if (j.contains("emissionOpacity")) s.emissionOpacity = j["emissionOpacity"];
+  if (j.contains("emissionRamp")) {
+    const json& r = j["emissionRamp"];
+    if (r.size() > 4) throw std::invalid_argument("An emission ramp has at most 4 stops");
+    s.emissionRampCount = uint32_t(r.size());
+    for (size_t i = 0; i < r.size(); i++) readArray(r[i], s.emissionRamp[i]);
+  }
   if (j.contains("scalarColors"))
     for (size_t i = 0; i < DCGRID_MAX_SCALARS && i < j["scalarColors"].size(); i++)
       readArray(j["scalarColors"][i], s.scalarColors[i]);
