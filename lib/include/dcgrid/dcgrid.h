@@ -10,7 +10,8 @@
  *   - solids: up to DCGRID_MAX_SOLIDS signed distance volumes in meters (negative inside a solid);
  *   - sources: up to DCGRID_MAX_SOURCES volumes of density or velocity rates per second, added
  *     every step;
- *   - the six domain faces: no-slip, free-slip, inflow (uniform or per cell) or outflow.
+ *   - the six domain faces: no-slip, free-slip, inflow (uniform or per cell) or outflow;
+ *   - up to DCGRID_MAX_SCALARS extra scalar fields advected besides the density (DCGridDesc.scalarCount).
  * Each volume fills a box placed in the domain (DCGridPlacement; by default the whole domain), at
  * any resolution, with voxels on the box's corners: voxel (0, 0, 0) at its lower corner and voxel
  * (n - 1) at the far side along each axis. They are sampled with trilinear filtering (in half
@@ -87,12 +88,23 @@ enum {
   DCGRID_FACE_POSITIVE_Z = 5,
 };
 
+/** Extra scalar fields (DCGridDesc.scalarCount). */
+#define DCGRID_MAX_SCALARS 4
+
 typedef struct DCGridFace {
   DCGridFaceType type;
   /** Inflow velocity in m/s and density, for DCGRID_FACE_INFLOW. */
   float velocity[3];
   float density;
+  /** Inflow values of the extra scalar fields (inflow maps carry velocity and density only). */
+  float scalars[DCGRID_MAX_SCALARS];
 } DCGridFace;
+
+/** Settings of an extra scalar field that may change between steps. */
+typedef struct DCGridScalar {
+  /** Fraction that fades per second, as DCGridDesc.densityDissipation. */
+  float dissipation;
+} DCGridScalar;
 
 /** Extensions (DCGridDesc.extensions). */
 enum {
@@ -155,6 +167,15 @@ typedef struct DCGridDesc {
    * direction towards stronger vorticity; ε is in m/s.
    */
   float vorticityConfinement;
+  /**
+   * Extra scalar fields advected besides the density (0 to DCGRID_MAX_SCALARS; fixed at creation):
+   * several smokes, a dye, a temperature. Scalar sources add to them (dcgridSetSourceField), inflow
+   * faces bring them in (DCGridFace.scalars), walls hold 0 and outflow faces let them continue. The
+   * render module draws each in a color of its own (DCGridRenderSettings.scalarColors) and
+   * dcgridSampleField exports them (DCGRID_FIELD_SCALAR_0 + i).
+   */
+  uint32_t scalarCount;
+  DCGridScalar scalars[DCGRID_MAX_SCALARS];
 } DCGridDesc;
 
 /** Fills a description with defaults: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */
@@ -194,6 +215,7 @@ typedef struct DCGridStepParams {
   uint32_t pressureSmoothing, pressureCoarseSmoothing;
   float densityDissipation;
   float vorticityConfinement;
+  DCGridScalar scalars[DCGRID_MAX_SCALARS];
 } DCGridStepParams;
 
 void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* params);
@@ -249,6 +271,12 @@ DCGridResult dcgridPlaceSolid(DCGridSimulation* sim, uint32_t index, const DCGri
  */
 DCGridResult dcgridSetSource(DCGridSimulation* sim, uint32_t index, const DCGridHostVolume* volume,
                              const DCGridPlacement* placement);
+/**
+ * The field scalar source `index` adds to: 0 for the density (the default), 1 + i for extra scalar
+ * field i. Vector sources always add velocity. Kept when the slot's volume changes; removing the
+ * source resets it to the density.
+ */
+DCGridResult dcgridSetSourceField(DCGridSimulation* sim, uint32_t index, uint32_t field);
 /** Moves a source that is set, without uploading its volume again. */
 DCGridResult dcgridPlaceSource(DCGridSimulation* sim, uint32_t index, const DCGridPlacement* placement);
 
@@ -323,6 +351,8 @@ typedef enum DCGridField {
   DCGRID_FIELD_FLUIDITY = 2,
   /** Size of the cell covering each point, in finest cells. */
   DCGRID_FIELD_CELL_SIZE = 3,
+  /** Extra scalar field i (below DCGridDesc.scalarCount): DCGRID_FIELD_SCALAR_0 + i. */
+  DCGRID_FIELD_SCALAR_0 = 4,
 } DCGridField;
 
 /* ------------------------------------------------------------------ preset scenes */

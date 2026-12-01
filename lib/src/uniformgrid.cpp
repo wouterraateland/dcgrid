@@ -15,7 +15,7 @@ uint32_t mipmapCells(int w, int h, int d) {
 }  // namespace
 
 UniformGrid::UniformGrid(const GpuContext& ctx, const DCGridDesc& desc)
-    : FluidSimulation(ctx, desc, 5), gx_(int(desc.size[0])), gy_(int(desc.size[1])), gz_(int(desc.size[2])) {
+    : FluidSimulation(ctx, desc, 6), gx_(int(desc.size[0])), gy_(int(desc.size[1])), gz_(int(desc.size[2])) {
   numCells_ = uint32_t(gx_ * gy_ * gz_);
   numMipCells_ = mipmapCells(gx_, gy_, gz_);
   const int minDim = std::min({gx_, gy_, gz_});
@@ -26,16 +26,17 @@ UniformGrid::UniformGrid(const GpuContext& ctx, const DCGridDesc& desc)
     cellSize *= 2;
   }
 
-  const uint64_t sizes[5] = {
+  const uint64_t sizes[6] = {
       numCells_,                                                    // density
       3ull * numCells_,                                             // velocity
       numMipCells_,                                                 // fluidity
       numMipCells_,                                                 // pressure
       std::max<uint64_t>(3ull * numCells_, 2ull * numMipCells_),    // temporary
+      std::max<uint64_t>(1, uint64_t(desc.scalarCount) * numCells_), // extra scalar fields
   };
   for (uint64_t n : sizes) buffers_.push_back(storageBuffer(ctx, 4 * n));
 
-  bindBuffers({&paramsBuffer_, &buffers_[0], &buffers_[1], &buffers_[2], &buffers_[3], &buffers_[4]});
+  bindBuffers({&paramsBuffer_, &buffers_[0], &buffers_[1], &buffers_[2], &buffers_[3], &buffers_[4], &buffers_[5]});
 }
 
 std::string UniformGrid::gridSource() const {
@@ -106,6 +107,12 @@ void UniformGrid::recordStep() {
   // advectDensity
   runLevel("advect_density", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[0], 0, 4ull * numCells_);
+  // Extra scalar fields, up to three at a time through the temporary buffer
+  for (uint32_t k = 0; k < desc_.scalarCount; k += 3) {
+    const uint32_t n = std::min(3u, desc_.scalarCount - k);
+    runLevel("advect_scalars", 0, {k, n});
+    runner_.copy(buffers_[4], 0, buffers_[5], 4ull * k * numCells_, 4ull * n * numCells_);
+  }
 }
 
 void UniformGrid::prepareEmptySpace() {

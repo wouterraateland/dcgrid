@@ -36,6 +36,7 @@ fn hashOffset(l: u32) -> u32 { return params.hashTableOffset[l / 4u][l % 4u]; }
 
 fn densityAt(i: u32) -> f32 { return cellData[i]; }
 fn fluidityAt(i: u32) -> f32 { return cellData[FLUID + i]; }
+fn scalarAt(k: u32, i: u32) -> f32 { return cellData[SCALARS + k * NC + i]; }
 fn velocityAt(i: u32) -> vec3f {
   let b = VEL + 3u * i;
   return vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);

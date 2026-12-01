@@ -20,6 +20,27 @@ const R_SCENE: u32 = 1u;
 const R_FLOOR: u32 = 2u;
 const R_DEBUG: u32 = 3u;
 
+// What the raymarch sees at pos: the grid's sample, with the extra scalar fields drawn in color added
+// to the smoke's opacity and color
+fn renderSample(pos: vec3f) -> Aux {
+  var aux = sampleGrid(pos);
+  aux.tint = params.smokeColor.rgb;
+  if (params.renderScalars == 0u) { return aux; }
+  let base = select(max(aux.density, 0.0), aux.smoke, isWeather());
+  var opacity = 0.0;
+  var color = base * params.smokeColor.rgb;
+  for (var k = 0u; k < params.scalarCount; k++) {
+    if (((params.renderScalars >> k) & 1u) == 0u) { continue; }
+    let e = params.scalarColors[k].w * max(interpScalar(aux, k), 0.0);
+    opacity += e;
+    color += e * params.scalarColors[k].rgb;
+  }
+  aux.density += opacity;
+  if (isWeather()) { aux.smoke += opacity; }
+  if (base + opacity > 0.0) { aux.tint = color / (base + opacity); }
+  return aux;
+}
+
 fn safeDir(d: vec3f) -> vec3f {
   let s = select(vec3f(-1.0), vec3f(1.0), d >= vec3f(0.0));
   return select(d, s * 1e-7, abs(d) < vec3f(1e-7));
@@ -79,7 +100,7 @@ fn lightmarchChannel(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f, withFluid: 
       var dCurrent = stepSize;
       for (var i = 0u; i < params.shadowSamples && dCurrent < dFar && density < 5.0; i++) {
         pos += sunDir * stepSize;
-        let aux = sampleGrid(pos);
+        let aux = renderSample(pos);
         density += aux.density * params.dx * stepSize;
         dCurrent += stepSize;
       }
@@ -109,7 +130,7 @@ fn shadeWeather(aux: Aux, pos: vec3f, dir: vec3f, sunDir: vec3f, stepSize: f32, 
   mixColor(illumination, densityToAlpha(d.x, stepSize), color);
   mixColor(illumination * .2, densityToAlpha(d.y, stepSize), color);
   mixColor(illumination * vec3f(.2, .3, .45), densityToAlpha(d.w, stepSize), color);
-  mixColor(illumination * params.smokeColor.rgb, densityToAlpha(aux.smoke, stepSize), color);
+  mixColor(illumination * aux.tint, densityToAlpha(aux.smoke, stepSize), color);
 }
 
 fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
@@ -189,7 +210,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
         dCurrent = min(max(dCurrent * STEP_MULTIPLIER, dCurrent + stepLength), dMax);
         pos = origin + dir * dCurrent;
         let mid = (prevPos + pos) * .5;
-        let aux = sampleGrid(mid);
+        let aux = renderSample(mid);
         stepLength = .5 * f32(aux.scale);
         if (isWeather()) {
           shadeWeather(aux, mid, dir, sunDir, length(pos - prevPos), &color);
@@ -200,7 +221,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
             illumination *= cachedSunLight(mid);
           }
           illumination = params.ambient + illumination * ambientInv;
-          mixColor(illumination * params.smokeColor.rgb, sampleAlpha, &color);
+          mixColor(illumination * aux.tint, sampleAlpha, &color);
         }
       }
     }
@@ -281,7 +302,7 @@ fn cachedSunLight(pos: vec3f) -> f32 {
 @compute @workgroup_size(4, 4, 4)
 fn light_density(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= args.a || gid.y >= args.b || gid.z >= args.c) { return; }
-  let aux = sampleGrid((vec3f(gid) + .5) * f32(args.d));
+  let aux = renderSample((vec3f(gid) + .5) * f32(args.d));
   textureStore(densityOut, gid, vec4f(aux.density, 0.0, 0.0, 1.0));
 }
 

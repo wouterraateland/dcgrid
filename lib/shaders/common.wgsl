@@ -27,6 +27,14 @@ struct Params {
   faceType: array<vec4u, 2>,
   faceValue: array<vec4f, 6>,
   faceMapped: u32,
+  // Extra scalar fields: how many, the factor on each per step (dissipation), their inflow values per
+  // face, and per field a render color (rgb) with its opacity per unit (w); renderScalars has a bit per
+  // field with an opacity
+  scalarCount: u32,
+  renderScalars: u32,
+  scalarDecay: vec4f,
+  faceScalars: array<vec4f, 6>,
+  scalarColors: array<vec4f, 4>,
   // Weather extension: 0 or 1
   weather: u32,
   criterion: u32,
@@ -48,6 +56,8 @@ struct Params {
   movingSolidMask: u32,
   solidMotion: array<vec4f, 24>,
   sourceXform: array<vec4f, 12>,
+  // Per source: the field a scalar source adds to (0: density, 1 + i: extra scalar i)
+  sourceField: vec4u,
 }
 
 // Scene input (@group(2)): solid signed distances in meters (negative inside), source rates per
@@ -279,11 +289,12 @@ fn getCellFluidity(x: i32, y: i32, z: i32, scale: i32) -> f32 {
   return 1.0 - overlap;
 }
 
-// Source rates at the center of a cell: velocity (xyz) and density (w), summed over the sources
-// whose box holds it
-fn sourceAt(x: i32, y: i32, z: i32, scale: i32) -> vec4f {
+struct SourceRates { velocity: vec3f, density: f32, scalars: vec4f }
+
+// Source rates per second at the center of a cell, summed over the sources whose box holds it
+fn sourceAt(x: i32, y: i32, z: i32, scale: i32) -> SourceRates {
   let p = (vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale);
-  var r = vec4f(0.0);
+  var r = SourceRates(vec3f(0.0), 0.0, vec4f(0.0));
   for (var i = 0u; i < MAX_SOURCES; i++) {
     if (((params.sourceMask >> i) & 1u) == 0u) { continue; }
     var rows = array<vec4f, 3>(params.sourceXform[3u * i], params.sourceXform[3u * i + 1u], params.sourceXform[3u * i + 2u]);
@@ -291,9 +302,11 @@ fn sourceAt(x: i32, y: i32, z: i32, scale: i32) -> vec4f {
     if (any(local < vec3f(0.0)) || any(local > vec3f(1.0))) { continue; }
     let s = sampleSource(i, volumeCoords(local, sourceDims(i)));
     if (((params.sourceVelocityMask >> i) & 1u) != 0u) {
-      r += vec4f(s.xyz, 0.0);
+      r.velocity += s.xyz;
+    } else if (params.sourceField[i] == 0u) {
+      r.density += s.r;
     } else {
-      r.w += s.r;
+      r.scalars[params.sourceField[i] - 1u] += s.r;
     }
   }
   return r;
@@ -374,6 +387,17 @@ fn densityBndCond(q: f32, x: i32, y: i32, z: i32, scale: i32) -> f32 {
   }
 }
 
+// Extra scalar field k next to a cell (walls hold 0)
+fn scalarBndCond(q: f32, k: u32, x: i32, y: i32, z: i32, scale: i32) -> f32 {
+  let f = boundaryFace(x, y, z, scale);
+  if (f == 6u) { return q; }
+  switch (faceType(f)) {
+    case FACE_INFLOW: { return params.faceScalars[f][k]; }
+    case FACE_OUTFLOW, FACE_WIND: { return q; }
+    default: { return 0.0; }
+  }
+}
+
 // Sampling state shared by the raymarcher (MarchAux in raymarching.cuh).
 // ci[1] is +z, ci[2] is +y, ci[4] is +x.
 struct Aux {
@@ -385,6 +409,8 @@ struct Aux {
   // Weather scenes: (cloud + ice, ash, fire, rain) densities, and smoke from sources
   weather: vec4f,
   smoke: f32,
+  // Color of the smoke (the density and the extra scalar fields drawn in colors of their own)
+  tint: vec3f,
 }
 
 // Empty-space skipping: each grid module provides emptySpace(pos), the box (in finest cells)
@@ -415,6 +441,21 @@ fn interpFluidity(aux: Aux) -> f32 {
   var c: array<f32, 8>;
   for (var i = 0u; i < 8u; i++) { c[i] = fluidityAt(aux.ci[i]); }
   return trilerp(aux.fraction, c);
+}
+
+fn interpScalar(aux: Aux, k: u32) -> f32 {
+  var c: array<f32, 8>;
+  for (var i = 0u; i < 8u; i++) { c[i] = scalarAt(k, aux.ci[i]); }
+  return trilerp(aux.fraction, c);
+}
+
+// Opacity the extra scalar fields drawn in color add to a cell (empty-space bounds)
+fn scalarExtinction(i: u32) -> f32 {
+  var e = 0.0;
+  for (var k = 0u; k < params.scalarCount; k++) {
+    if (((params.renderScalars >> k) & 1u) != 0u) { e += params.scalarColors[k].w * abs(scalarAt(k, i)); }
+  }
+  return e;
 }
 
 fn interpVelocity(aux: Aux) -> vec3f {

@@ -12,7 +12,8 @@
         { "name": "TPRES", "size": "NC" }
       ]
     },
-    { "name": "W0", "size": "6 NC", "weather": true }
+    { "name": "W0", "size": "6 NC", "weather": true },
+    { "name": "SCALARS", "size": "SNC" }
   ],
   "apron": [{ "name": "APRON", "size": "216 M" }],
   "blockPos": [{ "name": "BLOCK_POS", "size": "4 M" }],

@@ -48,6 +48,9 @@ struct DCGridSimulation {
   virtual void placeSource(uint32_t, const DCGridPlacement&) {
     throw Unsupported("This backend has whole-domain sources only (dcgridSetSources)");
   }
+  virtual void setSourceField(uint32_t, uint32_t field) {
+    if (field != 0) throw Unsupported("This backend has no extra scalar fields");
+  }
   virtual void updateSolid(uint32_t, const uint32_t*, const DCGridHostVolume&) {
     throw Unsupported("This backend cannot update part of a solid");
   }

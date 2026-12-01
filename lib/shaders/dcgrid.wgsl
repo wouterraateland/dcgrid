@@ -312,8 +312,9 @@ fn apply_sources(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg
   let scale = 1 << c.level;
   let i = c.cellIndex;
   let s = sourceAt(c.pos.x, c.pos.y, c.pos.z, scale);
-  cellData[i] += params.dt * s.w;
-  setVelocity(i, velocityAt(i) + params.dt * s.xyz);
+  cellData[i] += params.dt * s.density;
+  setVelocity(i, velocityAt(i) + params.dt * s.velocity);
+  for (var k = 0u; k < params.scalarCount; k++) { cellData[SCALARS + k * NC + i] += params.dt * s.scalars[k]; }
 }
 
 @compute @workgroup_size(64)
@@ -343,6 +344,31 @@ fn advect_density(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
     q = advectDensity(back) * params.densityDecay;
   }
   cellData[TEMP + c.cellIndex] = q;
+}
+
+// Extra scalar fields args.a to args.a + args.b - 1 (at most 3) into the temporaries
+@compute @workgroup_size(64)
+fn advect_scalars(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  if (childIndex(c.subblockIndex) != NOT_FOUND) {
+    for (var f = 0u; f < args.b; f++) { cellData[TEMP + f * NC + c.cellIndex] = 0.0; }
+    return;
+  }
+  let scale = f32(1 << c.level);
+  let back = (vec3f(c.pos) + .5) * scale - velocityAt(c.cellIndex) * params.dt * params.rdx;
+  let s = initSample(back);
+  for (var f = 0u; f < args.b; f++) {
+    let k = args.a + f;
+    var q = 0.0;
+    if (s.wAcc >= 1e-6) {
+      for (var j = 0u; j < 8u; j++) {
+        let p = s.x0.xyz + cornerOffset(j);
+        q += scalarBndCond(scalarAt(k, s.i[j]), k, p.x, p.y, p.z, s.scale) * s.w[j];
+      }
+    }
+    cellData[TEMP + f * NC + c.cellIndex] = q * params.scalarDecay[k];
+  }
 }
 
 @compute @workgroup_size(64)
@@ -630,6 +656,9 @@ fn propagate_values(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) 
   if (isWeather()) {
     for (var f = 0u; f < W_FIELDS; f++) { wSet(f, c.cellIndex, prolongScalar(s, W0 + f * NC)); }
   }
+  for (var k = 0u; k < params.scalarCount; k++) {
+    cellData[SCALARS + k * NC + c.cellIndex] = prolongScalar(s, SCALARS + k * NC);
+  }
 }
 
 @compute @workgroup_size(64)
@@ -653,9 +682,9 @@ fn cellExtinction(i: u32) -> f32 {
   if (isWeather()) {
     return CLOUD_DENSITY_RATE * (max(wGet(W_CLOUD, i), 0.0) + max(wGet(W_ICE, i), 0.0)) +
       (SMOKE_DENSITY_RATE + FIRE_DENSITY_RATE) * max(wGet(W_ASH, i), 0.0) +
-      PRECIPITATION_DENSITY_RATE * max(wGet(W_RAIN, i), 0.0) + abs(cellData[i]);
+      PRECIPITATION_DENSITY_RATE * max(wGet(W_RAIN, i), 0.0) + abs(cellData[i]) + scalarExtinction(i);
   }
-  return abs(cellData[i]);
+  return abs(cellData[i]) + scalarExtinction(i);
 }
 
 var<workgroup> extinctionScratch: array<f32, 64>;

@@ -96,7 +96,8 @@ AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
   weatherInit_ = desc.weather;
   mip2_ = uint32_t(mipmapCells2d(size_[0], size_[2]));
   L_.emplace(nlohmann::json::parse(embeddedFile("dcgrid_layout.json")),
-             std::unordered_map<std::string, uint64_t>{{"M", M}, {"NC", M * BV}}, weather_);
+             std::unordered_map<std::string, uint64_t>{{"M", M}, {"NC", M * BV}, {"SNC", desc.scalarCount * M * BV}},
+             weather_);
   auto storage = [&](const char* buffer) { return storageBuffer(ctx, 4 * L_->words(buffer), buffer); };
   cellData_ = storage("cellData");
   surface_ = storageBuffer(ctx, 4 * (weather_ ? uint64_t(S_FIELDS) * mip2_ : 4), "surface");
@@ -228,6 +229,20 @@ void AdaptiveGrid::advectDensity() {
   run("advect_density", M_);
   copyFromTemp(L_->offset("DENSITY"), L_->size("DENSITY"));
   accumulate(uint32_t(L_->offset("DENSITY")));
+}
+
+void AdaptiveGrid::advectScalars() {
+  const uint32_t count = desc_.scalarCount;
+  if (count == 0) return;
+  ProfilePhase phase("advection");
+  const uint64_t NC = uint64_t(M_) * BV, first = L_->offset("SCALARS");
+  // Up to three fields at a time through the temporaries
+  for (uint32_t k = 0; k < count; k += 3) {
+    const uint32_t n = std::min(3u, count - k);
+    run("advect_scalars", M_, {k, n});
+    copyFromTemp(first + k * NC, n * NC);
+  }
+  for (uint32_t k = 0; k < count; k++) accumulate(uint32_t(first + k * NC));
 }
 
 void AdaptiveGrid::copyFromTemp(uint64_t offset, uint64_t words) {
@@ -419,6 +434,7 @@ void AdaptiveGrid::recordStep() {
   adaptTopology();
   project();
   advectDensity();
+  advectScalars();
 }
 
 void AdaptiveGrid::confineVorticity() {
@@ -462,6 +478,7 @@ void AdaptiveGrid::weatherStep() {
   accumulate(uint32_t(W0 + 5 * NC));
   run("apply_state_transitions", M);
   if (weatherSmoke_) advectDensity();
+  advectScalars();
 
   // Terrain::update
   phase.emplace("terrain surface");

@@ -11,11 +11,14 @@ const FIELD_VELOCITY: u32 = 1u;
 const FIELD_FLUIDITY: u32 = 2u;
 // Cell size in finest cells (1, 2, 4, ...)
 const FIELD_CELL_SIZE: u32 = 3u;
+// Extra scalar field i: FIELD_SCALAR_0 + i
+const FIELD_SCALAR_0: u32 = 4u;
 
 // args.a, b, c: target size; args.d: FIELD_*. Texels sample the domain at their centers.
 fn fieldValue(gid: vec3u) -> vec4f {
   let pos = (vec3f(gid) + .5) / vec3f(f32(args.a), f32(args.b), f32(args.c)) * domainSize();
   let aux = sampleGridMode(pos, true);
+  if (args.d >= FIELD_SCALAR_0) { return vec4f(interpScalar(aux, args.d - FIELD_SCALAR_0), 0.0, 0.0, 0.0); }
   switch (args.d) {
     case FIELD_VELOCITY: { return vec4f(interpVelocity(aux), 0.0); }
     case FIELD_FLUIDITY: { return vec4f(interpFluidity(aux), 0.0, 0.0, 0.0); }

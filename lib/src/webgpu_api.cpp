@@ -27,7 +27,7 @@ class WebGPUSimulation : public DCGridSimulation {
     ctx_.queue = queueRef_;
     ctx_.timestamps = wgpuDeviceHasFeature(device, WGPUFeatureName_TimestampQuery);
     if (wgpuDeviceGetLimits(device, &ctx_.limits) != WGPUStatus_Success) ctx_.limits = WGPU_LIMITS_INIT;
-    const uint32_t buffers = desc.grid == DCGRID_GRID_ADAPTIVE ? 9 : 5;
+    const uint32_t buffers = desc.grid == DCGRID_GRID_ADAPTIVE ? 9 : 6;
     const uint32_t available = ctx_.limits.maxStorageBuffersPerShaderStage;
     if (available != WGPU_LIMIT_U32_UNDEFINED && available > 0 && available < buffers)
       throw std::invalid_argument("The " + std::string(desc.grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform") +
@@ -62,6 +62,7 @@ class WebGPUSimulation : public DCGridSimulation {
   void placeSolid(uint32_t i, const DCGridSolid& s) override { sim_->placeSolid(i, s); }
   void setSource(uint32_t i, const DCGridHostVolume* v, const DCGridPlacement* p) override { sim_->setSource(i, v, p); }
   void placeSource(uint32_t i, const DCGridPlacement& p) override { sim_->placeSource(i, p); }
+  void setSourceField(uint32_t i, uint32_t field) override { sim_->setSourceField(i, field); }
   void updateSolid(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSolid(i, o, r); }
   void updateSource(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSource(i, o, r); }
   void setInflowMap(uint32_t face, const float* values) override { sim_->setInflowMap(face, values); }
@@ -110,7 +111,8 @@ DCGridResult dcgridCreateWebGPU(WGPUInstance instance, WGPUDevice device, const 
 
 DCGridResult dcgridSampleFieldWebGPU(DCGridSimulation* sim, DCGridField field, WGPUTexture target) {
   return guard([&] {
-    if (!target || field > DCGRID_FIELD_CELL_SIZE) throw std::invalid_argument("dcgridSampleFieldWebGPU needs a field and a texture");
+    if (!sim || !target || field >= DCGRID_FIELD_SCALAR_0 + sim->desc().scalarCount)
+      throw std::invalid_argument("dcgridSampleFieldWebGPU needs a field and a texture");
     if (!webgpu(sim).sim().sampleField(field, target)) throw NotReady("The field pipelines are compiling");
   });
 }

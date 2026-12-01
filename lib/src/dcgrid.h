@@ -45,6 +45,8 @@ class AdaptiveGrid : public FluidSimulation {
   void accumulate(std::optional<uint32_t> fieldOffset);
   void advectVelocity();
   void advectDensity();
+  /** Advects the extra scalar fields (DCGridDesc.scalarCount). */
+  void advectScalars();
   void project();
   /** Vorticity confinement (when its strength is above zero). */
   void confineVorticity();

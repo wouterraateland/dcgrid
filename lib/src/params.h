@@ -38,6 +38,8 @@ struct SceneFlags {
   uint32_t movingSolidMask = 0;
   std::array<float, 12 * DCGRID_MAX_SOLIDS> solidMotion{};
   std::array<float, 12 * DCGRID_MAX_SOURCES> sourceXform{};
+  /** Per source: the field a scalar source adds to (0: density, 1 + i: extra scalar i). */
+  std::array<uint32_t, DCGRID_MAX_SOURCES> sourceField{};
   /** Bit per face with an inflow map. */
   uint32_t faceMapped = 0;
 };

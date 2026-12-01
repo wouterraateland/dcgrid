@@ -35,6 +35,9 @@ void validateDesc(const DCGridDesc& d) {
   if (!(d.densityDissipation >= 0) || !std::isfinite(d.densityDissipation)) fail("Dissipation is zero or positive");
   if (!(d.vorticityConfinement >= 0) || !std::isfinite(d.vorticityConfinement))
     fail("Vorticity confinement is zero or positive");
+  if (d.scalarCount > DCGRID_MAX_SCALARS) fail("At most " + std::to_string(DCGRID_MAX_SCALARS) + " extra scalar fields");
+  for (const DCGridScalar& s : d.scalars)
+    if (!(s.dissipation >= 0) || !std::isfinite(s.dissipation)) fail("Dissipation is zero or positive");
   if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100) fail("At most 100 pressure iterations per level");
   if (d.extensions & ~uint32_t(DCGRID_EXTENSION_WEATHER)) fail("Unknown extension");
   if ((d.extensions & DCGRID_EXTENSION_WEATHER) && d.grid != DCGRID_GRID_ADAPTIVE)
@@ -46,11 +49,20 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
   const DCGridRenderSettings& r = view.settings;
   const DCGridCamera& c = view.camera;
   std::array<uint32_t, 8> faceType{};
-  std::array<float, 24> faceValue{};
+  std::array<float, 24> faceValue{}, faceScalars{};
   for (int f = 0; f < 6; f++) {
     faceType[f] = d.faces[f].type;
     for (int i = 0; i < 3; i++) faceValue[4 * f + i] = d.faces[f].velocity[i];
     faceValue[4 * f + 3] = d.faces[f].density;
+    for (int i = 0; i < DCGRID_MAX_SCALARS; i++) faceScalars[4 * f + i] = d.faces[f].scalars[i];
+  }
+  std::array<float, 4> scalarDecay{};
+  std::array<float, 4 * DCGRID_MAX_SCALARS> scalarColors{};
+  uint32_t renderScalars = 0;
+  for (uint32_t i = 0; i < DCGRID_MAX_SCALARS; i++) {
+    scalarDecay[i] = float(std::exp(-double(d.scalars[i].dissipation) * d.dt));
+    for (int c = 0; c < 4; c++) scalarColors[4 * i + c] = r.scalarColors[i][c];
+    if (i < d.scalarCount && r.scalarColors[i][3] > 0) renderScalars |= 1u << i;
   }
   const bool weather = d.extensions & DCGRID_EXTENSION_WEATHER;
   std::unordered_map<std::string, StructValue> values = {
@@ -84,6 +96,12 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"faceType", faceType},
       {"faceValue", faceValue},
       {"faceMapped", scene.faceMapped},
+      {"faceScalars", faceScalars},
+      {"scalarCount", d.scalarCount},
+      {"scalarDecay", scalarDecay},
+      {"scalarColors", scalarColors},
+      {"renderScalars", renderScalars},
+      {"sourceField", scene.sourceField},
       {"weather", weather},
       {"criterion", uint32_t(d.criterion)},
       {"focus", std::array<float, 4>{d.focus[0], d.focus[1], d.focus[2], d.focus[3]}},

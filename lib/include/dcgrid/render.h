@@ -53,6 +53,11 @@ typedef struct DCGridRenderSettings {
    */
   float domainPosition[3];
   float domainRotation[4];
+  /**
+   * Per extra scalar field: a color (rgb) and its opacity per unit of the field (w; like the density's
+   * 1 per unit). 0 leaves a field unseen, such as a temperature.
+   */
+  float scalarColors[DCGRID_MAX_SCALARS][4];
 } DCGridRenderSettings;
 
 void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);

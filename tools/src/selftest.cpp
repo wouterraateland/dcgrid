@@ -756,6 +756,58 @@ void testVorticityConfinement(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+void testScalars(const Device& gpu, DCGridGrid grid) {
+  std::printf("Extra scalar fields (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  DCGridSimulation* sim = smallSim(gpu, grid, 64, [](DCGridDesc& d) {
+    d.scalarCount = 2;
+    d.faces[DCGRID_FACE_POSITIVE_Y] = {DCGRID_FACE_INFLOW, {0, -100, 0}, 0, {0, .5f}};
+    d.faces[DCGRID_FACE_NEGATIVE_Y] = {DCGRID_FACE_OUTFLOW, {0, 0, 0}, 0};
+  });
+  // Scalar 0 from a source on the left, scalar 1 from one on the right
+  const std::vector<float> one(8, 1);
+  DCGridHostVolume v{{2, 2, 2}, 1, one.data()};
+  const DCGridPlacement left = box(1600, 3200, 3200, 1200), right = box(4800, 3200, 3200, 1200);
+  check(dcgridSetSource(sim, 0, &v, &left));
+  check(dcgridSetSource(sim, 1, &v, &right));
+  check(dcgridSetSourceField(sim, 0, 1));
+  check(dcgridSetSourceField(sim, 1, 2));
+  steps(gpu, sim, 3);
+  const uint32_t n = 32;
+  Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+  const auto a = sample(gpu, sim, DCGridField(DCGRID_FIELD_SCALAR_0), scalar, 1);
+  const auto b = sample(gpu, sim, DCGridField(DCGRID_FIELD_SCALAR_0 + 1), scalar, 1);
+  const auto rho = sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1);
+  auto at = [&](const std::vector<float>& f, float x, float y, float z) {
+    return f[(size_t(z / 6400 * n) * n + size_t(y / 6400 * n)) * n + size_t(x / 6400 * n)];
+  };
+  expect(at(a, 1600, 3200, 3200) > .5f && at(a, 4800, 3200, 3200) == 0, "scalar 0 comes from the left source only");
+  expect(at(b, 4800, 3200, 3200) > .5f && at(b, 1600, 3200, 3200) < .01f, "scalar 1 comes from the right source");
+  expect(total(rho) == 0, "the density stays empty");
+  expect(at(b, 3200, 6300, 3200) > .2f && at(a, 3200, 6300, 3200) == 0,
+         "the inflow face brings in its scalar 1 (" + std::to_string(at(b, 3200, 6300, 3200)) + ")");
+
+  // Dissipation per field
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  p.scalars[0].dissipation = 2;
+  check(dcgridSetStepParams(sim, &p));
+  const double before = total(a);
+  check(dcgridSetSource(sim, 0, nullptr, nullptr));
+  steps(gpu, sim, 2);
+  expect(total(sample(gpu, sim, DCGridField(DCGRID_FIELD_SCALAR_0), scalar, 1)) < before * .05,
+         "scalar 0 fades with its dissipation");
+
+  expect(dcgridSetSourceField(sim, 1, 3) == DCGRID_ERROR_INVALID_ARGUMENT, "a source field beyond the scalars is rejected");
+  expect(dcgridSampleFieldWebGPU(sim, DCGridField(DCGRID_FIELD_SCALAR_0 + 2), scalar.texture) == DCGRID_ERROR_INVALID_ARGUMENT,
+         "sampling a scalar beyond the count is rejected");
+  dcgridDestroy(sim);
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.scalarCount = DCGRID_MAX_SCALARS + 1;
+  expect(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim) == DCGRID_ERROR_INVALID_ARGUMENT,
+         "too many scalar fields are rejected");
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -799,6 +851,8 @@ int runSelfTest() {
     testDissipation(gpu, DCGRID_GRID_UNIFORM);
     testVorticityConfinement(gpu, DCGRID_GRID_ADAPTIVE);
     testVorticityConfinement(gpu, DCGRID_GRID_UNIFORM);
+    testScalars(gpu, DCGRID_GRID_ADAPTIVE);
+    testScalars(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
     testErrors(gpu);

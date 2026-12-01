@@ -77,6 +77,8 @@ class FluidSimulation {
   void placeSolid(uint32_t index, const DCGridSolid& solid);
   void setSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement);
   void placeSource(uint32_t index, const DCGridPlacement& placement);
+  /** The field a scalar source adds to (checked by the API layer). */
+  void setSourceField(uint32_t index, uint32_t field);
   /** Slots from textures the caller owns (referenced, not copied). */
   void setSolidTexture(uint32_t index, WGPUTexture sdf, const DCGridSolid* solid);
   void setSourceTexture(uint32_t index, WGPUTexture volume, const DCGridPlacement* placement);

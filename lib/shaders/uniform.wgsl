@@ -6,9 +6,12 @@
 @group(0) @binding(4) var<storage, read_write> pressure: array<f32>;
 // temp aliases: t_velocity [0, 3N), t_density [0, N), t_pressure [0, MIP), divergence [MIP, 2 MIP)
 @group(0) @binding(5) var<storage, read_write> temp: array<f32>;
+// Extra scalar fields, N floats each
+@group(0) @binding(6) var<storage, read_write> scalars: array<f32>;
 
 fn densityAt(i: u32) -> f32 { return density[i]; }
 fn fluidityAt(i: u32) -> f32 { return fluidity[i]; }
+fn scalarAt(k: u32, i: u32) -> f32 { return scalars[k * N + i]; }
 fn velocityAt(i: u32) -> vec3f { return vec3f(velocity[3u * i], velocity[3u * i + 1u], velocity[3u * i + 2u]); }
 
 fn idx3(x: i32, y: i32, z: i32) -> u32 { return u32((z * params.gy + y) * params.gx + x); }
@@ -110,8 +113,9 @@ fn apply_sources(@builtin(global_invocation_id) g: vec3u) {
   let p = vec3i(g);
   let i = idx3(p.x, p.y, p.z);
   let s = sourceAt(p.x, p.y, p.z, 1);
-  density[i] += params.dt * s.w;
-  let v = params.dt * s.xyz;
+  density[i] += params.dt * s.density;
+  for (var k = 0u; k < params.scalarCount; k++) { scalars[k * N + i] += params.dt * s.scalars[k]; }
+  let v = params.dt * s.velocity;
   velocity[3u * i] += v.x;
   velocity[3u * i + 1u] += v.y;
   velocity[3u * i + 2u] += v.z;
@@ -136,6 +140,27 @@ fn advect_density(@builtin(global_invocation_id) g: vec3u) {
   let idx = idx3(p.x, p.y, p.z);
   let back = vec3f(g) + .5 - velocityAt(idx) * params.dt * params.rdx;
   temp[idx] = advectDensity(back) * params.densityDecay;
+}
+
+// Extra scalar fields args.a to args.a + args.b - 1 (at most 3) into the temporary buffer
+@compute @workgroup_size(8, 8, 4)
+fn advect_scalars(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let idx = idx3(p.x, p.y, p.z);
+  let back = vec3f(g) + .5 - velocityAt(idx) * params.dt * params.rdx;
+  let s = initSample(back);
+  for (var f = 0u; f < args.b; f++) {
+    let k = args.a + f;
+    var q = 0.0;
+    if (s.wAcc >= 1e-6) {
+      for (var j = 0u; j < 8u; j++) {
+        let o = cornerOffset(j);
+        q += scalarBndCond(scalars[k * N + s.i[j]], k, s.x0 + o.x, s.y0 + o.y, s.z0 + o.z, 1) * s.w[j];
+      }
+    }
+    temp[f * N + idx] = q * params.scalarDecay[k];
+  }
 }
 
 @compute @workgroup_size(8, 8, 4)
@@ -393,7 +418,10 @@ fn brick_extinction(@builtin(global_invocation_id) g: vec3u) {
   var e = 0.0;
   for (var z = lo.z; z < hi.z; z++) {
     for (var y = lo.y; y < hi.y; y++) {
-      for (var x = lo.x; x < hi.x; x++) { e = max(e, abs(density[idx3(x, y, z)])); }
+      for (var x = lo.x; x < hi.x; x++) {
+        let i = idx3(x, y, z);
+        e = max(e, abs(density[i]) + scalarExtinction(i));
+      }
     }
   }
   temp[brickIdx(b)] = e;

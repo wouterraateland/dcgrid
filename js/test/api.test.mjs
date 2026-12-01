@@ -229,6 +229,47 @@ test("fades density and takes solver settings", async () => {
   sim.destroy();
 });
 
+test("emits and renders two colored smokes", async () => {
+  const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1, scalarCount: 2 });
+  const renderer = sim.createRenderer();
+  await sim.whenReady();
+  await renderer.whenReady();
+  const cube = { size: [2, 2, 2], data: new Float32Array(8).fill(0.2) };
+  sim.setSource(0, cube, { center: [1600, 3200, 3200], size: [1600, 1600, 1600] }, "scalar0");
+  sim.setSource(1, cube, { center: [4800, 3200, 3200], size: [1600, 1600, 1600] }, "scalar1");
+  assert.throws(() => sim.setSource(2, cube, undefined, "scalar2"), (e) => e.code === "invalid_argument");
+  for (let i = 0; i < 5; i++) sim.step();
+  await sim.idle();
+  const scalar = volumeTexture(32, "r32float");
+  const at = (v, x) => v[(16 * 32 + 16) * 32 + Math.floor(x / 200)];
+  await sim.sampleField("scalar0", scalar);
+  const a = await readVolume(scalar, 1);
+  await sim.sampleField("scalar1", scalar);
+  const b = await readVolume(scalar, 1);
+  assert.ok(at(a, 1600) > 0.5 && at(a, 4800) === 0 && at(b, 4800) > 0.5 && at(b, 1600) === 0, "each field from its source");
+
+  const W = 160, H = 90;
+  const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+  const settings = { ...dcgrid.defaults().render, solids: false, scalarColors: [[1, 0, 0, 1], [0, 0, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0]] };
+  renderer.render(orbitCamera({ target: [3200, 3200, 3200], distance: 12000, yaw: 0, pitch: 0 }), settings, target);
+  const buffer = device.createBuffer({ size: 768 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [W, H]);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const px = new Uint8Array(buffer.getMappedRange());
+  let red = 0, blue = 0;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const [r, , bl, alpha] = px.subarray(y * 768 + 4 * x, y * 768 + 4 * x + 4);
+      if (alpha > 64 && r > 2 * bl + 10) red++;
+      if (alpha > 64 && bl > 2 * r + 10) blue++;
+    }
+  assert.ok(red > 100 && blue > 100, `red and blue smoke in the image (${red} and ${blue} pixels)`);
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("takes volumes from GPU textures and updates regions", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
   await sim.whenReady();

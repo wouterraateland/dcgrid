@@ -25,6 +25,6 @@ class UniformGrid : public FluidSimulation {
   int gx_, gy_, gz_;
   uint32_t numCells_, numMipCells_;
   int mipmapLevels_;
-  /** density, velocity, fluidity, pressure, temporary */
+  /** density, velocity, fluidity, pressure, temporary, extra scalar fields */
   std::vector<Buffer> buffers_;
 };

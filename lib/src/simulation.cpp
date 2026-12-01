@@ -257,6 +257,7 @@ void FluidSimulation::setStepParams(const DCGridStepParams& p) {
   std::copy(p.faces, p.faces + 6, d.faces);
   std::copy(p.wind, p.wind + 2, d.weather.wind);
   d.vorticityConfinement = p.vorticityConfinement;
+  std::copy(p.scalars, p.scalars + DCGRID_MAX_SCALARS, d.scalars);
   d.weather.emitHeat = p.emitHeat;
   d.weather.emitRelativeHumidity = p.emitRelativeHumidity;
   d.pressureSmoothing = p.pressureSmoothing;
@@ -380,8 +381,11 @@ void FluidSimulation::storeSource(uint32_t index, const DCGridHostVolume* volume
   } else {
     flags_.sourceMask &= ~(1u << index);
     flags_.sourceVelocityMask &= ~(1u << index);
+    flags_.sourceField[index] = 0;
   }
 }
+
+void FluidSimulation::setSourceField(uint32_t index, uint32_t field) { flags_.sourceField[index] = field; }
 
 void FluidSimulation::setSolid(uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid) {
   if (sdf) validateVolume(*sdf, false);

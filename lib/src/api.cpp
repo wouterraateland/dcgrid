@@ -111,6 +111,7 @@ void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
   std::copy(d.faces, d.faces + 6, p->faces);
   std::copy(d.weather.wind, d.weather.wind + 2, p->wind);
   p->vorticityConfinement = d.vorticityConfinement;
+  std::copy(d.scalars, d.scalars + DCGRID_MAX_SCALARS, p->scalars);
   p->emitHeat = d.weather.emitHeat;
   p->emitRelativeHumidity = d.weather.emitRelativeHumidity;
   p->pressureSmoothing = d.pressureSmoothing;
@@ -162,6 +163,17 @@ DCGridResult dcgridSetSource(DCGridSimulation* sim, uint32_t index, const DCGrid
     if (index >= DCGRID_MAX_SOURCES) throw std::invalid_argument("Sources are numbered 0 to " + std::to_string(DCGRID_MAX_SOURCES - 1));
     if (placement) validatePlacement(*placement);
     sim->setSource(index, volume, placement);
+  });
+}
+
+DCGridResult dcgridSetSourceField(DCGridSimulation* sim, uint32_t index, uint32_t field) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    if (index >= DCGRID_MAX_SOURCES) throw std::invalid_argument("Sources are numbered 0 to " + std::to_string(DCGRID_MAX_SOURCES - 1));
+    if (field > sim->desc().scalarCount)
+      throw std::invalid_argument("Source fields are 0 (density) to " + std::to_string(sim->desc().scalarCount) +
+                                  " (the extra scalar fields)");
+    sim->setSourceField(index, field);
   });
 }
 

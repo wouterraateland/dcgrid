@@ -31,6 +31,15 @@ export interface Face {
   velocity?: Vec3;
   /** Inflow density. */
   density?: number;
+  /** Inflow values of the extra scalar fields (SimulationDesc.scalarCount). */
+  scalars?: number[];
+}
+
+/** Extra scalar fields (SimulationDesc.scalarCount). */
+export const MAX_SCALARS = 4;
+export interface ScalarSettings {
+  /** Fraction that fades per second, as densityDissipation. */
+  dissipation: number;
 }
 
 /** What the adaptive grid refines towards: a fixed focus point, vorticity, or smoke density. */
@@ -80,6 +89,14 @@ export interface SimulationDesc {
    * smooths out, especially in coarse adaptive regions.
    */
   vorticityConfinement?: number;
+  /**
+   * Extra scalar fields advected besides the density (0 to MAX_SCALARS; fixed at creation): several
+   * smokes, a dye, a temperature. Scalar sources add to them (setSource's `field`), inflow faces bring
+   * them in (Face.scalars), walls hold 0. The renderer draws each in a color of its own
+   * (RenderSettings.scalarColors); sampleField exports them ("scalar0" and on).
+   */
+  scalarCount?: number;
+  scalars?: Partial<ScalarSettings>[];
 }
 
 /** Settings that may change between steps. */
@@ -97,6 +114,8 @@ export interface StepParams {
   pressureCoarseSmoothing: number;
   densityDissipation: number;
   vorticityConfinement: number;
+  /** Per extra scalar field (MAX_SCALARS entries); setStepParams takes partial ones. */
+  scalars: ScalarSettings[];
 }
 
 /**
@@ -147,8 +166,12 @@ export interface TerrainMap {
   heat?: Float32Array;
 }
 
-export type Field = "density" | "velocity" | "fluidity" | "cell_size";
-const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size"];
+/** Extra scalar field i (below SimulationDesc.scalarCount). */
+export type ScalarField = "scalar0" | "scalar1" | "scalar2" | "scalar3";
+export type Field = "density" | "velocity" | "fluidity" | "cell_size" | ScalarField;
+const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size", "scalar0", "scalar1", "scalar2", "scalar3"];
+/** What a scalar source adds to. */
+export type SourceField = "density" | ScalarField;
 
 export interface Stats {
   grid: "adaptive" | "uniform";
@@ -203,6 +226,11 @@ export interface RenderSettings {
    */
   domainPosition: Vec3;
   domainRotation: [number, number, number, number];
+  /**
+   * Per extra scalar field (MAX_SCALARS entries): a color (rgb) and its opacity per unit of the field
+   * (like the density's 1 per unit). Opacity 0 leaves a field unseen, such as a temperature.
+   */
+  scalarColors: [number, number, number, number][];
 }
 
 export interface SceneInfo {
@@ -597,10 +625,15 @@ export class Simulation {
   /**
    * Source `index` (below MAX_SOURCES), added every step: density per second (scalar volume) or
    * velocity in m/s² (vector volume) filling `placement` (by default the whole domain); null removes it.
+   * A scalar source adds to `field`: the density, or an extra scalar field.
    * A 3D GPUTexture of yours is referenced instead: r16float or r32float for density, rgba16float or
    * rgba32float for velocity (32-bit formats need the float32-filterable feature).
    */
-  setSource(index: number, volume: Volume | GPUTexture | null, placement?: Placement): void {
+  setSource(index: number, volume: Volume | GPUTexture | null, placement?: Placement, field: SourceField = "density"): void {
+    const f = field === "density" ? 0 : field.startsWith("scalar") ? FIELDS.indexOf(field) - 3 : -1;
+    if (f < 0) throw new DCGridError(`Unknown source field "${field}"`, "invalid_argument");
+    // The field first (checked against the scalar fields), so a bad one leaves the slot as it was
+    if (volume) this.dcgrid.check(this.m._dcgridSetSourceField(this.ptr, index, f));
     this.setSlot(0, index, volume, placement);
   }
 

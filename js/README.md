@@ -45,7 +45,8 @@ await sim.whenReady();
 
 - **Faces**: each of `-x`, `+x`, `-y`, `+y`, `-z`, `+z` is `no_slip` (default), `free_slip`, `inflow` or `outflow`. Inflow faces take a uniform velocity and density, or a value per cell with `sim.setInflowMap(face, Float32Array)`.
 - **Solids**: up to 8 slots, `sim.setSolid(index, { size, data }, solid)`, each a signed distance in meters (negative inside); they combine as their union. A solid's placement can carry a rigid motion (`velocity` in m/s, `angularVelocity` in rad/s about its center) that pushes the fluid; you move the solid with `placeSolid` as it goes. `sim.setSolids(volume)` sets slot 0 over the whole domain and clears the others.
-- **Sources**: up to 4 slots, `sim.setSource(index, volume, placement)`, density per second (scalar volume) or velocity in m/s² (vector volume) added every step. `sim.setSources(density, velocity)` sets slots 0 and 1 over the whole domain.
+- **Sources**: up to 4 slots, `sim.setSource(index, volume, placement, field?)`, density per second (scalar volume) or velocity in m/s² (vector volume) added every step. A scalar source adds to `field`: `"density"` (the default) or an extra scalar field (`"scalar0"` and on). `sim.setSources(density, velocity)` sets slots 0 and 1 over the whole domain.
+- **Extra scalar fields**: `scalarCount` in the description (up to 4) adds fields advected with the flow besides the density: several colored smokes, a dye, a temperature. Each has a `dissipation` (`scalars` in the description and step parameters), an inflow value per face (`Face.scalars`), and a render color with an opacity per unit (`RenderSettings.scalarColors`; opacity 0 leaves it unseen).
 
 Volumes have any resolution, x fastest, with voxels on the corners of their box. A placement `{ center, size, rotation }` puts the box in the domain (meters, rotated about its center by a quaternion); without one it spans the domain. `sim.placeSolid(index, solid)` and `sim.placeSource(index, placement)` move a volume without uploading it again, and `sim.updateSolid(index, offset, region)` and `sim.updateSource(...)` overwrite part of one.
 
@@ -65,7 +66,7 @@ These settings go in the description and can change between steps with `sim.setS
 
 ## Output
 
-- `await sim.sampleField("density" | "velocity" | "fluidity" | "cell_size", texture)` resamples a field into a 3D `GPUTexture` (`r32float`, `rgba16float` or `rgba32float` with `STORAGE_BINDING`) for your own renderer.
+- `await sim.sampleField("density" | "velocity" | "fluidity" | "cell_size" | "scalar0" | ..., texture)` resamples a field into a 3D `GPUTexture` (`r32float`, `rgba16float` or `rgba32float` with `STORAGE_BINDING`) for your own renderer.
 - `sim.createRenderer()` is the optional raymarcher of the demo. `renderer.render(camera, settings, context, { scale })` draws into a canvas over `settings.backgroundColor`, raymarching at `scale` times the canvas size. `renderer.render(camera, settings, texture)` writes into an `rgba8unorm` texture with `STORAGE_BINDING` instead, with alpha for your own compositing. Renders are asynchronous: skip a frame while `renderer.busy`.
 - Cameras: `orbitCamera({ target, distance, yaw, pitch }, { fov })` builds the `Camera` the renderer takes, and `sceneOrbit(scene.view)` frames a preset scene.
 - Placing the domain in your world: `settings.domainPosition` (meters, the domain's origin corner) and `settings.domainRotation` (a quaternion about that corner) take the camera in world coordinates. The simulation stays in domain coordinates, with y up.
@@ -76,7 +77,7 @@ Nothing blocks. `create` and `reset` return at once; `whenReady()` resolves once
 
 `dcgrid.wasm` is loaded from next to `dcgrid.mjs` (bundlers that handle `new URL(..., import.meta.url)` pick it up; Vite needs `optimizeDeps.exclude: ["dcgrid"]`, see [the example's config](../examples/basic/vite.config.ts)). `DCGrid.load({ wasm })` takes another URL or the bytes.
 
-The adaptive grid binds 9 storage buffers per shader stage and the uniform grid 5, above WebGPU's default of 8 for the adaptive grid; `DCGrid.requestDevice(adapter?)` and `DCGrid.requiredLimits(adapter)` request what the adapter allows.
+The adaptive grid binds 9 storage buffers per shader stage and the uniform grid 6, above WebGPU's default of 8 for the adaptive grid; `DCGrid.requestDevice(adapter?)` and `DCGrid.requiredLimits(adapter)` request what the adapter allows.
 
 ## Building
 
