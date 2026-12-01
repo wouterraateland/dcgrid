@@ -1,5 +1,9 @@
 # DCGrid
 
+![Clouds forming over mountains, rendered by the library (left), and the same moment in the resolution view (right): checkerboards show the adaptive grid's cell size, fine around the terrain and the clouds and coarse elsewhere](docs/images/clouds-over-mountains.png)
+
+*The "Clouds over mountains" preset after 300 steps: the render (left) and the resolution view (right), where each checkerboard square is one grid cell. The grid refines where the flow needs it. [Try it in the browser](https://dcgrid.vercel.app).*
+
 DCGrid is an adaptive grid structure for memory-constrained fluid simulation on the GPU. This repository turns it into one library for the browser and native code:
 
 - `lib/`: **libdcgrid**, a C API ([include/dcgrid/dcgrid.h](lib/include/dcgrid/dcgrid.h)) with a WebGPU backend in C++ on `webgpu.h`, and an optional render module. It takes a device from the caller and never blocks. The WGSL shaders, the preset scenes and the buffer layout live here too.
