@@ -47,10 +47,6 @@ fn rayDomainIntersections(o: vec3f, dirInv: vec3f) -> vec2f {
   return vec2f(max(max(t1.x, t1.y), t1.z), min(min(t2.x, t2.y), t2.z));
 }
 
-fn lightmarch(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f) -> f32 {
-  return lightmarchChannel(origin, sunDir, sunDirInv, params.renderChannel == CH_FLUID);
-}
-
 fn lightmarchChannel(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f, withFluid: bool) -> f32 {
   var lightTransport = 1.0;
 
@@ -212,7 +208,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
 
   if (renderable == R_SCENE && isWeather()) {
     var light = params.sunColor.rgb * max(0.0, dot(terrainNormal(pos), sunDir));
-    if (params.renderShadows != 0u) { light *= lightmarch(pos, sunDir, sunDirInv); }
+    if (params.renderShadows != 0u) { light *= lightmarchSurface(pos, sunDir, sunDirInv); }
     light = params.ambientColor.rgb + (1.0 - params.ambient) * light;
     mixColor(light * terrainColor(pos), 1.0 - backgroundAlpha, &color);
     renderable = R_NONE;
@@ -221,7 +217,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   if (renderable == R_SCENE) {
     illumination = max(0.0, dot(sceneNormal(pos), sunDir));
     if (params.renderShadows != 0u) {
-      illumination *= lightmarch(pos, sunDir, sunDirInv);
+      illumination *= lightmarchSurface(pos, sunDir, sunDirInv);
     }
     illumination = params.ambient + illumination * ambientInv;
     var sceneColor = params.sceneColor.rgb;
@@ -237,7 +233,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
     pos.y = 0.0;
     illumination = floorIllumination;
     if (params.renderShadows != 0u) {
-      illumination *= lightmarch(pos, sunDir, sunDirInv);
+      illumination *= lightmarchSurface(pos, sunDir, sunDirInv);
     }
     illumination = params.ambient + illumination * ambientInv;
     // Checkerboard pattern
@@ -282,41 +278,62 @@ fn light_density(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(densityOut, gid, vec4f(aux.density, 0.0, 0.0, 1.0));
 }
 
-// lightmarchChannel with the fluid part read from densityTex
-fn lightmarchCached(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f) -> f32 {
-  var lightTransport = lightmarchChannel(origin, sunDir, sunDirInv, false);
-  if (lightTransport <= 0.0) { return 0.0; }
+// Sun ray through the domain for the cached shadow marches: start, step and step count as in
+// lightmarchChannel (end = 0 if the ray misses the domain)
+struct SunRay { pos: vec3f, step: f32, end: f32 }
+
+fn sunRay(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f) -> SunRay {
   let nf = rayDomainIntersections(origin, sunDirInv);
-  var dNear = nf.x;
-  var dFar = nf.y;
-  if (dNear < dFar && dFar > 0.0) {
-    var pos = origin;
-    if (dNear > 0.0) {
-      pos += sunDir * dNear;
-      dFar -= dNear;
-    }
-    let invSize = 1.0 / vec3f(f32(params.gx), f32(params.gy), f32(params.gz));
-    let stepSize = max(dFar / f32(params.shadowSamples), 1e-1);
-    var density = 0.0;
-    var dCurrent = stepSize;
-    for (var i = 0u; i < params.shadowSamples && dCurrent < dFar && density < 5.0; i++) {
-      pos += sunDir * stepSize;
-      density += textureSampleLevel(densityTex, densitySampler, pos * invSize, 0.0).r * params.dx * stepSize;
-      dCurrent += stepSize;
-    }
-    lightTransport *= exp(-density);
-  }
-  return lightTransport;
+  if (!(nf.x < nf.y && nf.y > 0.0)) { return SunRay(origin, 1.0, 0.0); }
+  let dNear = max(nf.x, 0.0);
+  let length = nf.y - dNear;
+  return SunRay(origin + sunDir * dNear, max(length / f32(params.shadowSamples), 1e-1), length);
 }
 
-// Needs light_density first
+fn invDomainSize() -> vec3f { return 1.0 / vec3f(f32(params.gx), f32(params.gy), f32(params.gz)); }
+
+// lightmarchChannel with the fluid part read from densityTex (light_volume)
+fn lightmarchCached(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f) -> f32 {
+  let solid = lightmarchChannel(origin, sunDir, sunDirInv, false);
+  if (solid <= 0.0) { return 0.0; }
+  let r = sunRay(origin, sunDir, sunDirInv);
+  var pos = r.pos;
+  var density = 0.0;
+  var dCurrent = r.step;
+  for (var i = 0u; i < params.shadowSamples && dCurrent < r.end && density < 5.0; i++) {
+    pos += sunDir * r.step;
+    density += textureSampleLevel(densityTex, densitySampler, pos * invDomainSize(), 0.0).r * params.dx * r.step;
+    dCurrent += r.step;
+  }
+  return solid * exp(-density);
+}
+
+// lightmarch for surfaces in render: the solid soft shadow is marched exactly, the fluid part is
+// read from the density the light volume keeps in its green channel instead of sampling the grid
+fn lightmarchSurface(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f) -> f32 {
+  let solid = lightmarchChannel(origin, sunDir, sunDirInv, false);
+  if (solid <= 0.0 || params.renderChannel != CH_FLUID) { return solid; }
+  let r = sunRay(origin, sunDir, sunDirInv);
+  var pos = r.pos;
+  var density = 0.0;
+  var dCurrent = r.step;
+  for (var i = 0u; i < params.shadowSamples && dCurrent < r.end && density < 5.0; i++) {
+    pos += sunDir * r.step;
+    density += textureSampleLevel(lightTex, lightSampler, pos * invDomainSize(), 0.0).g * params.dx * r.step;
+    dCurrent += r.step;
+  }
+  return solid * exp(-density);
+}
+
+// Needs light_density first. Red: sun transmittance; green: the voxel's density, for
+// lightmarchSurface.
 @compute @workgroup_size(4, 4, 4)
 fn light_volume(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= args.a || gid.y >= args.b || gid.z >= args.c) { return; }
   let pos = (vec3f(gid) + .5) * f32(args.d);
   let sunDir = params.sunDir.xyz;
   let t = lightmarchCached(pos, sunDir, 1.0 / safeDir(sunDir));
-  textureStore(lightOut, gid, vec4f(t, 0.0, 0.0, 1.0));
+  textureStore(lightOut, gid, vec4f(t, textureLoad(densityTex, gid, 0).r, 0.0, 1.0));
 }
 
 @compute @workgroup_size(8, 8)

@@ -1,6 +1,6 @@
 # DCGrid performance profile (Vulkan port, Apple M1)
 
-What every algorithm in the simulation and renderer costs, measured per kernel with GPU timestamps, and where the time could be won back. The measurements in the sections below were taken before any optimization; the profiling lives in `dcgrid --benchmark --profile`. Three optimizations have since been implemented: see [Implemented optimizations](#implemented-optimizations).
+What every algorithm in the simulation and renderer costs, measured per kernel with GPU timestamps, and where the time could be won back. The measurements in the sections below were taken before any optimization; the profiling lives in `dcgrid --benchmark --profile`. Four optimizations have since been implemented: see [Implemented optimizations](#implemented-optimizations).
 
 ## Setup
 
@@ -159,7 +159,7 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
    - **(c) Sweep instead of marching:** each voxel takes its upstream neighbour's transmittance along the sun direction (one dispatch per slice, or a few passes with shared memory) instead of 32 samples, which makes the cost O(voxels) instead of O(voxels × 32).
    - **Expected gain:** (a) alone removes most of the 37–78 ms. (a), (b) and (c) together bring it under 5 ms, about 20–25% of a Sphere DCGrid iteration and about 10% of a Clouds iteration.
    - **Risk:** low. (b) delays shadows by a few steps.
-3. **Shade terrain and solids with the cached light volume instead of a full `lightmarch`.** Today every pixel that hits terrain or the sphere runs 100 SDF iterations and 32 grid samples. Look up `cachedSunLight` plus the static shadow channel from item 2(a).
+3. **Shade terrain and solids with the cached light volume instead of a full `lightmarch`.** *Implemented, keeping the exact solid soft shadow and taking only the cloud or smoke part from the cache: −25% raymarch on Clouds. See [Implemented optimizations](#implemented-optimizations).* Today every pixel that hits terrain or the sphere runs 100 SDF iterations and 32 grid samples. Look up `cachedSunLight` plus the static shadow channel from item 2(a).
    - **Expected gain:** most of the 85–95 ms that the shadow-off variant saves on Clouds, and 4–6 ms on Sphere.
    - **Risk:** low. Shadows become softer at the light-volume resolution, which could be offset by sampling the static term at higher resolution.
 4. **Cheaper `sampleGrid` along a ray.**
@@ -212,11 +212,10 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
 
 ## Suggested order
 
-1. ~~Light-volume changes (item 2)~~ and ~~empty-space skipping (item 1)~~ (done).
-2. Terrain or solid shadows from the cache (item 3): simple and low risk, worth about 25–30% of a Clouds render (304 ms with shadows against 213 ms without).
-3. Cheaper samples where there is smoke: what remains of the raymarch is marching through occupied space (see the empty-space section). Options are an alpha-based emptiness threshold, a longer step in faint smoke, and cheaper shading per sample (item 4).
-4. The rest of item 7 (persistent staging buffers, `selectBest` off the recording path; two steps in flight is done) and the weather and advection cleanups (items 9–12): about 10–20% of a step at low risk.
-5. Solver work (item 8), with a divergence check.
+1. ~~Light-volume changes (item 2)~~, ~~empty-space skipping (item 1)~~ and ~~terrain or solid shadows from the cache (item 3)~~ (done).
+2. Cheaper samples where there is smoke: what remains of the raymarch is marching through occupied space (see the empty-space section). Options are an alpha-based emptiness threshold, a longer step in faint smoke, and cheaper shading per sample (item 4).
+3. The rest of item 7 (persistent staging buffers, `selectBest` off the recording path; two steps in flight is done) and the weather and advection cleanups (items 9–12): about 10–20% of a step at low risk.
+4. Solver work (item 8), with a divergence check.
 
 ## Implemented optimizations
 
@@ -295,9 +294,28 @@ The remaining cost is rays through smoke. On the GPU, neighbouring pixels execut
 
 - **Alpha-based empty threshold:** skip a box when the most alpha it could add stays under half a display step. On Sphere DCGrid this would treat the faint haze as empty. It changes the image slightly, so it needs a visual check.
 - **Longer steps in faint smoke.**
-- **Terrain shadows from the cache (item 3):** about 90 ms on Clouds.
 
 The ideas in item 4 do not look promising. Passing the block found by the empty-space lookup into `sampleGrid` to skip its hash walk was tried and measured no gain (75 → 80 ms, within noise), so it was dropped.
+
+### Surface shadows from the light volume (item 3)
+
+Terrain, the sphere and the floor were shadowed by a full `lightmarch` per pixel. That is the 100-iteration solid soft-shadow march plus 32 `sampleGrid` calls through the clouds or smoke. Now:
+
+- The solid soft shadow is still marched exactly, so terrain and sphere shadows keep their shape.
+- The fluid part marches the same 32 steps through the light volume's density with hardware filtering. `light_volume` now also stores each voxel's density in the light texture's green channel, which `render` already samples, so no new bindings are needed in either port.
+- Shading reads the density instead of the finished transmittance in the red channel, because that transmittance is 0 inside the terrain and would darken surfaces through trilinear filtering.
+
+Raymarch time on the same state, alternating old and new in one process (120 steps, medians of 7):
+
+| | Old | New |
+|---|---:|---:|
+| Clouds DCGrid | 269 ms | 203 ms (−25%) |
+| Sphere DCGrid | 112 ms | 103 ms (−8%) |
+| Sphere uniform 128 | 20.5 ms | 19.7 ms (noise) |
+
+**Image check:** the mean difference is under 0.2/255. On Clouds, 0.2% of pixels differ by more than 8/255, up to 37/255. Those pixels lie only on the edges of cloud shadows on the terrain and floor, which are slightly softer because the cloud density now comes at light-volume resolution (8 cells per voxel on Clouds). Sphere: 0.006% of pixels differ by more than 8/255.
+
+In a later run, Clouds rendered with shadows in the same time as without (raymarch 215 ms against 231 ms, within noise). The full Clouds render is now 255 ms, down from 472–530 ms before any change.
 
 ### Effect on the app
 
@@ -309,7 +327,7 @@ The time per iteration (step plus render) is now roughly:
 
 With empty-space skipping as well, using the 120-step A/B results:
 
-- Clouds: about 490 → 390 ms
+- Clouds: about 490 → 390 ms, and about 330 ms with surface shadows from the light volume
 - Uniform: about 65 → 50 ms
 - Sphere DCGrid: about 135 ms, unchanged once the smoke has spread
 
