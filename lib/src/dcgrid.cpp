@@ -12,21 +12,9 @@
 namespace {
 constexpr uint32_t BW = 4;
 constexpr uint32_t BV = 64;
-constexpr uint32_t AV = 216;
 constexpr uint32_t NOT_FOUND = 0xffffffffu;
 
 uint32_t iDivUp(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
-
-const std::vector<std::string> PLAIN_ENTRY_POINTS = {
-    "init_apron_indices", "activate_level", "refresh_apron_indices", "advect_velocity", "advect_density",
-    "calc_divergence", "apply_pressure", "jacobi", "prolongate", "accumulate", "calc_subblock_scores",
-    "accumulate_subblock_scores", "propagate_values", "fill_hash", "calc_vorticity",
-    // weather.wgsl
-    "apply_emission", "apply_buoyancy", "apply_vorticity", "advect_quantities", "calc_precipitation_transport",
-    "apply_precipitation_transport", "apply_state_transitions", "gather_slice", "surface_advect", "surface_flush",
-    "surface_diffuse", "surface_state", "surface_mip", "render", "light_density", "light_volume",
-    "block_extinction", "block_extinction_apron", "block_extinction_up"};
-const std::vector<std::string> ATOMIC_ENTRY_POINTS = {"refine_subblocks", "refill_hash_table", "move_blocks"};
 
 /**
  * Indices in [start, start + count) whose score passes `valid`, the best `k` of them in order
@@ -47,15 +35,11 @@ std::vector<uint32_t> selectBest(const std::vector<float>& scores, uint32_t star
   return idx;
 }
 
-std::vector<VkDescriptorType> bindingTypes() {
-  std::vector<VkDescriptorType> types = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-  types.insert(types.end(), 9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  return types;
-}
 }  // namespace
 
-DCGridSimulation::DCGridSimulation(const SimParams& params, uint32_t maxNumBlocks)
-    : FluidSimulation(params, bindingTypes()), size_{params.gx, params.gy, params.gz} {
+DCGridSimulation::DCGridSimulation(const GpuContext& ctx, const RenderLayouts& layouts, const SimParams& params,
+                                   uint32_t maxNumBlocks)
+    : FluidSimulation(ctx, layouts, params, 9), size_{params.gx, params.gy, params.gz} {
   const int minDim = std::min({size_[0], size_[1], size_[2]});
   int cellSize = 2;
   int levels = 1;
@@ -110,52 +94,66 @@ DCGridSimulation::DCGridSimulation(const SimParams& params, uint32_t maxNumBlock
   const uint64_t M = M_;
   weather_ = SCENES[params.scene].weather;
   mip2_ = uint32_t(mipmapCells2d(params.gx, params.gz));
-  // 8 floats per cell, plus 6 weather fields in weather scenes
-  cellData_ = storageBuffer(4 * (weather_ ? 14 : 8) * M * BV);
-  surface_ = storageBuffer(4 * (weather_ ? uint64_t(S_FIELDS) * mip2_ : 4));
-  apron_ = storageBuffer(4 * M * AV);
-  blockPos_ = storageBuffer(4 * 4 * M);
-  links_ = storageBuffer(4 * 10 * M);
-  hash_ = storageBuffer(4 * 8 * M);
-  meta_ = storageBuffer(4 * (8 + M));
-  scores_ = storageBuffer(4 * 9 * M);
-  work_ = storageBuffer(4 * 10 * M);
+  L_.emplace(nlohmann::json::parse(embeddedFile("dcgrid_layout.json")),
+             std::unordered_map<std::string, uint64_t>{{"M", M}, {"NC", M * BV}}, weather_.has_value());
+  auto storage = [&](const char* buffer) { return storageBuffer(ctx, 4 * L_->words(buffer), buffer); };
+  cellData_ = storage("cellData");
+  surface_ = storageBuffer(ctx, 4 * (weather_ ? uint64_t(S_FIELDS) * mip2_ : 4), "surface");
+  apron_ = storage("apron");
+  blockPos_ = storage("blockPos");
+  links_ = storage("links");
+  hash_ = storage("hash");
+  meta_ = storage("meta");
+  scores_ = storage("scores");
+  work_ = storage("work");
 
   const std::string prefix = "const M: u32 = " + std::to_string(M_) + "u;\nconst MIP2: u32 = " + std::to_string(mip2_) +
-                             "u;\n" + shaderSource("common.wgsl") + "\n" + shaderSource("dcgrid_common.wgsl") + "\n";
-  buildPipelines(prefix + shaderSource("dcgrid.wgsl") + "\n" + shaderSource("weather.wgsl") + "\n" +
-                     shaderSource("raymarch.wgsl"),
-                 PLAIN_ENTRY_POINTS, "dcgrid");
-  buildPipelines(prefix + shaderSource("dcgrid_atomic.wgsl"), ATOMIC_ENTRY_POINTS, "dcgrid_atomic");
+                             "u;\n" + L_->wgsl() + embeddedFile("common.wgsl") + "\n" +
+                             embeddedFile("dcgrid_common.wgsl") + "\n";
+  buildPipelines(prefix + embeddedFile("dcgrid.wgsl") + "\n" + embeddedFile("weather.wgsl") + "\n" +
+                     embeddedFile("raymarch.wgsl"),
+                 "dcgrid");
+  buildPipelines(prefix + embeddedFile("dcgrid_atomic.wgsl"), "dcgrid_atomic");
   bindBuffers({&paramsBuffer_, &cellData_, &apron_, &blockPos_, &links_, &hash_, &meta_, &scores_, &work_, &surface_});
+}
+
+DCGridSimulation::~DCGridSimulation() {
+  waitIdle();
+  drainReads();
+}
+
+void DCGridSimulation::drainReads() {
+  while (readsInFlight_ > 0) ctx_.poll(true);
 }
 
 void DCGridSimulation::reset() {
   waitIdle();
+  drainReads();
   invalidateLight();
   generation_++;
   pending_.reset();
   phase_ = Phase::Move;
   const uint32_t M = M_;
-  runner_.fill(hash_, 0, VK_WHOLE_SIZE, 0xffffffffu);
-  std::vector<int32_t> pos(4 * size_t(M), 0);
+  const BufferLayout& L = *L_;
+  runner_.fill(hash_, 0, WGPU_WHOLE_SIZE, 0xffffffffu);
+  std::vector<int32_t> pos(L.words("blockPos"), 0);
   for (uint32_t i = 0; i < M; i++) pos[4 * i + 3] = 255;
   runner_.write(blockPos_, 0, pos.data(), 4 * pos.size());
-  runner_.fill(links_, 0, 4 * 9 * uint64_t(M), NOT_FOUND);
-  runner_.fill(links_, 4 * 9 * uint64_t(M), 4 * uint64_t(M), 0);  // flags
+  runner_.fill(links_, 0, WGPU_WHOLE_SIZE, NOT_FOUND);
+  runner_.fill(links_, 4 * L.offset("FLAGS"), 4 * L.size("FLAGS"), 0);
 
   blockLoads_.assign(levels_, 0);
   for (int l = 0; l < levels_; l++) blockLoads_[l] = maxNumBlocksLevel_[l] == fullBlocksLevel_[l] ? maxNumBlocksLevel_[l] : 0;
   moveLimit_.assign(levels_, 0);
-  std::vector<uint32_t> meta(8 + size_t(M), 0);
-  for (int l = 0; l < levels_; l++) meta[l] = blockLoads_[l];
-  for (uint32_t i = 0; i < M; i++) meta[8 + i] = i;
+  std::vector<uint32_t> meta(L.words("meta"), 0);
+  for (int l = 0; l < levels_; l++) meta[L.offset("LOADS") + l] = blockLoads_[l];
+  for (uint32_t i = 0; i < M; i++) meta[L.offset("FREE") + i] = i;
   runner_.write(meta_, 0, meta.data(), 4 * meta.size());
 
   runner_.fill(cellData_);
   runner_.fill(apron_);
   if (weather_) {
-    auto surface = buildSurface(*weather_, params_.gx, params_.gz, params_.gz);
+    auto surface = buildSurface(*weather_, params_.gx, params_.gz, params_.d);
     runner_.write(surface_, 0, surface.data(), 4 * surface.size());
   }
   runner_.submit();
@@ -186,23 +184,25 @@ void DCGridSimulation::accumulate(std::optional<uint32_t> fieldOffset) {
 void DCGridSimulation::advectVelocity() {
   ProfilePhase phase("advection");
   run("advect_velocity", M_);
-  const uint64_t NC = uint64_t(M_) * BV;
-  runner_.copy(cellData_, 5 * NC * 4, cellData_, NC * 4, 12 * NC);
+  copyFromTemp(L_->offset("VEL"), L_->size("VEL"));
   accumulate(std::nullopt);
 }
 
 void DCGridSimulation::advectDensity() {
   ProfilePhase phase("advection");
   run("advect_density", M_);
-  const uint64_t NC = uint64_t(M_) * BV;
-  runner_.copy(cellData_, 5 * NC * 4, cellData_, 0, 4 * NC);
-  accumulate(0);
+  copyFromTemp(L_->offset("DENSITY"), L_->size("DENSITY"));
+  accumulate(uint32_t(L_->offset("DENSITY")));
+}
+
+void DCGridSimulation::copyFromTemp(uint64_t offset, uint64_t words) {
+  runner_.copy(cellData_, 4 * L_->offset("TEMP"), cellData_, 4 * offset, 4 * words);
 }
 
 void DCGridSimulation::project() {
   ProfilePhase phase("pressure solve");
   run("calc_divergence", M_);
-  accumulate(5 * M_ * BV);  // divergence
+  accumulate(uint32_t(L_->offset("DIV")));
   const uint32_t top = uint32_t(levels_ - 1);
   for (int i = 0; i < 5; i++) {
     run("jacobi", maxNumBlocksLevel_[top], {top, 0});
@@ -226,37 +226,62 @@ void DCGridSimulation::project() {
 // so the scores always describe the current topology. Moves and refinements alternate.
 
 std::shared_ptr<DCGridSimulation::PendingScores> DCGridSimulation::requestScores() {
-  const uint64_t M = M_;
+  const BufferLayout& L = *L_;
   if (params_.criterion == Criterion::Vorticity) run("calc_vorticity", M_);
   run("calc_subblock_scores", iDivUp(8 * M_, 64));
   run("accumulate_subblock_scores", iDivUp(M_, 64));
   auto p = std::make_shared<PendingScores>();
   p->generation = generation_;
-  p->staging = std::make_unique<Buffer>(4 * (9 * M + 8), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
-  runner_.copy(scores_, 0, *p->staging, 0, 4 * 9 * M);
-  runner_.copy(meta_, 0, *p->staging, 4 * 9 * M, 32);
+  const uint64_t scoreWords = L.words("scores");
+  p->staging = std::make_unique<Buffer>(ctx_, 4 * (scoreWords + L.size("LOADS")),
+                                        WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, "score readback");
+  runner_.copy(scores_, 0, *p->staging, 0, 4 * scoreWords);
+  runner_.copy(meta_, 4 * L.offset("LOADS"), *p->staging, 4 * scoreWords, 4 * L.size("LOADS"));
   return p;
 }
 
-void DCGridSimulation::readScores(PendingScores& p) {
-  if (!p.staging) return;
+void DCGridSimulation::startRead(const std::shared_ptr<PendingScores>& p) {
+  if (!p || p->reading) return;
+  p->reading = true;
+  readsInFlight_++;
+  WGPUBufferMapCallbackInfo info = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+  info.mode = WGPUCallbackMode_AllowProcessEvents;
+  info.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void* sim, void* holder) {
+    std::unique_ptr<std::shared_ptr<PendingScores>> pending(static_cast<std::shared_ptr<PendingScores>*>(holder));
+    PendingScores& ps = **pending;
+    auto* self = static_cast<DCGridSimulation*>(sim);
+    if (status == WGPUMapAsyncStatus_Success)
+      self->readScores(ps, wgpuBufferGetConstMappedRange(ps.staging->buffer, 0, ps.staging->size));
+    ps.staging.reset();
+    ps.done = true;
+    self->readsInFlight_--;
+  };
+  info.userdata1 = this;
+  info.userdata2 = new std::shared_ptr<PendingScores>(p);
+  wgpuBufferMapAsync(p->staging->buffer, WGPUMapMode_Read, 0, p->staging->size, info);
+}
+
+void DCGridSimulation::readScores(PendingScores& p, const void* data) {
   CpuTimer timer("adaptation: read scores from mapped staging buffer");
   if (p.generation == generation_) {
-    const size_t M = M_;
-    const float* scores = static_cast<const float*>(p.staging->mapped);
-    const uint32_t* loads = reinterpret_cast<const uint32_t*>(scores + 9 * M);
+    const BufferLayout& L = *L_;
+    const float* scores = static_cast<const float*>(data);
+    const uint32_t* loads = reinterpret_cast<const uint32_t*>(scores + L.words("scores"));
+    auto region = [&](const char* name) {
+      const float* begin = scores + L.offset(name);
+      return std::vector<float>(begin, begin + L.size(name));
+    };
     ScoreSnapshot s;
-    s.subblockScores.assign(scores, scores + 8 * M);
-    s.blockScores.assign(scores + 8 * M, scores + 9 * M);
+    s.subblockScores = region("SUBBLOCK_SCORES");
+    s.blockScores = region("BLOCK_SCORES");
     s.loads.assign(loads, loads + levels_);
     p.result = std::move(s);
   }
-  p.staging.reset();
 }
 
 void DCGridSimulation::applyScores(Phase phase, ScoreSnapshot& scores) {
   blockLoads_ = scores.loads;
-  runner_.fill(links_, 4 * 9 * uint64_t(M_), 4 * uint64_t(M_));  // block flags
+  runner_.fill(links_, 4 * L_->offset("FLAGS"), 4 * L_->size("FLAGS"));
   uint32_t touched;
   if (phase == Phase::Move) {
     touched = moveBlocks(scores);
@@ -288,8 +313,9 @@ void DCGridSimulation::adaptTopology() {
 void DCGridSimulation::adaptTopologySync() {
   for (Phase phase : {Phase::Move, Phase::Refine}) {
     auto p = requestScores();
-    runner_.submit([this, p] { readScores(*p); });
-    runner_.waitIdle();
+    runner_.submit();
+    startRead(p);
+    while (!p->done) ctx_.poll(true);
     if (p->result) applyScores(phase, *p->result);
   }
   runner_.submit();
@@ -298,7 +324,6 @@ void DCGridSimulation::adaptTopologySync() {
 
 uint32_t DCGridSimulation::moveBlocks(ScoreSnapshot& s) {
   CpuTimer timer("adaptation: select blocks to move (selectBest)");
-  const uint32_t M = M_;
   std::vector<uint32_t> moveList, destList;
   auto nonNegative = [](float x) { return x >= 0; };
   for (int level = 0; level < levels_ - 1; level++) {
@@ -330,9 +355,9 @@ uint32_t DCGridSimulation::moveBlocks(ScoreSnapshot& s) {
 
   if (!moveList.empty()) {
     const uint64_t bytes = 4 * moveList.size();
-    runner_.write(work_, 0, moveList.data(), bytes);
-    runner_.write(work_, 4 * uint64_t(M), destList.data(), bytes);
-    runner_.write(work_, 4 * 9 * uint64_t(M), moveList.data(), bytes);
+    runner_.write(work_, 4 * L_->offset("MOVE"), moveList.data(), bytes);
+    runner_.write(work_, 4 * L_->offset("DEST"), destList.data(), bytes);
+    runner_.write(work_, 4 * L_->offset("TOUCHED"), moveList.data(), bytes);
     run("move_blocks", iDivUp(uint32_t(moveList.size()), 64), {uint32_t(moveList.size())});
   }
   return uint32_t(moveList.size());
@@ -352,7 +377,7 @@ uint32_t DCGridSimulation::refineSubblocks(ScoreSnapshot& s) {
     toRefine.insert(toRefine.end(), candidates.begin(), candidates.end());
   }
   if (!toRefine.empty()) {
-    runner_.write(work_, 4 * uint64_t(M_), toRefine.data(), 4 * toRefine.size());
+    runner_.write(work_, 4 * L_->offset("DEST"), toRefine.data(), 4 * toRefine.size());
     run("refine_subblocks", iDivUp(uint32_t(toRefine.size()), 64), {uint32_t(toRefine.size()), 0});
   }
   return uint32_t(toRefine.size());
@@ -369,17 +394,16 @@ void DCGridSimulation::step() {
     project();
     advectDensity();
   }
+  submitStep();
   // Read the scores requested in this step once it finishes
-  submitStep([this, p = pending_] {
-    if (p) readScores(*p);
-  });
+  startRead(pending_);
 }
 
 /** Simulation::updateSimulation of the weather code (before smoke-only stripping). */
 void DCGridSimulation::weatherStep() {
   const uint32_t M = M_;
   const uint64_t NC = uint64_t(M) * BV;
-  const uint64_t W0 = 8 * NC;
+  const uint64_t W0 = L_->offset("W0");
   std::optional<ProfilePhase> phase;
   phase.emplace("weather physics");
   run("apply_emission", M);
@@ -397,7 +421,7 @@ void DCGridSimulation::weatherStep() {
   // Advect temperature, vapor, cloud (3 fields), then ice and ash (2 fields) through the temporaries
   for (auto [first, count] : {std::pair<uint32_t, uint32_t>{0, 3}, {3, 2}}) {
     run("advect_quantities", M, {first, count});
-    runner_.copy(cellData_, 5 * NC * 4, cellData_, (W0 + first * NC) * 4, 4 * count * NC);
+    copyFromTemp(W0 + first * NC, count * NC);
   }
   for (uint32_t f = 0; f < 5; f++) accumulate(uint32_t(W0 + f * NC));
 

@@ -1,5 +1,7 @@
 # DCGrid performance profile (Vulkan port, Apple M1)
 
+> Measured on the Vulkan port that `tools/` has since replaced. The per-kernel costs describe the algorithms and the WGSL shaders, which have not changed; absolute times differ on the current tool (Dawn): steps take about the same time, renders are faster. Run `tools/build/dcgrid --benchmark --profile` for current numbers.
+
 What every algorithm in the simulation and renderer costs, measured per kernel with GPU timestamps, and where the time could be won back. The measurements in the sections below were taken before any optimization; the profiling lives in `dcgrid --benchmark --profile`. Four optimizations have since been implemented: see [Implemented optimizations](#implemented-optimizations).
 
 ## Setup
@@ -335,20 +337,22 @@ The raymarch is still by far the largest cost: about 70% of a Sphere DCGrid iter
 
 ## Reproducing
 
+With the current tool (Dawn); the numbers above came from the Vulkan port.
+
 ```bash
-cmake -S native -B native/build && cmake --build native/build -j
-./native/build/dcgrid --benchmark --profile --steps 30 --renders 6 --cooldown 30   # all configurations
-./native/build/dcgrid --benchmark --profile --config 2 --steps 10 --renders 6       # Clouds only
-./native/build/dcgrid --benchmark --profile --steps 10 --renders 4 --dump out       # also save renders as PPM
+cmake -S tools -B tools/build && cmake --build tools/build -j
+./tools/build/dcgrid --benchmark --profile --steps 30 --renders 6 --cooldown 30   # all configurations
+./tools/build/dcgrid --benchmark --profile --config 2 --steps 10 --renders 6       # Clouds only
+./tools/build/dcgrid --benchmark --profile --steps 10 --renders 4 --dump out       # also save renders as PNG
 ```
 
 `--profile` prints, for each configuration:
 
 - wall-time step statistics: waiting after each step, at most 2 in flight, and back to back
-- GPU time per phase and per command, with the level appended to per-level kernels
+- GPU time per phase and per dispatch, with the level appended to per-level kernels
 - CPU timers
 - grid occupancy
 - render variants
 - GPU time per render phase
 
-Without `--profile`, `--benchmark` still compares the shader variants. The profiling hooks (`Profiler`, `ProfilePhase` and `CpuTimer` in `native/src/gpu.h`) add only a few string moves and clock reads per step when profiling is off (no queries are recorded).
+GPU times come from timestamp queries at the start and end of each dispatch (one compute pass per dispatch while profiling), so copies and buffer writes are not timed. Without `--profile`, `--benchmark` prints build, step and render times per configuration. The profiling hooks (`Profiler`, `ProfilePhase` and `CpuTimer` in `lib/src/gpu.h`) add only a few string moves and clock reads per step when profiling is off.

@@ -12,21 +12,11 @@ uint32_t mipmapCells(int w, int h, int d) {
   return n;
 }
 
-const std::vector<std::string> ENTRY_POINTS = {
-    "set_fluidity", "advect_velocity", "advect_density", "calc_divergence", "restrict_divergence",
-    "jacobi",       "prolongate",      "apply_pressure", "render",          "light_density", "light_volume",
-    "brick_extinction", "superbrick_extinction",
-};
-
-std::vector<VkDescriptorType> bindingTypes(int storageBuffers) {
-  std::vector<VkDescriptorType> types = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-  types.insert(types.end(), storageBuffers, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  return types;
-}
 }  // namespace
 
-UniformGridSimulation::UniformGridSimulation(const SimParams& params)
-    : FluidSimulation(params, bindingTypes(5)), gx_(params.gx), gy_(params.gy), gz_(params.gz) {
+UniformGridSimulation::UniformGridSimulation(const GpuContext& ctx, const RenderLayouts& layouts,
+                                             const SimParams& params)
+    : FluidSimulation(ctx, layouts, params, 5), gx_(params.gx), gy_(params.gy), gz_(params.gz) {
   numCells_ = uint32_t(gx_ * gy_ * gz_);
   numMipCells_ = mipmapCells(gx_, gy_, gz_);
   const int minDim = std::min({gx_, gy_, gz_});
@@ -44,12 +34,12 @@ UniformGridSimulation::UniformGridSimulation(const SimParams& params)
       numMipCells_,                                                 // pressure
       std::max<uint64_t>(3ull * numCells_, 2ull * numMipCells_),    // temporary
   };
-  for (uint64_t n : sizes) buffers_.push_back(storageBuffer(4 * n));
+  for (uint64_t n : sizes) buffers_.push_back(storageBuffer(ctx, 4 * n));
 
   const std::string code = "const N: u32 = " + std::to_string(numCells_) + "u;\nconst MIP: u32 = " +
-                           std::to_string(numMipCells_) + "u;\n" + shaderSource("common.wgsl") + "\n" +
-                           shaderSource("uniform.wgsl") + "\n" + shaderSource("raymarch.wgsl");
-  buildPipelines(code, ENTRY_POINTS, "uniform");
+                           std::to_string(numMipCells_) + "u;\n" + embeddedFile("common.wgsl") + "\n" +
+                           embeddedFile("uniform.wgsl") + "\n" + embeddedFile("raymarch.wgsl");
+  buildPipelines(code, "uniform");
   bindBuffers({&paramsBuffer_, &buffers_[0], &buffers_[1], &buffers_[2], &buffers_[3], &buffers_[4]});
 }
 

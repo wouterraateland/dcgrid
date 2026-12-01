@@ -4,7 +4,7 @@
 
 class UniformGridSimulation : public FluidSimulation {
  public:
-  explicit UniformGridSimulation(const SimParams& params);
+  UniformGridSimulation(const GpuContext& ctx, const RenderLayouts& layouts, const SimParams& params);
   ~UniformGridSimulation() override { waitIdle(); }
 
   const char* name() const override { return "Uniform grid"; }

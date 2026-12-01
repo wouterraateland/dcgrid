@@ -1,4 +1,5 @@
-// Port of web/src/params.ts (sim_params.h / sim_params.cpp / scenes.h)
+// Port of web/src/params.ts (sim_params.h / sim_params.cpp / scenes.h). Scenes are defined in
+// web/src/scenes.json, shared with the WebGPU port.
 #pragma once
 
 #include <array>
@@ -24,11 +25,14 @@ struct WeatherSettings {
   Vec3 ambientColor;
 };
 
+/** A scene from web/src/scenes.json. */
 struct Scene {
   uint32_t id;
-  const char* name;
-  /** Grid dimensions for a base resolution d; dx = 10 km / d in every scene. */
-  std::array<int, 3> (*shape)(int d);
+  std::string name;
+  /** Domain size in units of 10 km; the grid is shape × d cells for a base resolution d. */
+  Vec3 shape;
+  /** Obstacle and boundary conditions: GEOMETRY_* and BOUNDARY_* constants in common.wgsl. */
+  uint32_t geometry, boundary;
   bool solids;
   float emissionVelocity;
   /** Static refinement focus (fraction of the domain) and no-refinement radius (fraction of gx). */
@@ -42,10 +46,15 @@ struct Scene {
 
 extern const std::vector<Scene> SCENES;
 
+/** Grid dimensions of a scene for a base resolution d (cells per 10 km). */
+std::array<int, 3> sceneGrid(const Scene& scene, int d);
+
 struct SimParams {
   float dt = 3;
   int gx = 128, gy = 128, gz = 128;
   float dx = 10000.f / 128, rdx = 128 / 10000.f;
+  /** Base resolution: cells per 10 km. */
+  int d = 128;
   float velocityEmissionRate = 150;
   float densityEmissionRate = 0.002f;
   float emissionRadius = 750;
@@ -73,8 +82,11 @@ struct SimParams {
   bool operator==(const SimParams&) const = default;
 };
 
-/** Sets the grid for a scene; d cells span 10 km. */
+/** Sets the grid for a scene; d cells span 10 km. Keeps every other setting. */
 void setDomain(SimParams& params, const Scene& scene, int d);
+
+/** Resets the settings a scene defines (emission, solids, time step and weather) to its values. */
+void applySceneDefaults(SimParams& params, const Scene& scene);
 
 struct CameraState {
   Vec3 eye, right, up, forward, sunDir;
@@ -90,7 +102,16 @@ struct GridTables {
       hashTableOffset{};
 };
 
-constexpr size_t PARAMS_SIZE = 496;
+struct GpuContext;
 
-/** Packs params into the WGSL `Params` uniform layout (see common.wgsl). */
-std::array<uint8_t, PARAMS_SIZE> packParams(const SimParams& p, const CameraState& cam, const GridTables* tables);
+/**
+ * Checks on the device that packParams writes every field where the shader compiler reads it (see
+ * checkStructLayout in gpu.h); throws on a mismatch.
+ */
+void checkParamsLayout(const GpuContext& ctx);
+
+/** Size of the WGSL `Params` uniform (see common.wgsl). */
+size_t paramsSize();
+
+/** Packs params into the WGSL `Params` uniform (see common.wgsl). */
+std::vector<uint8_t> packParams(const SimParams& p, const CameraState& cam, const GridTables* tables);
