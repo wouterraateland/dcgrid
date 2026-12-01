@@ -76,6 +76,192 @@ kbd {
   background: rgb(255 255 255 / 0.06);
 }
 
+/* ------------------------------------------------------------------ scene menu */
+
+#nav {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#scene-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--panel-bg);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#scene-button:hover,
+#scene-button[aria-expanded="true"] {
+  background: #33343a;
+}
+
+#scene-thumb,
+.scene-card img {
+  display: block;
+  flex: none;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #111;
+}
+
+#scene-thumb {
+  width: 64px;
+  height: 40px;
+}
+
+.scene-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.kicker,
+.scene-group {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+#scene-title {
+  color: #e2e3e8;
+  font-size: 12px;
+}
+
+.chevron {
+  padding: 0 4px;
+}
+
+#scene-menu {
+  max-height: min(70dvh, 560px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--panel-bg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+}
+
+#scene-menu[hidden] {
+  display: none;
+}
+
+.scene-group {
+  margin: 4px 2px 6px;
+}
+
+.scene-group:not(:first-child) {
+  margin-top: 12px;
+}
+
+.scene-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.scene-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.04);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.scene-card:hover,
+.scene-card:focus-visible {
+  background: rgb(255 255 255 / 0.1);
+  outline: none;
+}
+
+.scene-card[aria-current="true"] {
+  border-color: rgb(255 255 255 / 0.35);
+}
+
+.scene-card img {
+  width: 100%;
+  aspect-ratio: 8 / 5;
+}
+
+.scene-card span {
+  padding: 0 2px 2px;
+  line-height: 1.3;
+}
+
+#scene-info {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgb(40 41 46 / 0.88);
+}
+
+#scene-info p {
+  margin: 0;
+}
+
+#scene-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+#scene-actions:empty,
+#scene-status:empty {
+  display: none;
+}
+
+#scene-actions button {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.1);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+#scene-actions button:hover {
+  background: rgb(255 255 255 / 0.18);
+}
+
+#scene-status {
+  margin-top: 6px !important;
+  color: var(--muted);
+}
+
+/* On phones the menu spans the top (the settings panel moves to the bottom), without the description */
+@media (max-width: 600px) {
+  #nav {
+    top: max(8px, env(safe-area-inset-top));
+    right: 8px;
+    width: auto;
+  }
+
+  #scene-info {
+    display: none;
+  }
+}
+
 /* ------------------------------------------------------------------ loading and errors */
 
 #loading,

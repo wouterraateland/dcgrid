@@ -601,10 +601,25 @@ export class DCGrid {
    * rgba16float with STORAGE_BINDING), each placed with its settings' domainPosition and
    * domainRotation. Each raymarches into `slabs` depth slabs (default 16) shared by all, composited
    * front to back, and the domains shadow each other from the sun. The first layer's `premultiplied`
-   * applies; draw the floor in one layer only. `depth` works as in Renderer.render.
+   * applies; draw the floor in one layer only. `depth` works as in Renderer.render. A canvas context
+   * (configured on the simulations' device) receives the image over the first layer's
+   * `backgroundColor`, at `scale` times the canvas size (default 1).
    */
-  renderMulti(layers: RenderLayer[], camera: Camera, target: GPUTexture, options: { slabs?: number; depth?: GPUTexture } = {}): void {
+  renderMulti(
+    layers: RenderLayer[],
+    camera: Camera,
+    target: GPUTexture | GPUCanvasContext,
+    options: { slabs?: number; depth?: GPUTexture; scale?: number } = {},
+  ): void {
     if (layers.length === 0) throw new DCGridError("renderMulti needs a layer", "invalid_argument");
+    if ("getCurrentTexture" in target) {
+      const first = layers[0];
+      const straight = [{ ...first, settings: { ...first.settings, premultiplied: false } }, ...layers.slice(1)];
+      first.renderer.drawToCanvas(target, options.scale ?? 1, first.settings.backgroundColor, (image) =>
+        this.renderMulti(straight, camera, image, { slabs: options.slabs }),
+      );
+      return;
+    }
     const device = layers[0].renderer.simulation.device;
     const ptrs = this.m._malloc(4 * layers.length);
     try {
@@ -1190,6 +1205,14 @@ export class Renderer {
   }
 
   private renderToCanvas(camera: Camera, settings: Partial<RenderSettings>, context: GPUCanvasContext, scale: number) {
+    this.drawToCanvas(context, scale, settings.backgroundColor, (image) => this.render(camera, settings, image));
+  }
+
+  /**
+   * @internal Renders with `draw` into an image at `scale` times the canvas size and draws it over
+   * `background` into the canvas (Renderer.render and DCGrid.renderMulti with a canvas).
+   */
+  drawToCanvas(context: GPUCanvasContext, scale: number, background: Vec3 | undefined, draw: (image: GPUTexture) => void) {
     const device = this.sim.gpuDevice;
     const canvas = context.canvas;
     const w = Math.max(1, Math.round(canvas.width * scale));
@@ -1205,7 +1228,7 @@ export class Renderer {
       });
       if (this.present) this.present.bindGroup = null;
     }
-    this.render(camera, settings, this.image);
+    draw(this.image);
 
     if (!this.presentResources)
       this.presentResources = {
@@ -1235,8 +1258,7 @@ export class Renderer {
       ],
     });
     this.defaultBackground ??= this.dcgrid.defaults().render.backgroundColor;
-    const background = settings.backgroundColor ?? this.defaultBackground;
-    device.queue.writeBuffer(this.presentResources.background, 0, new Float32Array([...background, 1]));
+    device.queue.writeBuffer(this.presentResources.background, 0, new Float32Array([...(background ?? this.defaultBackground), 1]));
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }],

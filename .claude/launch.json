@@ -41,21 +41,6 @@
         "--strictPort"
       ],
       "port": 5175
-    },
-    {
-      "name": "dcgrid-example-showcase",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": [
-        "--prefix",
-        "examples/showcase",
-        "run",
-        "dev",
-        "--",
-        "--port",
-        "5176",
-        "--strictPort"
-      ],
-      "port": 5176
     }
   ]
 }

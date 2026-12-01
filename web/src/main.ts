@@ -1,11 +1,14 @@
-// The browser demo on the dcgrid package (js/): camera, input, the settings panel, the frame loop and
-// the settings in the URL.
+// The browser demo on the dcgrid package (js/): the scene menu, camera, input, the settings panel, the
+// frame loop and the settings in the URL. Preset scenes run here with the panel's settings; showcase
+// scenes (showcase.ts) run their own simulations, with the demo's camera and transport.
 import { Pane, type BladeApi } from "tweakpane";
 import * as EssentialsPlugin from "@tweakpane/plugin-essentials";
 import type { ButtonGridApi } from "@tweakpane/plugin-essentials";
 import { DCGrid, DCGridError, orbitCamera, sceneOrbit, type Criterion, type Limits, type Orbit, type RenderChannel, type RenderSettings, type Renderer, type Simulation, type Vec3 } from "dcgrid";
 import wasmUrl from "dcgrid/dcgrid.wasm?url";
-import { DeviceLostError, DownloadError, Loading, setEnvironment, showError as showErrorDialog } from "./status";
+import { catalog, thumbnailUrl, type CatalogEntry } from "./catalog.ts";
+import type { Running, ShowcaseScene } from "./showcase.ts";
+import { DeviceLostError, DownloadError, Loading, setEnvironment, showError as showErrorDialog } from "./status.ts";
 
 type GridType = "adaptive" | "uniform";
 
@@ -120,7 +123,7 @@ async function main() {
     return [
       `GPU: ${info ? [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" / ") || "(not disclosed)" : "(unknown)"}`,
       `Limits: maxBufferSize ${L.maxBufferSize}, maxStorageBufferBindingSize ${L.maxStorageBufferBindingSize}, maxStorageBuffersPerShaderStage ${L.maxStorageBuffersPerShaderStage}`,
-      `Settings: scene ${dcgrid.scenes[settings.scene]}, ${settings.grid} grid, ` +
+      `Settings: scene ${current.title}, ${settings.grid} grid, ` +
         (settings.grid === "uniform" ? `resolution ${settings.uniformRes}` : `finest level ${settings.dcgridRes}, ${settings.dcgridBlocks} blocks`),
       `Startup: ${Math.round(performance.now())} ms after page load`,
     ];
@@ -158,6 +161,135 @@ async function main() {
   let inflowDirections: Partial<Record<string, Vec3>> = {};
 
   const isWeather = (scene: number) => !!dcgrid.describeScene(scene, 64).desc.weather;
+
+  // ---------------------------------------------------------------- scenes
+
+  const entries = catalog(dcgrid.scenes);
+  let current: CatalogEntry = entries[0];
+  /** The running showcase scene (null while it starts), with the scene it belongs to. */
+  let showcase: { scene: ShowcaseScene; running: Running | null } | null = null;
+  let showcaseToken = 0;
+  /** A step requested while paused (the Step button) for a showcase scene. */
+  let stepOnce = false;
+  /** The camera distance a scene starts at; zoom stays within a range around it. */
+  let zoomBase = 20000;
+
+  const menu = $("scene-menu");
+  const menuButton = $("scene-button");
+  const setMenuOpen = (open: boolean) => {
+    menu.hidden = !open;
+    menuButton.setAttribute("aria-expanded", String(open));
+    if (open) menu.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  };
+  menuButton.addEventListener("click", () => setMenuOpen(menu.hidden));
+  document.addEventListener("pointerdown", (e) => {
+    if (!menu.hidden && e.target instanceof Node && !$("nav").contains(e.target)) setMenuOpen(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !menu.hidden) {
+      setMenuOpen(false);
+      menuButton.focus();
+    }
+  });
+  for (const [group, list] of [
+    ["Presets", entries.filter((e) => e.preset !== undefined)],
+    ["Showcase", entries.filter((e) => e.showcase)],
+  ] as const) {
+    const heading = document.createElement("div");
+    heading.className = "scene-group";
+    heading.textContent = group;
+    const grid = document.createElement("div");
+    grid.className = "scene-grid";
+    for (const entry of list) {
+      const card = document.createElement("button");
+      card.className = "scene-card";
+      card.dataset.slug = entry.slug;
+      card.title = entry.text;
+      const img = document.createElement("img");
+      img.src = thumbnailUrl(entry);
+      img.alt = "";
+      img.loading = "lazy";
+      const name = document.createElement("span");
+      name.textContent = entry.title;
+      card.append(img, name);
+      card.addEventListener("click", () => {
+        setMenuOpen(false);
+        selectEntry(entry);
+        scheduleUrlUpdate();
+      });
+      grid.append(card);
+    }
+    menu.append(heading, grid);
+  }
+
+  /** Shows an entry in the menu button and the info box. */
+  function showEntry(entry: CatalogEntry) {
+    current = entry;
+    $<HTMLImageElement>("scene-thumb").src = thumbnailUrl(entry);
+    $("scene-title").textContent = entry.title;
+    $("scene-text").textContent = entry.text;
+    $("scene-actions").replaceChildren();
+    $("scene-status").textContent = "";
+    for (const card of menu.querySelectorAll<HTMLElement>(".scene-card"))
+      card.setAttribute("aria-current", String(card.dataset.slug === entry.slug));
+  }
+
+  function selectEntry(entry: CatalogEntry, params: Record<string, string> = {}) {
+    showEntry(entry);
+    if (entry.showcase) {
+      startShowcase(entry.showcase, params);
+      return;
+    }
+    stopShowcase();
+    syncPanel();
+    selectScene(entry.preset!);
+  }
+
+  function stopShowcase() {
+    showcaseToken++;
+    showcase?.running?.destroy();
+    showcase = null;
+  }
+
+  /** Starts a showcase scene in place of the preset simulation; `params` may move its camera (from the URL). */
+  function startShowcase(scene: ShowcaseScene, params: Record<string, string> = {}) {
+    stopShowcase();
+    renderer?.destroy();
+    sim?.destroy();
+    renderer = sim = null;
+    limits = null;
+    const token = showcaseToken;
+    showcase = { scene, running: null };
+    // Clear the last scene's image while this one builds
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] }).end();
+    device.queue.submit([encoder.finish()]);
+    iteration = 0;
+    $("scene-status").textContent = "Compiling shaders and building the simulations…";
+    syncPanel();
+    scene
+      .start(dcgrid, device)
+      .then((running) => {
+        if (token !== showcaseToken) return running.destroy();
+        showcase = { scene, running };
+        Object.assign(camera, { ...running.orbit, target: [...running.orbit.target] as Vec3 });
+        zoomBase = camera.distance;
+        sceneDefaults = encodeState();
+        applyEncoded(params, (key) => key === "camera");
+        for (const action of running.actions ?? []) {
+          const button = document.createElement("button");
+          button.textContent = action.label;
+          button.addEventListener("click", () => {
+            void Promise.resolve(action.run()).catch(showError);
+            dirty = true;
+          });
+          $("scene-actions").append(button);
+        }
+        $("scene-status").textContent = "";
+        dirty = true;
+      })
+      .catch(showError);
+  }
   /** What the device and the current size allow. */
   let limits: Limits | null = null;
 
@@ -204,6 +336,7 @@ async function main() {
   }
 
   function resetSimulation() {
+    if (showcase) return startShowcase(showcase.scene);
     if (!sim) return;
     sim.reset().catch(showError);
     submitted = iteration = lastStepEnd = 0;
@@ -260,18 +393,13 @@ async function main() {
     if (x === 0) setPaused(!paused);
     else if (x === 1) {
       setPaused(true);
-      if (sim?.ready && submitted === 0) {
+      if (showcase) stepOnce = true;
+      else if (sim?.ready && submitted === 0) {
         sim.step();
         submitted++;
       }
     } else resetSimulation();
   });
-
-  const sceneBinding = pane.addBinding(settings, "scene", {
-    label: "Scene",
-    options: Object.fromEntries(dcgrid.scenes.map((name, i) => [name, i])),
-  });
-  sceneBinding.on("change", onEdit((id: number) => selectScene(id)));
 
   const gridBinding = pane.addBinding(settings, "grid", {
     label: "Grid",
@@ -342,20 +470,23 @@ async function main() {
     render.shadows = channel === "fluid";
     syncPanel();
   };
-  rendering
-    .addBinding(render, "channel", {
-      label: "View",
-      options: Object.fromEntries(CHANNELS.map(([value, label], i) => [`${label} (${i + 1})`, value])),
-    })
-    .on("change", onEdit((c: RenderChannel) => setChannel(c)));
+  const viewBinding = rendering.addBinding(render, "channel", {
+    label: "View",
+    options: Object.fromEntries(CHANNELS.map(([value, label], i) => [`${label} (${i + 1})`, value])),
+  });
+  viewBinding.on("change", onEdit((c: RenderChannel) => setChannel(c)));
   const sliceAxis = rendering.addBinding(render, "sliceAxis", { label: "Slice axis", options: { x: "x", y: "y", z: "z" } });
   const slicePosition = rendering.addBinding(render, "slicePosition", { label: "Slice", min: 0, max: 1, step: 0.01 });
-  rendering.addBinding(render, "solids", { label: "Solids" });
-  rendering.addBinding(render, "shadows", { label: "Shadows" });
-  rendering.addBinding(render, "precise", { label: "Trilinear" });
-  rendering.addBinding(render, "antialiasing", { label: "AA", min: 1, max: 8, step: 1, format: (v: number) => `${v}×${v}` });
-  rendering.addBinding(render, "shadowSamples", { label: "Shadow samples", min: 4, max: 100, step: 1 });
-  rendering.addBinding(render, "lightResolution", { label: "Light volume", options: { "64³": 64, "128³": 0, "256³": 256, "512³": 512 } });
+  /** Rendering settings of preset scenes only (the render scale applies to all). */
+  const renderingPresetBindings: BladeApi[] = [
+    viewBinding,
+    rendering.addBinding(render, "solids", { label: "Solids" }),
+    rendering.addBinding(render, "shadows", { label: "Shadows" }),
+    rendering.addBinding(render, "precise", { label: "Trilinear" }),
+    rendering.addBinding(render, "antialiasing", { label: "AA", min: 1, max: 8, step: 1, format: (v: number) => `${v}×${v}` }),
+    rendering.addBinding(render, "shadowSamples", { label: "Shadow samples", min: 4, max: 100, step: 1 }),
+    rendering.addBinding(render, "lightResolution", { label: "Light volume", options: { "64³": 64, "128³": 0, "256³": 256, "512³": 512 } }),
+  ];
   rendering
     .addBinding(settings, "renderScale", { label: "Render scale", min: 0.25, max: 1, step: 0.05, format: (v: number) => `${Math.round(v * 100)}%` });
 
@@ -373,6 +504,12 @@ async function main() {
   }
 
   function syncVisibility() {
+    // Showcase scenes bring their own simulations and render settings
+    const preset = !showcase;
+    gridBinding.hidden = criterionBinding.hidden = !preset;
+    general.hidden = gridSize.hidden = colors.hidden = !preset;
+    for (const b of [...renderingPresetBindings, sliceAxis, slicePosition]) b.hidden = !preset;
+    if (!preset) return;
     const uniform = settings.grid === "uniform";
     // Weather scenes need DCGrid's terrain surface buffer
     gridBinding.disabled = isWeather(settings.scene);
@@ -407,6 +544,7 @@ async function main() {
     });
     syncPanel();
     Object.assign(camera, sceneOrbit(scene.view));
+    zoomBase = camera.distance;
     sceneDefaults = encodeState();
     buildSimulation();
   }
@@ -434,7 +572,7 @@ async function main() {
       e.preventDefault();
       setPaused(!paused);
     } else if (e.code === "KeyR" || e.code === "KeyH") resetSimulation();
-    else if (e.code === "KeyN" && !isWeather(settings.scene)) {
+    else if (e.code === "KeyN" && !showcase && !isWeather(settings.scene)) {
       settings.grid = settings.grid === "adaptive" ? "uniform" : "adaptive";
       syncPanel();
       buildSimulation();
@@ -467,7 +605,7 @@ async function main() {
 
   const moveTarget = (dir: Vec3, s: number) => dir.forEach((c, i) => (camera.target[i] += c * s));
   const zoom = (factor: number) => {
-    camera.distance = Math.max(1000, Math.min(200000, camera.distance * factor));
+    camera.distance = Math.max(zoomBase / 20, Math.min(zoomBase * 10, camera.distance * factor));
     cameraMoved();
   };
   /** Moves the target with the image, so the point under the cursor stays under it. */
@@ -574,7 +712,9 @@ async function main() {
   function encodeState(): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [key, { obj }] of Object.entries(STATE)) out[key] = encode(obj[field(key)]);
-    out.camera = [...camera.target.map((t) => round(t, 0)), round(camera.distance, 0), round(camera.yaw, 3), round(camera.pitch, 3)].join(",");
+    // Meters: whole ones for the kilometer-sized presets, millimeters for small scenes
+    const digits = zoomBase < 100 ? 3 : 0;
+    out.camera = [...camera.target.map((t) => round(t, digits)), round(camera.distance, digits), round(camera.yaw, 3), round(camera.pitch, 3)].join(",");
     return out;
   }
   /** Values before any edit; sceneDefaults has those of the current scene (step settings, camera). */
@@ -604,7 +744,7 @@ async function main() {
   function scheduleUrlUpdate() {
     clearTimeout(urlTimer);
     urlTimer = window.setTimeout(() => {
-      const params = new URLSearchParams({ scene: dcgrid.scenes[settings.scene] });
+      const params = new URLSearchParams({ scene: current.title });
       for (const [key, value] of Object.entries(encodeState()))
         if (value !== (isSceneKey(key) ? sceneDefaults : appDefaults)[key]) params.set(key, value);
       writtenHash = "#" + params.toString();
@@ -615,15 +755,21 @@ async function main() {
   /** Loads the scene and settings in the URL hash (settings it does not name take their defaults). */
   function loadUrl() {
     const params = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
-    let scene = 0;
-    try {
-      if (params.scene) scene = dcgrid.sceneIndex(/^\d+$/.test(params.scene) ? Number(params.scene) : params.scene);
-    } catch {
-      console.warn(`Unknown scene in the URL: ${params.scene}`);
+    let entry = entries[0];
+    if (params.scene) {
+      const wanted = params.scene.toLowerCase();
+      const found = entries.find((e) => e.title.toLowerCase() === wanted || e.slug === wanted || e.preset === Number(params.scene));
+      if (found) entry = found;
+      else console.warn(`Unknown scene in the URL: ${params.scene}`);
     }
     applyEncoded(appDefaults, (key) => !isSceneKey(key));
     applyEncoded(params, (key) => !isSceneKey(key));
-    selectScene(scene);
+    if (entry.showcase) {
+      selectEntry(entry, params);
+      syncPanel();
+      return;
+    }
+    selectEntry(entry);
     applyEncoded(params, isSceneKey);
     applyStepSettings();
     syncPanel();
@@ -640,6 +786,14 @@ async function main() {
   let lastFrame = performance.now();
   let debugSuspended = false;
 
+  /** After the first render: the loading screen goes once the GPU has drawn it. */
+  function markStarted() {
+    if (started) return;
+    started = true;
+    loading.start("render");
+    device.queue.onSubmittedWorkDone().then(() => loading.hide());
+  }
+
   function frame(now: number) {
     const dtSec = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
@@ -654,6 +808,22 @@ async function main() {
         renderer?.destroy();
         sim?.destroy();
         renderer = sim = null;
+      }
+      const running = showcase?.running;
+      if (running && !debugSuspended) {
+        const step = !paused || stepOnce;
+        stepOnce = false;
+        const layers = running.frame(now / 1000, step);
+        if (step) iteration++;
+        // Showcase scenes animate every frame; skip a frame while a render runs or a simulation resets
+        if (!layers.some((l) => l.renderer.busy || !l.renderer.ready || !l.renderer.simulation.ready)) {
+          const view = orbitCamera(camera, { fov: running.fov, sunDirection: running.sun });
+          if (layers.length > 1) dcgrid.renderMulti(layers, view, context, { scale: settings.renderScale });
+          else layers[0].renderer.render(view, layers[0].settings, context, { scale: settings.renderScale });
+          markStarted();
+          renderFps = renderFps * 0.9 + (1000 / Math.max(1, now - lastRender)) * 0.1;
+          lastRender = now;
+        }
       }
       if (sim?.ready && !debugSuspended) {
         for (const inFlight = sim.stepsInFlight; submitted > inFlight; submitted--) {
@@ -672,11 +842,7 @@ async function main() {
         if (dirty && renderer?.ready && !renderer.busy) {
           dirty = false;
           renderer.render(orbitCamera(camera), render, context, { scale: settings.renderScale });
-          if (!started) {
-            started = true;
-            loading.start("render");
-            device.queue.onSubmittedWorkDone().then(() => loading.hide());
-          }
+          markStarted();
           renderFps = renderFps * 0.9 + (1000 / Math.max(1, now - lastRender)) * 0.1;
           lastRender = now;
         }
@@ -690,6 +856,15 @@ async function main() {
   }
 
   function updateStats() {
+    if (showcase) {
+      stats.iteration = iteration;
+      stats.stepsPerSecond = 0;
+      stats.rendersPerSecond = renderFps;
+      const status = showcase.running?.status?.() ?? "";
+      $("scene-status").textContent = showcase.running ? status : $("scene-status").textContent;
+      setInfo([showcase.running ? "Showcase scene" : "Building simulations…"]);
+      return;
+    }
     if (!sim || !sim.ready || !renderer?.ready) {
       setInfo([sim ? "Building simulation…" : "No simulation"]);
       return;

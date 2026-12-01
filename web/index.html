@@ -36,6 +36,19 @@
         </details>
       </div>
     </div>
+    <nav id="nav" aria-label="Scenes">
+      <button id="scene-button" aria-haspopup="true" aria-expanded="false" aria-controls="scene-menu">
+        <img id="scene-thumb" alt="" width="64" height="40" />
+        <span class="scene-name"><span class="kicker">Scene</span><span id="scene-title"></span></span>
+        <span class="chevron" aria-hidden="true">▾</span>
+      </button>
+      <div id="scene-menu" hidden></div>
+      <div id="scene-info">
+        <p id="scene-text"></p>
+        <div id="scene-actions"></div>
+        <p id="scene-status"></p>
+      </div>
+    </nav>
     <aside id="panel">
       <div id="pane"></div>
       <details id="help">

@@ -1,18 +1,23 @@
-// The showcase's scenes. Each starts its simulations and returns, per frame, the layers to draw (one
-// or more simulations, placed in one world) and the camera.
-import type { Camera, DCGrid, RenderLayer, RenderSettings, Renderer, Simulation, Vec3, Volume } from "dcgrid";
-import { orbitCamera, sceneOrbit } from "dcgrid";
+// The demo's showcase scenes, beyond the preset ones: each starts its own simulations and returns,
+// per frame, the layers to draw (one or more simulations placed in one world). The demo's camera
+// starts at the scene's orbit, and its pause and step controls decide when the scene steps.
+import type { DCGrid, Orbit, RenderLayer, RenderSettings, Renderer, Simulation, Vec3, Volume } from "dcgrid";
+import { sceneOrbit } from "dcgrid";
 
 export interface Running {
-  /** Steps the simulations and returns what to draw. */
-  frame(time: number): { layers: RenderLayer[]; camera: Camera };
+  /** Where the camera starts, its field of view in degrees and the direction towards the sun. */
+  orbit: Orbit;
+  fov?: number;
+  sun?: Vec3;
+  /** Steps the simulations (when `step`) and returns what to draw. */
+  frame(time: number, step: boolean): RenderLayer[];
   /** Buttons shown under the scene's text. */
   actions?: { label: string; run(): void | Promise<void> }[];
   status?(): string;
   destroy(): void;
 }
 
-export interface Scene {
+export interface ShowcaseScene {
   id: string;
   title: string;
   text: string;
@@ -33,11 +38,11 @@ async function part(dcgrid: DCGrid, device: GPUDevice, desc: Parameters<DCGrid["
   return { sim, renderer };
 }
 
-/** Keeps up to two steps of each simulation queued. */
-function stepAll(parts: Part[]) {
+/** Keeps up to two steps of each simulation queued (when stepping). */
+function stepAll(parts: Part[], step: boolean) {
   for (const p of parts) {
     p.sim.poll();
-    if (p.sim.ready && p.sim.stepsInFlight < 2) p.sim.step();
+    if (step && p.sim.ready && p.sim.stepsInFlight < 2) p.sim.step();
   }
 }
 
@@ -65,7 +70,7 @@ const wobble = (t: number, seed: number) => 0.5 * Math.sin(t * 7.1 + seed) + 0.3
 
 // ------------------------------------------------------------------ campfire
 
-const campfire: Scene = {
+const campfire: ShowcaseScene = {
   id: "campfire",
   title: "Campfire",
   text:
@@ -108,29 +113,26 @@ const campfire: Scene = {
         [3, 1.3, 0.3, 90],
         [5, 4, 2.6, 160],
       ],
-      premultiplied: true,
     };
-    const orbit = { target: [w / 2, 1.2, w / 2] as Vec3, distance: 4.2, yaw: 0.6, pitch: 0.15 };
     return {
-      frame(t) {
+      orbit: { target: [w / 2, 1.2, w / 2], distance: 4.2, yaw: 0.6, pitch: 0.15 },
+      fov: 60,
+      sun: [0.3, 0.35, 0.89],
+      frame(t, step) {
         // The flames sway: the sources move a little, and the light flickers with them
         const sway: Vec3 = [embers[0] + 0.05 * wobble(t, 1), embers[1], embers[2] + 0.05 * wobble(t, 2)];
         p.sim.placeSource(1, { center: sway, size: [0.5, 0.22, 0.5] });
-        stepAll([p]);
-        orbit.yaw += 0.0015;
+        stepAll([p], step);
         const flicker = 1.6 + 0.5 * wobble(t, 3);
-        return {
-          layers: [
-            {
-              renderer: p.renderer,
-              settings: {
-                ...settings,
-                lights: [{ type: "point", position: [sway[0], 0.35, sway[2]], color: [1, 0.55, 0.22], intensity: flicker, range: 0.8 }],
-              },
+        return [
+          {
+            renderer: p.renderer,
+            settings: {
+              ...settings,
+              lights: [{ type: "point", position: [sway[0], 0.35, sway[2]], color: [1, 0.55, 0.22], intensity: flicker, range: 0.8 }],
             },
-          ],
-          camera: orbitCamera(orbit, { fov: 60, sunDirection: [0.3, 0.35, 0.89] }),
-        };
+          },
+        ];
       },
       destroy: () => destroyAll([p]),
     };
@@ -139,7 +141,7 @@ const campfire: Scene = {
 
 // ------------------------------------------------------------------ two domains
 
-const domains: Scene = {
+const domains: ShowcaseScene = {
   id: "domains",
   title: "Two domains, one image",
   text:
@@ -163,25 +165,22 @@ const domains: Scene = {
     // b turned a quarter about y (about its origin corner), raised and moved aside
     const turn = Math.PI / 4;
     return {
-      frame() {
-        stepAll([a, b]);
-        orbit.yaw += 0.002;
-        return {
-          layers: [
-            { renderer: a.renderer, settings: { ...scene.render, smokeColor: [1, 0.62, 0.5], premultiplied: true } },
-            {
-              renderer: b.renderer,
-              settings: {
-                ...scene.render,
-                floor: false,
-                smokeColor: [0.5, 0.72, 1],
-                domainPosition: [size * 0.45, size * 0.35, size * 0.8],
-                domainRotation: [0, Math.sin(turn), 0, Math.cos(turn)],
-              },
+      orbit,
+      frame(_, step) {
+        stepAll([a, b], step);
+        return [
+          { renderer: a.renderer, settings: { ...scene.render, smokeColor: [1, 0.62, 0.5] } },
+          {
+            renderer: b.renderer,
+            settings: {
+              ...scene.render,
+              floor: false,
+              smokeColor: [0.5, 0.72, 1],
+              domainPosition: [size * 0.45, size * 0.35, size * 0.8],
+              domainRotation: [0, Math.sin(turn), 0, Math.cos(turn)],
             },
-          ],
-          camera: orbitCamera(orbit),
-        };
+          },
+        ];
       },
       destroy: () => destroyAll([a, b]),
     };
@@ -216,7 +215,7 @@ function vortexRing(n: number, box: number, center: Vec3, R: number, core: numbe
   return { density: { size: [n, n, n] as Vec3, data: density }, velocity: { size: [n, n, n] as Vec3, data: velocity, channels: 4 } };
 }
 
-const ring: Scene = {
+const ring: ShowcaseScene = {
   id: "ring",
   title: "Smoke ring",
   text:
@@ -244,38 +243,34 @@ const ring: Scene = {
     };
     await start();
     let cells = false;
-    const orbit = { target: [box / 2, box * 0.5, box / 2] as Vec3, distance: 8, yaw: 0.3, pitch: 0.3 };
     let steps = 0;
     const running: Running = {
-      frame() {
+      orbit: { target: [box / 2, box * 0.55, box / 2], distance: 5.5, yaw: 0.3, pitch: 0.5 },
+      fov: 60,
+      frame(_, step) {
         if (p.sim.ready && steps > 420) {
           steps = 0;
           void start();
         }
-        if (p.sim.ready && p.sim.stepsInFlight < 2) {
+        if (step && p.sim.ready && p.sim.stepsInFlight < 2) {
           p.sim.step();
           steps++;
         }
         p.sim.poll();
-        orbit.yaw += 0.002;
-        return {
-          layers: [
-            {
-              renderer: p.renderer,
-              settings: {
-                channel: cells ? "cell_size" : "fluid",
-                shadows: !cells,
-                sliceAxis: "z",
-                slicePosition: 0.5,
-                smokeColor: [0.85, 0.86, 0.9],
-                smokePhase: true,
-                solids: false,
-                premultiplied: true,
-              },
+        return [
+          {
+            renderer: p.renderer,
+            settings: {
+              channel: cells ? "cell_size" : "fluid",
+              shadows: !cells,
+              sliceAxis: "z",
+              slicePosition: 0.5,
+              smokeColor: [0.85, 0.86, 0.9],
+              smokePhase: true,
+              solids: false,
             },
-          ],
-          camera: orbitCamera(orbit, { fov: 60 }),
-        };
+          },
+        ];
       },
       actions: [
         { label: "Show cells", run: () => void (cells = !cells) },
@@ -293,7 +288,7 @@ const ring: Scene = {
 
 // ------------------------------------------------------------------ branching
 
-const branching: Scene = {
+const branching: ShowcaseScene = {
   id: "branching",
   title: "Branching from a checkpoint",
   text:
@@ -334,23 +329,21 @@ const branching: Scene = {
       [0.55, 0.7, 1],
     ];
     return {
-      frame() {
+      orbit,
+      frame(_, step) {
         if (!branching && since > 240) {
           branching = true;
           void branch().then(() => ((since = 0), (branching = false)));
         }
-        if (!branching && parts.every((p) => p.sim.ready && p.sim.stepsInFlight < 2)) {
+        if (step && !branching && parts.every((p) => p.sim.ready && p.sim.stepsInFlight < 2)) {
           for (const p of parts) p.sim.step();
           since++;
         }
         for (const p of parts) p.sim.poll();
-        return {
-          layers: parts.map((p, i) => ({
-            renderer: p.renderer,
-            settings: { ...scene.render, floor: i === 0, smokeColor: colors[i], domainPosition: [i * gap, 0, 0] as Vec3, premultiplied: true },
-          })),
-          camera: orbitCamera(orbit),
-        };
+        return parts.map((p, i) => ({
+          renderer: p.renderer,
+          settings: { ...scene.render, floor: i === 0, smokeColor: colors[i], domainPosition: [i * gap, 0, 0] as Vec3 },
+        }));
       },
       status: () => `${since} steps since the checkpoint (${(state.byteLength / 1e6).toFixed(1)} MB)`,
       destroy: () => destroyAll(parts),
@@ -358,4 +351,4 @@ const branching: Scene = {
   },
 };
 
-export const SCENES: Scene[] = [campfire, domains, ring, branching];
+export const SHOWCASE: ShowcaseScene[] = [campfire, domains, ring, branching];
