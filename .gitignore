@@ -3,3 +3,5 @@ bin
 .vs/
 CMakeSettings.json
 .DS_Store
+.vercel
+.env*
