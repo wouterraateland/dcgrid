@@ -16,6 +16,7 @@ namespace {
 const char* FACE_TYPES[] = {"no_slip", "free_slip", "inflow", "outflow", "wind"};
 const char* FACE_NAMES[] = {"-x", "+x", "-y", "+y", "-z", "+z"};
 const char* CRITERIA[] = {"static", "vorticity", "density"};
+const char* ADVECTION[] = {"semi_lagrangian", "maccormack"};
 const char* CHANNELS[] = {"fluid", "density", "velocity", "fluidity", "cell_size"};
 
 template <size_t N>
@@ -91,6 +92,7 @@ json descToJson(const DCGridDesc& d) {
             {"densityDissipation", d.densityDissipation},
             {"vorticityConfinement", d.vorticityConfinement},
             {"densityBuoyancy", d.densityBuoyancy},
+            {"advection", ADVECTION[d.advection]},
             {"scalarCount", d.scalarCount},
             {"scalars", scalarsToJson(d.scalars)}};
   if (d.extensions & DCGRID_EXTENSION_WEATHER)
@@ -120,6 +122,7 @@ DCGridDesc descFromJson(const json& j) {
   if (j.contains("densityDissipation")) d.densityDissipation = j["densityDissipation"];
   if (j.contains("vorticityConfinement")) d.vorticityConfinement = j["vorticityConfinement"];
   if (j.contains("densityBuoyancy")) d.densityBuoyancy = j["densityBuoyancy"];
+  if (j.contains("advection")) d.advection = DCGridAdvection(lookup(ADVECTION, j["advection"], "advection scheme"));
   if (j.contains("scalarCount")) d.scalarCount = j["scalarCount"];
   if (j.contains("scalars")) scalarsFromJson(j["scalars"], d.scalars);
   if (j.contains("weather") && !j["weather"].is_null()) {
@@ -289,6 +292,7 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
                {"pressureCoarseSmoothing", p.pressureCoarseSmoothing},
                {"densityDissipation", p.densityDissipation},
                {"densityBuoyancy", p.densityBuoyancy},
+               {"advection", ADVECTION[p.advection]},
                {"scalars", scalarsToJson(p.scalars)}});
 }
 
@@ -311,6 +315,7 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, c
     if (j.contains("densityDissipation")) p.densityDissipation = j["densityDissipation"];
     if (j.contains("scalars")) scalarsFromJson(j["scalars"], p.scalars);
     if (j.contains("densityBuoyancy")) p.densityBuoyancy = j["densityBuoyancy"];
+    if (j.contains("advection")) p.advection = DCGridAdvection(lookup(ADVECTION, j["advection"], "advection scheme"));
     return dcgridSetStepParams(sim, &p);
   });
 }

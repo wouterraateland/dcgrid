@@ -408,6 +408,17 @@ fn scalarBndCond(q: f32, k: u32, x: i32, y: i32, z: i32, scale: i32) -> f32 {
   }
 }
 
+// Field f of the advected scalars: 0 the density, 1 + k extra scalar field k
+fn fieldBndCond(q: f32, f: u32, x: i32, y: i32, z: i32, scale: i32) -> f32 {
+  if (f == 0u) { return densityBndCond(q, x, y, z, scale); }
+  return scalarBndCond(q, f - 1u, x, y, z, scale);
+}
+
+fn fieldDecay(f: u32) -> f32 {
+  if (f == 0u) { return params.densityDecay; }
+  return params.scalarDecay[f - 1u];
+}
+
 // Sampling state shared by the raymarcher (MarchAux in raymarching.cuh).
 // ci[1] is +z, ci[2] is +y, ci[4] is +x.
 struct Aux {

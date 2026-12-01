@@ -47,6 +47,13 @@ export interface ScalarSettings {
   buoyancy: number;
 }
 
+/**
+ * semi_lagrangian: first order, stable, smooths the fields out. maccormack: a step forward and one
+ * back estimate the error, which is subtracted (clamped); sharper smoke and swirls at about twice the
+ * advection cost.
+ */
+export type Advection = "semi_lagrangian" | "maccormack";
+
 /** What the adaptive grid refines towards: a fixed focus point, vorticity, or smoke density. */
 export type Criterion = "static" | "vorticity" | "density";
 
@@ -96,6 +103,8 @@ export interface SimulationDesc {
   vorticityConfinement?: number;
   /** Upward acceleration in m/s² per unit of density (along the domain's +y; negative sinks). */
   densityBuoyancy?: number;
+  /** Advection of the velocity, density and extra scalar fields (default "semi_lagrangian"). */
+  advection?: Advection;
   /**
    * Extra scalar fields advected besides the density (0 to MAX_SCALARS; fixed at creation): several
    * smokes, a dye, a temperature. Scalar sources add to them (setSource's `field`), inflow faces bring
@@ -122,6 +131,7 @@ export interface StepParams {
   densityDissipation: number;
   vorticityConfinement: number;
   densityBuoyancy: number;
+  advection: Advection;
   /** Per extra scalar field (MAX_SCALARS entries); setStepParams takes partial ones. */
   scalars: ScalarSettings[];
 }

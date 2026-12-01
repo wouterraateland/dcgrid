@@ -382,6 +382,107 @@ fn advect_scalars(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   }
 }
 
+// ---------------------------------------------------------------- MacCormack advection
+//
+// Scalars (maccormack_forward, then maccormack_correct): the forward semi-Lagrangian result goes to
+// TEMP (accumulated into coarse cells by the host), the corrected one to TEMP + NC. Velocity
+// (maccormack_velocity): from advect_velocity's result in TEMP, corrected in place.
+
+fn cellCenter(c: Cell) -> vec3f { return (vec3f(c.pos) + .5) * f32(1 << c.level); }
+
+fn fieldAt(f: u32, i: u32) -> f32 {
+  if (f == 0u) { return cellData[i]; }
+  return scalarAt(f - 1u, i);
+}
+
+// Field f (or its forward result in TEMP) interpolated at a sample
+fn interpolateField(s: Sample, f: u32, fromTemp: bool) -> f32 {
+  var q = 0.0;
+  for (var k = 0u; k < 8u; k++) {
+    let p = s.x0.xyz + cornerOffset(k);
+    let v = select(fieldAt(f, s.i[k]), cellData[TEMP + s.i[k]], fromTemp);
+    q += fieldBndCond(v, f, p.x, p.y, p.z, s.scale) * s.w[k];
+  }
+  return q;
+}
+
+// args.a: field
+@compute @workgroup_size(64)
+fn maccormack_forward(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  var q = 0.0;
+  if (childIndex(c.subblockIndex) == NOT_FOUND) {
+    let s = initSample(cellCenter(c) - velocityAt(c.cellIndex) * params.dt * params.rdx);
+    if (s.wAcc >= 1e-6) { q = interpolateField(s, args.a, false); }
+  }
+  cellData[TEMP + c.cellIndex] = q;
+}
+
+// args.a: field. The error estimate is half the difference between the field and the forward result
+// traced back; the result is clamped to the values the forward step interpolated.
+@compute @workgroup_size(64)
+fn maccormack_correct(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  var q = 0.0;
+  if (childIndex(c.subblockIndex) == NOT_FOUND) {
+    let f = args.a;
+    let travel = velocityAt(c.cellIndex) * params.dt * params.rdx;
+    let forward = cellData[TEMP + c.cellIndex];
+    q = forward;
+    let back = initSample(cellCenter(c) - travel);
+    let ahead = initSample(cellCenter(c) + travel);
+    if (back.wAcc >= 1e-6 && ahead.wAcc >= 1e-6) {
+      var lo = FLT_MAX;
+      var hi = -FLT_MAX;
+      for (var k = 0u; k < 8u; k++) {
+        if (back.w[k] <= 0.0) { continue; }
+        let p = back.x0.xyz + cornerOffset(k);
+        let v = fieldBndCond(fieldAt(f, back.i[k]), f, p.x, p.y, p.z, back.scale);
+        lo = min(lo, v);
+        hi = max(hi, v);
+      }
+      q = clamp(forward + .5 * (fieldAt(f, c.cellIndex) - interpolateField(ahead, f, true)), lo, hi);
+    }
+    q *= fieldDecay(f);
+  }
+  cellData[TEMP + NC + c.cellIndex] = q;
+}
+
+fn tempVelocity(i: u32) -> vec3f {
+  let b = TEMP + 3u * i;
+  return vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);
+}
+
+// Reads the velocity of its own cell only, so it can write it in place
+@compute @workgroup_size(64)
+fn maccormack_velocity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid || childIndex(c.subblockIndex) != NOT_FOUND) { return; }
+  let u = velocityAt(c.cellIndex);
+  let forward = tempVelocity(c.cellIndex);
+  var r = forward;
+  let ahead = initSample(cellCenter(c) + u * params.dt * params.rdx);
+  if (ahead.wAcc >= 1e-6) {
+    var back = vec3f(0.0);
+    for (var k = 0u; k < 8u; k++) {
+      let p = ahead.x0.xyz + cornerOffset(k);
+      back += velocityBndCond(tempVelocity(ahead.i[k]), p.x, p.y, p.z, ahead.scale) * ahead.w[k];
+    }
+    var lo = forward;
+    var hi = forward;
+    let offsets = array<i32, 6>(-AA, AA, -AW, AW, -1, 1);
+    for (var k = 0; k < 6; k++) {
+      let n = tempVelocity(neighbor(c, offsets[k]));
+      lo = min(lo, n);
+      hi = max(hi, n);
+    }
+    r = clamp(forward + .5 * (u - back), lo, hi);
+  }
+  setVelocity(c.cellIndex, r);
+}
+
 @compute @workgroup_size(64)
 fn calc_divergence(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let c = useCell(wid, nwg, lid);
@@ -510,7 +611,8 @@ fn prolongate(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: v
   cellData[PRES + c.cellIndex] = prolongScalar(s, PRES);
 }
 
-// args.a = level, args.b = 0: velocity, 1: scalar field at offset args.c. One thread per subblock.
+// args.a = level, args.b = 0: velocity, 1: scalar field at offset args.c, 2: vector field at offset
+// args.c (xyz interleaved). One thread per subblock.
 @compute @workgroup_size(64)
 fn accumulate(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let level = args.a;
@@ -530,6 +632,16 @@ fn accumulate(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: v
     var v = vec3f(0.0);
     for (var i = 0u; i < 8u; i++) { v += velocityAt(first + i); }
     setVelocity(parentCell, v * .125);
+  } else if (args.b == 2u) {
+    var v = vec3f(0.0);
+    for (var i = 0u; i < 8u; i++) {
+      let b = args.c + 3u * (first + i);
+      v += vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);
+    }
+    let b = args.c + 3u * parentCell;
+    cellData[b] = v.x * .125;
+    cellData[b + 1u] = v.y * .125;
+    cellData[b + 2u] = v.z * .125;
   } else {
     let offset = args.c;
     var q = 0.0;

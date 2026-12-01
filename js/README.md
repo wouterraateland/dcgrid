@@ -63,6 +63,7 @@ These settings go in the description and can change between steps with `sim.setS
 
 - `densityDissipation`: the fraction of the density that fades per second (rate k: it decays as exp(-k t)).
 - `vorticityConfinement`: a strength in m/s (0: off) that adds back the swirls numerical diffusion smooths out, especially in coarse adaptive regions.
+- `advection`: `"semi_lagrangian"` (default; stable, but smooths the fields out) or `"maccormack"`: a step forward and one back estimate the error, which is subtracted and clamped. It keeps the density, extra scalar fields and velocity sharper at about twice the advection cost.
 - `pressureSmoothing` and `pressureCoarseSmoothing`: Jacobi iteration pairs of the pressure solver on each multigrid level and on the coarsest one. 0 is the grid's default (adaptive: 5 and 5; uniform: 1 and 2). More iterations leave less divergence (less volume loss) at more cost.
 
 ## Output

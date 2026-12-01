@@ -78,6 +78,19 @@ typedef enum DCGridFaceType {
   DCGRID_FACE_WIND = 4,
 } DCGridFaceType;
 
+typedef enum DCGridAdvection {
+  /** First-order semi-Lagrangian: stable, but smooths the fields out. */
+  DCGRID_ADVECTION_SEMI_LAGRANGIAN = 0,
+  /**
+   * MacCormack: a semi-Lagrangian step forward and one back estimate its error, which is then
+   * subtracted. Keeps the density, the extra scalar fields and the velocity sharper, at about twice the
+   * advection cost. The density and scalars are clamped to the values the step interpolated, the
+   * velocity to the range of the semi-Lagrangian result around each cell. (The weather extension's
+   * own fields stay semi-Lagrangian.)
+   */
+  DCGRID_ADVECTION_MACCORMACK = 1,
+} DCGridAdvection;
+
 /** Face indices in DCGridDesc.faces. */
 enum {
   DCGRID_FACE_NEGATIVE_X = 0,
@@ -179,6 +192,7 @@ typedef struct DCGridDesc {
    * own (DCGridScalar.buoyancy).
    */
   float densityBuoyancy;
+  DCGridAdvection advection;
   /**
    * Extra scalar fields advected besides the density (0 to DCGRID_MAX_SCALARS; fixed at creation):
    * several smokes, a dye, a temperature. Scalar sources add to them (dcgridSetSourceField), inflow
@@ -229,6 +243,7 @@ typedef struct DCGridStepParams {
   float vorticityConfinement;
   DCGridScalar scalars[DCGRID_MAX_SCALARS];
   float densityBuoyancy;
+  DCGridAdvection advection;
 } DCGridStepParams;
 
 void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* params);

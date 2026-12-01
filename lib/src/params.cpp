@@ -27,6 +27,7 @@ void validateDesc(const DCGridDesc& d) {
   if (!(d.dt > 0)) fail("The time step must be positive");
   if (d.grid != DCGRID_GRID_ADAPTIVE && d.grid != DCGRID_GRID_UNIFORM) fail("Unknown grid type");
   if (d.criterion > DCGRID_CRITERION_DENSITY) fail("Unknown criterion");
+  if (d.advection > DCGRID_ADVECTION_MACCORMACK) fail("Unknown advection scheme");
   for (const DCGridFace& f : d.faces) {
     if (f.type > DCGRID_FACE_WIND) fail("Unknown face type");
     if (f.type == DCGRID_FACE_WIND && !(d.extensions & DCGRID_EXTENSION_WEATHER))

@@ -76,7 +76,10 @@ void UniformGrid::recordStep() {
   phase.emplace("advection");
   // advectVelocity
   runLevel("advect_velocity", 0, {0});
-  runner_.copy(buffers_[4], 0, buffers_[1], 0, 12ull * numCells_);
+  if (desc_.advection == DCGRID_ADVECTION_MACCORMACK)
+    runLevel("maccormack_velocity", 0, {0});
+  else
+    runner_.copy(buffers_[4], 0, buffers_[1], 0, 12ull * numCells_);
   if (smokeBuoyancy()) runLevel("apply_smoke_buoyancy", 0, {0});
   if (desc_.vorticityConfinement > 0) {
     phase.emplace("vorticity confinement");
@@ -106,6 +109,19 @@ void UniformGrid::recordStep() {
   runLevel("apply_pressure", 0, {0});
   phase.emplace("advection");
   // advectDensity
+  if (desc_.advection == DCGRID_ADVECTION_MACCORMACK) {
+    // Forward into temp [0, N), corrected into temp [N, 2N)
+    const uint64_t n = 4ull * numCells_;
+    for (uint32_t f = 0; f <= desc_.scalarCount; f++) {
+      runLevel("maccormack_forward", 0, {f});
+      runLevel("maccormack_correct", 0, {f});
+      if (f == 0)
+        runner_.copy(buffers_[4], n, buffers_[0], 0, n);
+      else
+        runner_.copy(buffers_[4], n, buffers_[5], (f - 1) * n, n);
+    }
+    return;
+  }
   runLevel("advect_density", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[0], 0, 4ull * numCells_);
   // Extra scalar fields, up to three at a time through the temporary buffer

@@ -862,6 +862,59 @@ void testBuoyancy(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+void testAdvection(const Device& gpu, DCGridGrid grid) {
+  std::printf("Advection schemes (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  // A steady wind along +x (free-slip sides)
+  DCGridSimulation* sim = smallSim(gpu, grid, 64, [](DCGridDesc& d) {
+    d.scalarCount = 1;
+    d.faces[DCGRID_FACE_NEGATIVE_X] = {DCGRID_FACE_INFLOW, {50, 0, 0}, 0};
+    d.faces[DCGRID_FACE_POSITIVE_X] = {DCGRID_FACE_OUTFLOW, {0, 0, 0}, 0};
+    for (int f = 2; f < 6; f++) d.faces[f].type = DCGRID_FACE_FREE_SLIP;
+  });
+  const uint32_t n = 32, sn = 16;
+  Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+  const std::vector<float> puff = ball(sn, .45f, 1, 0);
+  DCGridHostVolume v{{sn, sn, sn}, 1, puff.data()};
+  const DCGridPlacement at = box(2000, 3200, 3200, 1600);
+  // A puff of density and of scalar 0, carried 10 cells downwind: its peak and Σρ²/Σρ (sharpness)
+  auto carry = [&](DCGridAdvection scheme) {
+    DCGridStepParams p;
+    dcgridGetStepParams(sim, &p);
+    p.advection = scheme;
+    check(dcgridSetStepParams(sim, &p));
+    check(dcgridReset(sim));
+    waitReady(gpu, sim);
+    check(dcgridSetSource(sim, 0, &v, &at));
+    check(dcgridSetSource(sim, 1, &v, &at));
+    check(dcgridSetSourceField(sim, 1, 1));
+    steps(gpu, sim, 1);
+    check(dcgridSetSource(sim, 0, nullptr, nullptr));
+    check(dcgridSetSource(sim, 1, nullptr, nullptr));
+    steps(gpu, sim, 20);
+    std::array<double, 4> r{};
+    for (int f = 0; f < 2; f++) {
+      const auto rho = sample(gpu, sim, f ? DCGridField(DCGRID_FIELD_SCALAR_0) : DCGRID_FIELD_DENSITY, scalar, 1);
+      double sum = 0, sq = 0, peak = 0;
+      for (float x : rho) sum += x, sq += double(x) * x, peak = std::max(peak, double(x));
+      r[2 * f] = peak;
+      r[2 * f + 1] = sum > 0 && std::isfinite(sq) ? sq / sum : 0;
+    }
+    return r;
+  };
+  const auto semi = carry(DCGRID_ADVECTION_SEMI_LAGRANGIAN), mac = carry(DCGRID_ADVECTION_MACCORMACK);
+  expect(mac[1] > semi[1] * 1.1 && mac[0] <= 1.001,
+         "MacCormack keeps the density sharper (Σρ²/Σρ " + std::to_string(semi[1]) + " semi-Lagrangian, " +
+             std::to_string(mac[1]) + " MacCormack; peak " + std::to_string(mac[0]) + ")");
+  expect(mac[3] > semi[3] * 1.1, "and the scalar field (" + std::to_string(semi[3]) + ", " + std::to_string(mac[3]) + ")");
+  const auto again = carry(DCGRID_ADVECTION_SEMI_LAGRANGIAN);
+  expect(again == semi, "switching back reproduces the semi-Lagrangian run");
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  p.advection = DCGridAdvection(2);
+  expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "unknown schemes are rejected");
+  dcgridDestroy(sim);
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -909,6 +962,8 @@ int runSelfTest() {
     testScalars(gpu, DCGRID_GRID_UNIFORM);
     testBuoyancy(gpu, DCGRID_GRID_ADAPTIVE);
     testBuoyancy(gpu, DCGRID_GRID_UNIFORM);
+    testAdvection(gpu, DCGRID_GRID_ADAPTIVE);
+    testAdvection(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
     testErrors(gpu);

@@ -54,8 +54,10 @@ class AdaptiveGrid : public FluidSimulation {
   void setTerrain(const DCGridTerrainMap* terrain) override;
   /** The initial surface buffer: the caller's terrain or the procedural one. */
   std::vector<float> surface() const;
-  /** Copies `words` from the start of the temporaries (TEMP) to `offset` in cellData. */
-  void copyFromTemp(uint64_t offset, uint64_t words);
+  /** Copies `words` from `from` words into the temporaries (TEMP) to `offset` in cellData. */
+  void copyFromTemp(uint64_t offset, uint64_t words, uint64_t from = 0);
+  /** MacCormack advection of a scalar field (0: density, 1 + k: extra field k) stored at `offset`. */
+  void advectMacCormack(uint32_t field, uint64_t offset);
 
   std::shared_ptr<PendingScores> requestScores();
   /** Maps the staging buffer once the submission that fills it is done. */

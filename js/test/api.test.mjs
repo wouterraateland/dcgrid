@@ -287,6 +287,27 @@ test("emits and renders two colored smokes", async () => {
   sim.destroy();
 });
 
+test("advects with MacCormack past a solid", async () => {
+  for (const grid of ["adaptive", "uniform"]) {
+    const scene = dcgrid.describeScene("Sphere obstacle", 64, { grid, maxBlocks: 4000 });
+    const sim = dcgrid.create(device, { ...scene.desc, advection: "maccormack" });
+    await sim.whenReady();
+    sim.applyScene("Sphere obstacle");
+    assert.equal(sim.getStepParams().advection, "maccormack");
+    for (let i = 0; i < 30; i++) sim.step();
+    await sim.idle();
+    const vector = volumeTexture(32, "rgba32float");
+    await sim.sampleField("velocity", vector);
+    const vel = await readVolume(vector, 4);
+    let fastest = 0;
+    for (let i = 0; i < vel.length; i += 4) fastest = Math.max(fastest, Math.hypot(vel[i], vel[i + 1], vel[i + 2]));
+    const inflow = Math.hypot(...scene.desc.faces["-y"].velocity);
+    assert.ok(Number.isFinite(fastest) && fastest < 3 * inflow, `${grid}: stable (fastest ${fastest} m/s, inflow ${inflow})`);
+    assert.throws(() => sim.setStepParams({ advection: "bfecc" }), (e) => e.code === "invalid_argument");
+    sim.destroy();
+  }
+});
+
 test("takes volumes from GPU textures and updates regions", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
   await sim.whenReady();

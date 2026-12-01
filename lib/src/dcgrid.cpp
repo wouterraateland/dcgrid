@@ -220,12 +220,30 @@ void AdaptiveGrid::accumulate(std::optional<uint32_t> fieldOffset) {
 void AdaptiveGrid::advectVelocity() {
   ProfilePhase phase("advection");
   run("advect_velocity", M_);
-  copyFromTemp(L_->offset("VEL"), L_->size("VEL"));
+  if (desc_.advection == DCGRID_ADVECTION_MACCORMACK) {
+    // Coarse cells of the forward result, which the correction samples
+    const uint32_t temp = uint32_t(L_->offset("TEMP"));
+    for (int level = 0; level < levels_ - 1; level++)
+      run("accumulate", iDivUp(maxNumBlocksLevel_[level] * 8, 64), {uint32_t(level), 2, temp, 0});
+    run("maccormack_velocity", M_);
+  } else {
+    copyFromTemp(L_->offset("VEL"), L_->size("VEL"));
+  }
   accumulate(std::nullopt);
+}
+
+void AdaptiveGrid::advectMacCormack(uint32_t field, uint64_t offset) {
+  const uint64_t NC = uint64_t(M_) * BV;
+  run("maccormack_forward", M_, {field});
+  accumulate(uint32_t(L_->offset("TEMP")));
+  run("maccormack_correct", M_, {field});
+  copyFromTemp(offset, NC, NC);
+  accumulate(uint32_t(offset));
 }
 
 void AdaptiveGrid::advectDensity() {
   ProfilePhase phase("advection");
+  if (desc_.advection == DCGRID_ADVECTION_MACCORMACK) return advectMacCormack(0, L_->offset("DENSITY"));
   run("advect_density", M_);
   copyFromTemp(L_->offset("DENSITY"), L_->size("DENSITY"));
   accumulate(uint32_t(L_->offset("DENSITY")));
@@ -236,6 +254,10 @@ void AdaptiveGrid::advectScalars() {
   if (count == 0) return;
   ProfilePhase phase("advection");
   const uint64_t NC = uint64_t(M_) * BV, first = L_->offset("SCALARS");
+  if (desc_.advection == DCGRID_ADVECTION_MACCORMACK) {
+    for (uint32_t k = 0; k < count; k++) advectMacCormack(k + 1, first + k * NC);
+    return;
+  }
   // Up to three fields at a time through the temporaries
   for (uint32_t k = 0; k < count; k += 3) {
     const uint32_t n = std::min(3u, count - k);
@@ -245,8 +267,8 @@ void AdaptiveGrid::advectScalars() {
   for (uint32_t k = 0; k < count; k++) accumulate(uint32_t(first + k * NC));
 }
 
-void AdaptiveGrid::copyFromTemp(uint64_t offset, uint64_t words) {
-  runner_.copy(cellData_, 4 * L_->offset("TEMP"), cellData_, 4 * offset, 4 * words);
+void AdaptiveGrid::copyFromTemp(uint64_t offset, uint64_t words, uint64_t from) {
+  runner_.copy(cellData_, 4 * (L_->offset("TEMP") + from), cellData_, 4 * offset, 4 * words);
 }
 
 void AdaptiveGrid::project() {

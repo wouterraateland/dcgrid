@@ -172,6 +172,96 @@ fn advect_scalars(@builtin(global_invocation_id) g: vec3u) {
   }
 }
 
+// ---------------------------------------------------------------- MacCormack advection
+//
+// Scalars: maccormack_forward writes the semi-Lagrangian result to temp [0, N), maccormack_correct
+// the corrected one to temp [N, 2N). Velocity: maccormack_velocity corrects advect_velocity's result
+// in temp into the velocity.
+
+fn fieldAt(f: u32, i: u32) -> f32 {
+  if (f == 0u) { return density[i]; }
+  return scalars[(f - 1u) * N + i];
+}
+
+fn interpolateField(s: Sample, f: u32, fromTemp: bool) -> f32 {
+  var q = 0.0;
+  for (var k = 0u; k < 8u; k++) {
+    let o = cornerOffset(k);
+    let v = select(fieldAt(f, s.i[k]), temp[s.i[k]], fromTemp);
+    q += fieldBndCond(v, f, s.x0 + o.x, s.y0 + o.y, s.z0 + o.z, 1) * s.w[k];
+  }
+  return q;
+}
+
+// args.a: field
+@compute @workgroup_size(8, 8, 4)
+fn maccormack_forward(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let idx = idx3(p.x, p.y, p.z);
+  let s = initSample(vec3f(g) + .5 - velocityAt(idx) * params.dt * params.rdx);
+  var q = 0.0;
+  if (s.wAcc >= 1e-6) { q = interpolateField(s, args.a, false); }
+  temp[idx] = q;
+}
+
+// args.a: field (see the adaptive grid's maccormack_correct)
+@compute @workgroup_size(8, 8, 4)
+fn maccormack_correct(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let idx = idx3(p.x, p.y, p.z);
+  let f = args.a;
+  let travel = velocityAt(idx) * params.dt * params.rdx;
+  let forward = temp[idx];
+  var q = forward;
+  let back = initSample(vec3f(g) + .5 - travel);
+  let ahead = initSample(vec3f(g) + .5 + travel);
+  if (back.wAcc >= 1e-6 && ahead.wAcc >= 1e-6) {
+    var lo = FLT_MAX;
+    var hi = -FLT_MAX;
+    for (var k = 0u; k < 8u; k++) {
+      if (back.w[k] <= 0.0) { continue; }
+      let o = cornerOffset(k);
+      let v = fieldBndCond(fieldAt(f, back.i[k]), f, back.x0 + o.x, back.y0 + o.y, back.z0 + o.z, 1);
+      lo = min(lo, v);
+      hi = max(hi, v);
+    }
+    q = clamp(forward + .5 * (fieldAt(f, idx) - interpolateField(ahead, f, true)), lo, hi);
+  }
+  temp[N + idx] = q * fieldDecay(f);
+}
+
+// Reads the velocity of its own cell only, so it can write it in place
+@compute @workgroup_size(8, 8, 4)
+fn maccormack_velocity(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let idx = idx3(p.x, p.y, p.z);
+  let u = velocityAt(idx);
+  let forward = tempVector(idx);
+  var r = forward;
+  let ahead = initSample(vec3f(g) + .5 + u * params.dt * params.rdx);
+  if (ahead.wAcc >= 1e-6) {
+    var back = vec3f(0.0);
+    for (var k = 0u; k < 8u; k++) {
+      let o = cornerOffset(k);
+      back += velocityBndCond(tempVector(ahead.i[k]), ahead.x0 + o.x, ahead.y0 + o.y, ahead.z0 + o.z, 1) * ahead.w[k];
+    }
+    var lo = forward;
+    var hi = forward;
+    let n = neighbors(p.x, p.y, p.z);
+    for (var k = 0; k < 6; k++) {
+      lo = min(lo, tempVector(n[k]));
+      hi = max(hi, tempVector(n[k]));
+    }
+    r = clamp(forward + .5 * (u - back), lo, hi);
+  }
+  velocity[3u * idx] = r.x;
+  velocity[3u * idx + 1u] = r.y;
+  velocity[3u * idx + 2u] = r.z;
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn calc_divergence(@builtin(global_invocation_id) g: vec3u) {
   if (!inDomain(g)) { return; }
