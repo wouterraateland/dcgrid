@@ -85,7 +85,7 @@ The panel has five scenes: sphere obstacle, open plume, wind over hills, and two
 
 Grid sizes are smaller than in the CUDA version (default DCGrid: 256 × 512 × 256 finest resolution with a 40,000-block budget) and can be changed in the panel ([Tweakpane](https://tweakpane.github.io/docs/)). Drag to orbit the camera, right-drag or shift-drag (two fingers on touch) to pan, and scroll or pinch to zoom. The keyboard controls below also work, with <kbd>R</kbd> as well as <kbd>H</kbd> resetting the simulation and keys 1–5 selecting the normal, density, velocity, fluidity and resolution views; the page's "Keyboard and mouse" section lists them. The URL keeps the scene, camera and changed settings, so a view can be shared by copying it.
 
-To use the simulation in your own page, see the [npm package](js/README.md) and [examples/basic](examples/basic), a preset scene in a canvas in about 30 lines.
+To use the simulation in your own page, see the [npm package](js/README.md) and [examples/basic](examples/basic), a preset scene in a canvas in about 30 lines. [examples/showcase](examples/showcase) has scenes for the rest: a glowing campfire with a point light, two placed simulations in one image, a smoke ring from initial conditions, and runs branching from a checkpoint.
 
 ## Running natively
 

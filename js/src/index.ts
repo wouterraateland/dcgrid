@@ -392,7 +392,6 @@ export interface RenderSettings {
   sliceRange: [number, number];
 }
 
-/** Render options (Renderer.render). */
 /** One simulation of DCGrid.renderMulti: its renderer and settings (placed with domainPosition and domainRotation). */
 export interface RenderLayer {
   renderer: Renderer;
@@ -402,6 +401,7 @@ export interface RenderLayer {
 /** Simulations one render can draw together (DCGrid.renderMulti). */
 export const MAX_RENDER_LAYERS = 4;
 
+/** Render options (Renderer.render). */
 export interface RenderOptions {
   /** Canvas targets: the raymarched resolution as a fraction of the canvas (default 1). */
   scale?: number;

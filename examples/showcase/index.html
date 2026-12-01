@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>dcgrid: showcase</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: radial-gradient(circle at 50% 40%, #2a3038, #0b0d10 75%); color: #e8e8e8; font: 14px/1.45 system-ui, sans-serif; overflow: hidden; }
+      canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; }
+      #panel { position: fixed; left: 16px; top: 16px; max-width: min(380px, calc(100vw - 32px)); background: rgba(12, 14, 18, .78); border: 1px solid rgba(255, 255, 255, .1); border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(6px); }
+      #scenes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+      button { font: inherit; color: inherit; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .15); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+      button[aria-pressed="true"] { background: #e8e8e8; color: #111; }
+      h1 { font-size: 15px; margin: 0 0 4px; }
+      p { margin: 0 0 8px; color: #c4c8ce; }
+      #actions:empty { display: none; }
+      #status { color: #8d939b; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div id="panel">
+      <div id="scenes"></div>
+      <h1 id="title"></h1>
+      <p id="text"></p>
+      <div id="actions" style="display: flex; gap: 6px; margin-bottom: 8px"></div>
+      <div id="status"></div>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
