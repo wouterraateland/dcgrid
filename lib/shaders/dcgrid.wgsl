@@ -943,14 +943,31 @@ fn sampleGridMode(pos: vec3f, trilinear: bool) -> Aux {
     return aux;
   }
 
-  let p = pos / f32(aux.scale) - .5;
-  let f = floor(p);
   aux.ipos = r.pos;
-  aux.fraction = p - f;
-  let bp = blockPos[r.index].xyz;
-  let ijk = clamp(vec3i(f) + 1 - bp, vec3i(0), vec3i(AW - 2));
-  let base = AV * r.index + u32(AA * ijk.x + AW * ijk.y + ijk.z);
-  for (var k = 0u; k < 8u; k++) { aux.ci[k] = apron[base + u32(cornerApron(k))]; }
+  // Where the stencil reaches into a coarser block, the apron holds the coarse cell covering each
+  // fine corner, which the interpolation would place at the fine corner's position: the two sides of
+  // a level boundary then disagree (seams along block edges). Such samples interpolate on the
+  // coarser level instead, whose cells both sides share (repeated while that level's stencil reaches
+  // coarser still). aux.scale keeps the finest level, for the raymarch's step length.
+  var level = r.level;
+  var block = r.index;
+  for (var iteration = 0; iteration < 8; iteration++) {
+    let p = pos / f32(1 << level) - .5;
+    let f = floor(p);
+    aux.fraction = p - f;
+    let bp = blockPos[block].xyz;
+    let ijk = clamp(vec3i(f) + 1 - bp, vec3i(0), vec3i(AW - 2));
+    let base = AV * block + u32(AA * ijk.x + AW * ijk.y + ijk.z);
+    var coarsest = level;
+    for (var k = 0u; k < 8u; k++) {
+      aux.ci[k] = apron[base + u32(cornerApron(k))];
+      coarsest = max(coarsest, u32(blockPos[aux.ci[k] / BV].w));
+    }
+    if (coarsest == level) { break; }
+    let c = getBlockIndexDeep(ipos >> vec3u(coarsest), coarsest);
+    level = c.level;
+    block = c.index;
+  }
   aux.density = interpDensity(aux);
   if (isWeather()) { weatherSample(&aux); }
   return aux;

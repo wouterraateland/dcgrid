@@ -1097,6 +1097,61 @@ void testLimits(const Device& gpu) {
   expect(dcgridQueryLimitsWebGPU(gpu.device, &desc, &l) == DCGRID_ERROR_INVALID_ARGUMENT, "too small a size is rejected");
 }
 
+/** Interpolated output stays continuous where the adaptive grid changes level (no seams at block edges). */
+void testLevelSeams(const Device& gpu) {
+  std::printf("Interpolation across levels\n");
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.size[0] = desc.size[1] = desc.size[2] = 64;
+  desc.cellSize = 1;
+  // Finest cells only around the focus at the center: the levels change along the x axis
+  desc.criterion = DCGRID_CRITERION_STATIC;
+  desc.maxBlocks = 700;
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  waitReady(gpu, sim);
+  // A density ramp along x: 0 at x = 0, 1 at the far side
+  const float ramp[8] = {0, 1, 0, 1, 0, 1, 0, 1};
+  const DCGridHostVolume density{{2, 2, 2}, 1, ramp};
+  check(dcgridSetFields(sim, &density, nullptr));
+  waitReady(gpu, sim);
+  const uint32_t n = 256;
+  struct Read {
+    bool done = false;
+    std::vector<float> data;
+  } r;
+  auto readRow = [&](DCGridField field) {
+    r = Read{};
+    const uint32_t size[3] = {n, 9, 9};
+    check(dcgridReadField(
+        sim, field, size,
+        [](DCGridResult, const DCGridHostVolume* v, void* u) {
+          auto& rr = *static_cast<Read*>(u);
+          rr.done = true;
+          if (v) rr.data.assign(v->data, v->data + size_t(v->size[0]) * v->size[1] * v->size[2]);
+        },
+        &r));
+    waitUntil(gpu.ctx, [&] {
+      dcgridPoll(sim);
+      return r.done;
+    });
+    return r.data;
+  };
+  const std::vector<float> cells = readRow(DCGRID_FIELD_CELL_SIZE), rho = readRow(DCGRID_FIELD_DENSITY);
+  // The middle row (y and z at the center), away from the domain's ends
+  const size_t row = (size_t(4) * 9 + 4) * n;
+  float minSize = 1e9f, maxSize = 0, worst = 0;
+  for (uint32_t x = 8; x + 8 < n; x++) {
+    minSize = std::min(minSize, cells[row + x]);
+    maxSize = std::max(maxSize, cells[row + x]);
+    // A linear ramp has equal steps; compare each with the expected 1 / n
+    worst = std::max(worst, std::abs(rho[row + x + 1] - rho[row + x] - 1.f / n) * n);
+  }
+  expect(maxSize > minSize, "the row crosses levels (cells of " + std::to_string(minSize) + " to " + std::to_string(maxSize) + ")");
+  expect(worst < 0.5f, "the density ramp stays smooth across them (worst step off by " + std::to_string(worst) + " of the slope)");
+  dcgridDestroy(sim);
+}
+
 /** Two domains in one image: the nearer smoke in front, and each shadowing the other from the sun. */
 void testRenderMulti(const Device& gpu) {
   std::printf("Several simulations in one image\n");
@@ -1481,6 +1536,7 @@ int runSelfTest() {
     testCheckpoint(gpu, DCGRID_GRID_ADAPTIVE);
     testCheckpoint(gpu, DCGRID_GRID_UNIFORM);
     testRenderMulti(gpu);
+    testLevelSeams(gpu);
     testErrors(gpu);
     testDefaultLimits();
   } catch (const std::exception& e) {
