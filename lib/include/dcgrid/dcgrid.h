@@ -141,6 +141,15 @@ typedef struct DCGridDesc {
   /** DCGRID_EXTENSION_* bits. */
   uint32_t extensions;
   DCGridWeather weather;
+  /**
+   * Pressure solver: Jacobi iteration pairs on each multigrid level below the coarsest
+   * (pressureSmoothing) and on the coarsest (pressureCoarseSmoothing); 0 for the grid's default
+   * (adaptive: 5 and 5; uniform: 1 and 2). More iterations leave less divergence (less volume loss)
+   * at more cost; equal settings make the grids comparable.
+   */
+  uint32_t pressureSmoothing, pressureCoarseSmoothing;
+  /** Fraction of the density that fades per second (rate k: density decays as exp(-k t)). */
+  float densityDissipation;
 } DCGridDesc;
 
 /** Fills a description with defaults: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */
@@ -177,6 +186,9 @@ typedef struct DCGridStepParams {
   float vorticityConfinement;
   float emitHeat;
   float emitRelativeHumidity;
+  /** As in DCGridDesc. */
+  uint32_t pressureSmoothing, pressureCoarseSmoothing;
+  float densityDissipation;
 } DCGridStepParams;
 
 void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* params);

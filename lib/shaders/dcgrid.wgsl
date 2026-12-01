@@ -340,7 +340,7 @@ fn advect_density(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   if (childIndex(c.subblockIndex) == NOT_FOUND) {
     let scale = f32(1 << c.level);
     let back = (vec3f(c.pos) + .5) * scale - velocityAt(c.cellIndex) * params.dt * params.rdx;
-    q = advectDensity(back);
+    q = advectDensity(back) * params.densityDecay;
   }
   cellData[TEMP + c.cellIndex] = q;
 }

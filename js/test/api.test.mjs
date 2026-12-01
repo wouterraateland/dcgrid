@@ -198,6 +198,32 @@ test("places solids and sources", async () => {
   sim.destroy();
 });
 
+const sum = (v, stride = 1, c = 0) => {
+  let s = 0;
+  for (let i = c; i < v.length; i += stride) s += v[i];
+  return s;
+};
+
+test("fades density and takes solver settings", async () => {
+  const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1, densityDissipation: 0.5 });
+  await sim.whenReady();
+  assert.equal(sim.getStepParams().densityDissipation, 0.5);
+  sim.setSource(0, { size: [2, 2, 2], data: new Float32Array(8).fill(0.01) }, { center: [3200, 3200, 3200], size: [1600, 1600, 1600] });
+  const scalar = volumeTexture(32, "r32float");
+  const totalAfter = async (n) => {
+    for (let i = 0; i < n; i++) sim.step();
+    await sim.idle();
+    await sim.sampleField("density", scalar);
+    return sum(await readVolume(scalar, 1));
+  };
+  const a = await totalAfter(20), b = await totalAfter(10);
+  assert.ok(a > 0 && Math.abs(b - a) < 0.02 * a, `density settles under a constant source (${a} to ${b})`);
+  sim.setStepParams({ pressureSmoothing: 3, pressureCoarseSmoothing: 8 });
+  assert.equal(sim.getStepParams().pressureCoarseSmoothing, 8);
+  assert.throws(() => sim.setStepParams({ densityDissipation: -1 }), (e) => e.code === "invalid_argument");
+  sim.destroy();
+});
+
 test("takes volumes from GPU textures and updates regions", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
   await sim.whenReady();

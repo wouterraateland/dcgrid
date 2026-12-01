@@ -12,6 +12,7 @@ SimParams SimParams::defaultParams() {
   params.criterion = 1; // vorticity
   params.focus = make_float4(.5f, .5f, .5f, 0.f);
   params.density_scale = .002f;
+  params.density_decay = 1.f;
 
   // Scene input: none, no-slip walls
   params.enable_additional_solids = false;

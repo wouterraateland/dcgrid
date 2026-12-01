@@ -135,7 +135,7 @@ fn advect_density(@builtin(global_invocation_id) g: vec3u) {
   let p = vec3i(g);
   let idx = idx3(p.x, p.y, p.z);
   let back = vec3f(g) + .5 - velocityAt(idx) * params.dt * params.rdx;
-  temp[idx] = advectDensity(back);
+  temp[idx] = advectDensity(back) * params.densityDecay;
 }
 
 @compute @workgroup_size(8, 8, 4)

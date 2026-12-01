@@ -239,13 +239,15 @@ void AdaptiveGrid::project() {
   run("calc_divergence", M_);
   accumulate(uint32_t(L_->offset("DIV")));
   const uint32_t top = uint32_t(levels_ - 1);
-  for (int i = 0; i < 5; i++) {
+  const uint32_t smoothing = desc_.pressureSmoothing ? desc_.pressureSmoothing : 5;
+  const uint32_t coarse = desc_.pressureCoarseSmoothing ? desc_.pressureCoarseSmoothing : 5;
+  for (uint32_t i = 0; i < coarse; i++) {
     run("jacobi", maxNumBlocksLevel_[top], {top, 0});
     run("jacobi", maxNumBlocksLevel_[top], {top, 1});
   }
   for (int level = levels_ - 2; level >= 0; level--) {
     run("prolongate", maxNumBlocksLevel_[level], {uint32_t(level)});
-    for (int i = 0; i < 5; i++) {
+    for (uint32_t i = 0; i < smoothing; i++) {
       run("jacobi", maxNumBlocksLevel_[level], {uint32_t(level), 0});
       run("jacobi", maxNumBlocksLevel_[level], {uint32_t(level), 1});
     }

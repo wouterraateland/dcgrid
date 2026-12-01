@@ -32,6 +32,8 @@ void validateDesc(const DCGridDesc& d) {
     if (f.type == DCGRID_FACE_WIND && !(d.extensions & DCGRID_EXTENSION_WEATHER))
       fail("Wind faces need the weather extension");
   }
+  if (!(d.densityDissipation >= 0) || !std::isfinite(d.densityDissipation)) fail("Dissipation is zero or positive");
+  if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100) fail("At most 100 pressure iterations per level");
   if (d.extensions & ~uint32_t(DCGRID_EXTENSION_WEATHER)) fail("Unknown extension");
   if ((d.extensions & DCGRID_EXTENSION_WEATHER) && d.grid != DCGRID_GRID_ADAPTIVE)
     fail("The weather extension needs the adaptive grid");
@@ -57,6 +59,7 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"dx", d.cellSize},
       {"rdx", 1 / d.cellSize},
       {"densityScale", d.densityScale},
+      {"densityDecay", std::exp(-double(d.densityDissipation) * d.dt)},
       {"renderSolids", r.solids != 0},
       {"renderShadows", r.shadows != 0},
       {"renderPrecise", r.precise != 0},

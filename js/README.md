@@ -55,6 +55,13 @@ In weather scenes (`weather` in the description) the terrain joins the solids, a
 
 `dcgrid.describeScene(scene, resolution)` and `sim.applyScene(scene)` load the five preset scenes of the demo by index or by name (`dcgrid.scenes`: sphere obstacle, open plume, wind over hills, wildfire, clouds over mountains; the last two use the weather extension). A preset scene's inflow maps follow later changes to their faces' velocity and density in `sim.setStepParams`; maps you set with `setInflowMap` are kept as given.
 
+## Physics
+
+These settings go in the description and can change between steps with `sim.setStepParams`:
+
+- `densityDissipation`: the fraction of the density that fades per second (rate k: it decays as exp(-k t)).
+- `pressureSmoothing` and `pressureCoarseSmoothing`: Jacobi iteration pairs of the pressure solver on each multigrid level and on the coarsest one. 0 is the grid's default (adaptive: 5 and 5; uniform: 1 and 2). More iterations leave less divergence (less volume loss) at more cost.
+
 ## Output
 
 - `await sim.sampleField("density" | "velocity" | "fluidity" | "cell_size", texture)` resamples a field into a 3D `GPUTexture` (`r32float`, `rgba16float` or `rgba32float` with `STORAGE_BINDING`) for your own renderer.

@@ -138,7 +138,7 @@ __global__ void k_dcgrid_advect_density(DCGrid *grid) {
     const float3 posBacktraced =
         (pos + .5f) * scale - grid->velocity[cellIndex] * alpha;
 
-    grid->t_density[cellIndex] = advectDensity(grid, posBacktraced);
+    grid->t_density[cellIndex] = advectDensity(grid, posBacktraced) * params.density_decay;
   } else
     grid->t_density[cellIndex] = 0.f;
 }

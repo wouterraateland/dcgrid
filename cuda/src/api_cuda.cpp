@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -96,6 +97,7 @@ class CudaSimulation : public DCGridSimulation {
       sim_ = std::make_unique<FluidSimulationDCGrid>(size, desc.maxBlocks);
     else
       sim_ = std::make_unique<FluidSimulationUniform>(size);
+    applyStepParams();
     cudaCheck(cudaGetLastError(), "Creating the simulation");
     cudaCheck(cudaEventCreateWithFlags(&lastStep_, cudaEventDisableTiming), "Creating an event");
   }
@@ -142,7 +144,14 @@ class CudaSimulation : public DCGridSimulation {
     std::copy(p.focus, p.focus + 4, d.focus);
     d.densityScale = p.densityScale;
     std::copy(p.faces, p.faces + 6, d.faces);
+    d.pressureSmoothing = p.pressureSmoothing;
+    d.pressureCoarseSmoothing = p.pressureCoarseSmoothing;
+    d.densityDissipation = p.densityDissipation;
     if (!(d.dt > 0)) throw std::invalid_argument("The time step must be positive");
+    if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100)
+      throw std::invalid_argument("At most 100 pressure iterations per level");
+    if (!(d.densityDissipation >= 0) || !std::isfinite(d.densityDissipation))
+      throw std::invalid_argument("Dissipation is zero or positive");
     for (const DCGridFace& f : d.faces)
       if (f.type > DCGRID_FACE_OUTFLOW) throw std::invalid_argument("Unknown face type");
     desc_ = d;
@@ -210,10 +219,15 @@ class CudaSimulation : public DCGridSimulation {
     params_.criterion = int(desc_.criterion);
     params_.focus = make_float4(desc_.focus[0], desc_.focus[1], desc_.focus[2], desc_.focus[3]);
     params_.density_scale = desc_.densityScale;
+    params_.density_decay = std::exp(-desc_.densityDissipation * desc_.dt);
     for (int f = 0; f < 6; f++) {
       const DCGridFace& face = desc_.faces[f];
       params_.face_type[f] = int(face.type);
       params_.face_value[f] = make_float4(face.velocity[0], face.velocity[1], face.velocity[2], face.density);
+    }
+    if (sim_) {
+      sim_->pressureSmoothing = int(desc_.pressureSmoothing);
+      sim_->pressureCoarseSmoothing = int(desc_.pressureCoarseSmoothing);
     }
   }
 

@@ -66,7 +66,10 @@ json descToJson(const DCGridDesc& d) {
             {"focus", array(d.focus)},
             {"densityScale", d.densityScale},
             {"dt", d.dt},
-            {"faces", facesToJson(d.faces)}};
+            {"faces", facesToJson(d.faces)},
+            {"pressureSmoothing", d.pressureSmoothing},
+            {"pressureCoarseSmoothing", d.pressureCoarseSmoothing},
+            {"densityDissipation", d.densityDissipation}};
   if (d.extensions & DCGRID_EXTENSION_WEATHER)
     j["weather"] = {{"terrain", d.weather.terrain == DCGRID_TERRAIN_HILL ? "hill" : "mountain"},
                     {"ignite", d.weather.ignite != 0},
@@ -90,6 +93,9 @@ DCGridDesc descFromJson(const json& j) {
   if (j.contains("densityScale")) d.densityScale = j["densityScale"];
   if (j.contains("dt")) d.dt = j["dt"];
   if (j.contains("faces")) facesFromJson(j["faces"], d.faces);
+  if (j.contains("pressureSmoothing")) d.pressureSmoothing = j["pressureSmoothing"];
+  if (j.contains("pressureCoarseSmoothing")) d.pressureCoarseSmoothing = j["pressureCoarseSmoothing"];
+  if (j.contains("densityDissipation")) d.densityDissipation = j["densityDissipation"];
   if (j.contains("weather") && !j["weather"].is_null()) {
     const json& w = j["weather"];
     d.extensions |= DCGRID_EXTENSION_WEATHER;
@@ -248,7 +254,10 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
                {"wind", array(p.wind)},
                {"vorticityConfinement", p.vorticityConfinement},
                {"emitHeat", p.emitHeat},
-               {"emitRelativeHumidity", p.emitRelativeHumidity}});
+               {"emitRelativeHumidity", p.emitRelativeHumidity},
+               {"pressureSmoothing", p.pressureSmoothing},
+               {"pressureCoarseSmoothing", p.pressureCoarseSmoothing},
+               {"densityDissipation", p.densityDissipation}});
 }
 
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, const char* params) {
@@ -265,6 +274,9 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, c
     if (j.contains("vorticityConfinement")) p.vorticityConfinement = j["vorticityConfinement"];
     if (j.contains("emitHeat")) p.emitHeat = j["emitHeat"];
     if (j.contains("emitRelativeHumidity")) p.emitRelativeHumidity = j["emitRelativeHumidity"];
+    if (j.contains("pressureSmoothing")) p.pressureSmoothing = j["pressureSmoothing"];
+    if (j.contains("pressureCoarseSmoothing")) p.pressureCoarseSmoothing = j["pressureCoarseSmoothing"];
+    if (j.contains("densityDissipation")) p.densityDissipation = j["densityDissipation"];
     return dcgridSetStepParams(sim, &p);
   });
 }

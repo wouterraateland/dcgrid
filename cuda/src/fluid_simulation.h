@@ -31,6 +31,9 @@ public:
   virtual void sampleField(int field, float *out, const int3 &n, int channels) = 0;
   virtual void stats(DCGridStats &s) const = 0;
 
+  /** Jacobi iteration pairs per level below the coarsest and on the coarsest (0: the grid's default). */
+  int pressureSmoothing = 0, pressureCoarseSmoothing = 0;
+
 protected:
   int3 size;
   size_t numCells;

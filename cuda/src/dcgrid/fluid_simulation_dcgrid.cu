@@ -281,7 +281,9 @@ void FluidSimulationDCGrid::project() {
   k_dcgrid_calc_divergence<<<h_grid->maxNumBlocks, DCGrid::blockV>>>(d_grid);
   accumulateDivergence();
 
-  for (int i = 0; i < 5; i++) {
+  const int smoothing = pressureSmoothing ? pressureSmoothing : 5;
+  const int coarse = pressureCoarseSmoothing ? pressureCoarseSmoothing : 5;
+  for (int i = 0; i < coarse; i++) {
     k_dcgrid_jacobi<<<h_maxNumBlocksLevel[h_grid->levels - 1],
                       DCGrid::blockV>>>(d_grid, h_grid->levels - 1);
     k_dcgrid_jacobi_inv<<<h_maxNumBlocksLevel[h_grid->levels - 1],
@@ -291,7 +293,7 @@ void FluidSimulationDCGrid::project() {
   for (int level = h_grid->levels - 2; level >= 0; level--) {
     k_dcgrid_prolongate<<<h_maxNumBlocksLevel[level], DCGrid::blockV>>>(d_grid,
                                                                         level);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < smoothing; i++) {
       k_dcgrid_jacobi<<<h_maxNumBlocksLevel[level], DCGrid::blockV>>>(d_grid,
                                                                       level);
       k_dcgrid_jacobi_inv<<<h_maxNumBlocksLevel[level], DCGrid::blockV>>>(

@@ -5,6 +5,8 @@
 struct Params {
   gx: i32, gy: i32, gz: i32, dt: f32,
   dx: f32, rdx: f32, densityScale: f32,
+  // Factor on the density per step (dissipation): exp(-rate × dt)
+  densityDecay: f32,
   renderSolids: u32, renderShadows: u32, renderPrecise: u32, renderChannel: u32,
   aaSamples: f32, ambient: f32, shadowSamples: u32,
   backgroundColor: vec4f, floorColor: vec4f, smokeColor: vec4f,

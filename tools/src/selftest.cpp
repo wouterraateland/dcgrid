@@ -598,6 +598,110 @@ void testTextures(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+/** A simulation of n³ cells (100 m) with the static criterion, ready to step. */
+DCGridSimulation* smallSim(const Device& gpu, DCGridGrid grid, uint32_t n = 64,
+                           const std::function<void(DCGridDesc&)>& edit = {}) {
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.grid = grid;
+  desc.size[0] = desc.size[1] = desc.size[2] = n;
+  desc.cellSize = 100;
+  desc.maxBlocks = 1500;
+  desc.dt = 1;
+  desc.criterion = DCGRID_CRITERION_STATIC;
+  if (edit) edit(desc);
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  waitReady(gpu, sim);
+  return sim;
+}
+
+/** Mean absolute central-difference divergence (per cell) of a sampled velocity field of n³ texels. */
+double meanDivergence(const std::vector<float>& v, uint32_t n) {
+  auto at = [&](uint32_t x, uint32_t y, uint32_t z, int c) { return v[4 * ((size_t(z) * n + y) * n + x) + c]; };
+  double sum = 0;
+  for (uint32_t z = 1; z + 1 < n; z++)
+    for (uint32_t y = 1; y + 1 < n; y++)
+      for (uint32_t x = 1; x + 1 < n; x++)
+        sum += std::abs(at(x + 1, y, z, 0) - at(x - 1, y, z, 0) + at(x, y + 1, z, 1) - at(x, y - 1, z, 1) +
+                        at(x, y, z + 1, 2) - at(x, y, z - 1, 2)) * .5;
+  return sum / std::pow(double(n - 2), 3);
+}
+
+void testSolver(const Device& gpu, DCGridGrid grid) {
+  std::printf("Pressure solver (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  DCGridSimulation* sim = smallSim(gpu, grid);
+  // Upward acceleration in a ball: divergent until projected
+  const uint32_t sn = 16, n = 32;
+  const std::vector<float> lift = ball(sn, .2f, 5, 0);
+  std::vector<float> push(size_t(4) * sn * sn * sn, 0);
+  for (size_t i = 0; i < lift.size(); i++) push[4 * i + 1] = lift[i];
+  DCGridHostVolume v{{sn, sn, sn}, 4, push.data()};
+  check(dcgridSetSource(sim, 0, &v, nullptr));
+  Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
+  auto divergenceWith = [&](uint32_t smoothing, uint32_t coarse) {
+    DCGridStepParams p;
+    dcgridGetStepParams(sim, &p);
+    p.pressureSmoothing = smoothing;
+    p.pressureCoarseSmoothing = coarse;
+    check(dcgridSetStepParams(sim, &p));
+    check(dcgridReset(sim));
+    waitReady(gpu, sim);
+    steps(gpu, sim, 3);
+    return meanDivergence(sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4), n);
+  };
+  const double few = divergenceWith(1, 1), many = divergenceWith(40, 40);
+  expect(std::isfinite(few) && std::isfinite(many), "divergence is finite");
+  expect(many < few * .8, "more iterations leave less divergence (" + std::to_string(few) + " with 1, " +
+                              std::to_string(many) + " with 40)");
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  p.pressureSmoothing = 101;
+  expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "too many iterations are rejected");
+  dcgridDestroy(sim);
+}
+
+double total(const std::vector<float>& v) {
+  double s = 0;
+  for (float x : v) s += x;
+  return s;
+}
+
+void testDissipation(const Device& gpu, DCGridGrid grid) {
+  std::printf("Density dissipation (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  DCGridSimulation* sim = smallSim(gpu, grid);
+  const uint32_t sn = 16, n = 32;
+  const std::vector<float> rate = ball(sn, .2f, .01f, 0);
+  DCGridHostVolume d{{sn, sn, sn}, 1, rate.data()};
+  check(dcgridSetSource(sim, 0, &d, nullptr));
+  Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+  // Totals after 20 and 30 steps under the constant source
+  auto growth = [&](float dissipation) {
+    DCGridStepParams p;
+    dcgridGetStepParams(sim, &p);
+    p.densityDissipation = dissipation;
+    check(dcgridSetStepParams(sim, &p));
+    check(dcgridReset(sim));
+    waitReady(gpu, sim);
+    steps(gpu, sim, 20);
+    const double a = total(sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1));
+    steps(gpu, sim, 10);
+    const double b = total(sample(gpu, sim, DCGRID_FIELD_DENSITY, scalar, 1));
+    return std::pair{a, b};
+  };
+  const auto [a0, b0] = growth(0);
+  expect(b0 > a0 * 1.2, "without dissipation the density keeps growing (" + std::to_string(a0) + " to " +
+                            std::to_string(b0) + ")");
+  const auto [a1, b1] = growth(.5f);
+  expect(a1 > 0 && std::abs(b1 - a1) < .02 * a1,
+         "with dissipation it settles (" + std::to_string(a1) + " to " + std::to_string(b1) + ")");
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  p.densityDissipation = -1;
+  expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "negative dissipation is rejected");
+  dcgridDestroy(sim);
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -635,6 +739,10 @@ int runSelfTest() {
     testTextures(gpu, DCGRID_GRID_UNIFORM);
     testMovingSolids(gpu, DCGRID_GRID_ADAPTIVE);
     testMovingSolids(gpu, DCGRID_GRID_UNIFORM);
+    testSolver(gpu, DCGRID_GRID_ADAPTIVE);
+    testSolver(gpu, DCGRID_GRID_UNIFORM);
+    testDissipation(gpu, DCGRID_GRID_ADAPTIVE);
+    testDissipation(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
     testErrors(gpu);

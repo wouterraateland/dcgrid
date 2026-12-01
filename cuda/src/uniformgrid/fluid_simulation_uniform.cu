@@ -100,7 +100,9 @@ void FluidSimulationUniform::project() {
     k_uniform_restrict<<<gridSizeLevel[level], blockSizeLevel[level]>>>(d_grid,
                                                                         level);
 
-  for (int i = 0; i < 2; i++) {
+  const int smoothing = pressureSmoothing ? pressureSmoothing : 1;
+  const int coarse = pressureCoarseSmoothing ? pressureCoarseSmoothing : 2;
+  for (int i = 0; i < coarse; i++) {
     k_uniform_jacobi<<<gridSizeLevel[mipmapLevels - 1],
                        blockSizeLevel[mipmapLevels - 1]>>>(d_grid,
                                                            mipmapLevels - 1);
@@ -112,7 +114,7 @@ void FluidSimulationUniform::project() {
   for (int level = mipmapLevels - 2; level >= 0; level--) {
     k_uniform_prolongate<<<gridSizeLevel[level], blockSizeLevel[level]>>>(
         d_grid, level);
-    for (int i = 0; i < 1; i++) {
+    for (int i = 0; i < smoothing; i++) {
       k_uniform_jacobi<<<gridSizeLevel[level], blockSizeLevel[level]>>>(d_grid,
                                                                         level);
       k_uniform_jacobi_inv<<<gridSizeLevel[level], blockSizeLevel[level]>>>(

@@ -259,6 +259,9 @@ void FluidSimulation::setStepParams(const DCGridStepParams& p) {
   d.weather.vorticityConfinement = p.vorticityConfinement;
   d.weather.emitHeat = p.emitHeat;
   d.weather.emitRelativeHumidity = p.emitRelativeHumidity;
+  d.pressureSmoothing = p.pressureSmoothing;
+  d.pressureCoarseSmoothing = p.pressureCoarseSmoothing;
+  d.densityDissipation = p.densityDissipation;
   validateDesc(d);
   desc_ = d;
 }

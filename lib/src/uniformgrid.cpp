@@ -83,14 +83,18 @@ void UniformGrid::recordStep() {
   const uint32_t top = uint32_t(mipmapLevels_ - 1);
   runLevel("calc_divergence", 0, {0});
   for (int level = 1; level < mipmapLevels_; level++) runLevel("restrict_divergence", level, {uint32_t(level)});
-  for (int i = 0; i < 2; i++) {
+  const uint32_t smoothing = desc_.pressureSmoothing ? desc_.pressureSmoothing : 1;
+  const uint32_t coarse = desc_.pressureCoarseSmoothing ? desc_.pressureCoarseSmoothing : 2;
+  for (uint32_t i = 0; i < coarse; i++) {
     runLevel("jacobi", int(top), {top, 0});
     runLevel("jacobi", int(top), {top, 1});
   }
   for (int level = mipmapLevels_ - 2; level >= 0; level--) {
     runLevel("prolongate", level, {uint32_t(level)});
-    runLevel("jacobi", level, {uint32_t(level), 0});
-    runLevel("jacobi", level, {uint32_t(level), 1});
+    for (uint32_t i = 0; i < smoothing; i++) {
+      runLevel("jacobi", level, {uint32_t(level), 0});
+      runLevel("jacobi", level, {uint32_t(level), 1});
+    }
   }
   runLevel("apply_pressure", 0, {0});
   phase.emplace("advection");

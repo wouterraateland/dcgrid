@@ -27,6 +27,8 @@ struct SimParams {
   int criterion;
   float4 focus;
   float density_scale;
+  // Factor on the density per step (dissipation)
+  float density_decay;
 
   // Scene input (the C API): solid signed distance [m] and sources as 3D textures (voxels on the
   // domain's corners), per-face boundaries with optional inflow maps (finest cells along the face)

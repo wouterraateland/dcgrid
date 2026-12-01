@@ -113,6 +113,9 @@ void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
   p->vorticityConfinement = d.weather.vorticityConfinement;
   p->emitHeat = d.weather.emitHeat;
   p->emitRelativeHumidity = d.weather.emitRelativeHumidity;
+  p->pressureSmoothing = d.pressureSmoothing;
+  p->pressureCoarseSmoothing = d.pressureCoarseSmoothing;
+  p->densityDissipation = d.densityDissipation;
 }
 
 DCGridResult dcgridSetStepParams(DCGridSimulation* sim, const DCGridStepParams* p) {

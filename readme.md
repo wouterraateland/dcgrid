@@ -16,7 +16,7 @@ DCGrid is an adaptive grid structure for memory-constrained fluid simulation on 
 
 ## Using the library
 
-A simulation is a domain of cells, six boundary faces, up to 8 solids (signed distances in meters) and up to 4 density or velocity sources. Each volume fills a box placed in the domain (by default the whole domain), at any resolution with voxels on the box's corners. The adaptive grid refines where vorticity or density is highest, or towards a fixed focus.
+A simulation is a domain of cells, six boundary faces, up to 8 solids (signed distances in meters) and up to 4 density or velocity sources. Each volume fills a box placed in the domain (by default the whole domain), at any resolution with voxels on the box's corners. The adaptive grid refines where vorticity or density is highest, or towards a fixed focus. Between steps you can change the time step, faces, density dissipation and the pressure solver's iteration counts.
 
 In JavaScript:
 

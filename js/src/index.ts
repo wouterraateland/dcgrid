@@ -68,6 +68,14 @@ export interface SimulationDesc {
   /** Faces not listed are no-slip walls. */
   faces?: Partial<Record<FaceName, Face>>;
   weather?: Weather | null;
+  /**
+   * Pressure solver: Jacobi iteration pairs per multigrid level below the coarsest and on the
+   * coarsest; 0 for the grid's default (adaptive: 5 and 5; uniform: 1 and 2).
+   */
+  pressureSmoothing?: number;
+  pressureCoarseSmoothing?: number;
+  /** Fraction of the density that fades per second (rate k: density decays as exp(-k t)). */
+  densityDissipation?: number;
 }
 
 /** Settings that may change between steps. */
@@ -82,6 +90,9 @@ export interface StepParams {
   vorticityConfinement: number;
   emitHeat: number;
   emitRelativeHumidity: number;
+  pressureSmoothing: number;
+  pressureCoarseSmoothing: number;
+  densityDissipation: number;
 }
 
 /**

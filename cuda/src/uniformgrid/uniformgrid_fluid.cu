@@ -101,7 +101,7 @@ __global__ void k_uniform_advect_density(UniformGrid *grid) {
   const float3 backtracedPos =
       make_float3(x, y, z) + .5f - grid->velocity[idx] * params.dt * params.rdx;
 
-  grid->t_density[idx] = advectDensity(grid, backtracedPos);
+  grid->t_density[idx] = advectDensity(grid, backtracedPos) * params.density_decay;
 }
 
 __global__ void k_uniform_calc_divergence(UniformGrid *grid) {
