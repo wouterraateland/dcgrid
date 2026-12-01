@@ -4,6 +4,8 @@
 
 ## Running in the browser
 
+**Live demo: [dcgrid.vercel.app](https://dcgrid.vercel.app)** (needs a browser with WebGPU).
+
 The `web/` folder contains a WebGPU port of the simulation (uniform grid and DCGrid) and the ray-marched renderer, which runs without the proprietary library. It needs a browser with WebGPU (recent Chrome, Edge or Safari) and Node.js.
 
 ```sh
