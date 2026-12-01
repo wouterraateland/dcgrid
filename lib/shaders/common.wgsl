@@ -25,6 +25,11 @@ struct Params {
   depthOutput: u32,
   premultiplied: u32,
   viewProjection: array<vec4f, 4>,
+  // Debug slice: the axis it cuts (0 x, 1 y, 2 z), its position along it (cells) and the value range
+  // its colors span (density, speed)
+  sliceAxis: u32,
+  slicePosition: f32,
+  sliceRange: vec2f,
   // Grid tables (DCGrid only)
   maxNumBlocks: u32, levels: u32, sparseLevels: u32,
   levelOffsets: array<vec4u, 2>,

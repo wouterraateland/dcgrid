@@ -17,6 +17,12 @@ const StructLayout& paramsLayout() {
 Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
 
 /** Projection × view of a matrix camera (the inverse of its matrix), column-major; zero otherwise. */
+/** The debug slice's value range; an empty one gives the channel's default. */
+std::array<float, 2> sliceRange(const DCGridRenderSettings& r) {
+  if (r.sliceRange[1] > r.sliceRange[0]) return {r.sliceRange[0], r.sliceRange[1]};
+  return {0.f, r.channel == DCGRID_RENDER_VELOCITY ? 30.f : .01f};
+}
+
 std::array<float, 16> viewProjection(const DCGridCamera& c) {
   std::array<float, 16> out{};
   if (!c.useMatrix) return out;
@@ -174,6 +180,9 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"depthOutput", view.depthOutput},
       {"premultiplied", r.premultiplied != 0},
       {"viewProjection", viewProjection(c)},
+      {"sliceAxis", std::min(r.sliceAxis, 2u)},
+      {"slicePosition", std::clamp(r.slicePosition, 0.f, 1.f) * float(d.size[std::min(r.sliceAxis, 2u)])},
+      {"sliceRange", sliceRange(r)},
       {"faceType", faceType},
       {"faceValue", faceValue},
       {"faceMapped", scene.faceMapped},

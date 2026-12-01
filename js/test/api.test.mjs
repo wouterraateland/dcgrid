@@ -538,6 +538,42 @@ test("sharpens shadows with a finer light volume", async () => {
   sim.destroy();
 });
 
+test("moves the debug slice and sets its range", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene("Open plume");
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 15; i++) sim.step();
+  await sim.idle();
+  const W = 160, H = 90;
+  const red = async (settings) => {
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+    renderer.render(orbitCamera(sceneOrbit(scene.view)), { ...scene.render, channel: "density", solids: false, ...settings }, target);
+    const buffer = device.createBuffer({ size: 768 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(buffer.getMappedRange());
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) sum += px[i];
+    return sum;
+  };
+  const defaults = dcgrid.defaults().render;
+  assert.equal(defaults.sliceAxis, "z");
+  assert.equal(defaults.slicePosition, 0.5);
+  const center = await red({});
+  assert.equal(center, await red({ sliceRange: [0, 0.01] }), "the default density range is 0 to 0.01");
+  assert.ok(await red({ sliceRange: [0, 1] }) < center / 4, "a wider range dims the slice");
+  assert.ok(await red({ slicePosition: 0.02 }) < center / 2, "the plume rises through the center, not the edge");
+  assert.ok((await red({ sliceAxis: "x" })) > center / 2, "a slice along x through the center also cuts the plume");
+  const low = await red({ sliceAxis: "y", slicePosition: 0.1 }), high = await red({ sliceAxis: "y", slicePosition: 0.95 });
+  assert.notEqual(low, high, "horizontal slices differ with height");
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("takes shading settings", async () => {
   const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
   const sim = dcgrid.create(device, scene.desc);

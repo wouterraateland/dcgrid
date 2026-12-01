@@ -185,6 +185,8 @@ void dcgridRenderSettingsDefaults(DCGridRenderSettings* s) {
   set(s->ashColor, .2f, .2f, .2f);
   set(s->rainColor, .2f, .3f, .45f);
   set(s->cloudColor, 1, 1, 1);
+  s->sliceAxis = 2;
+  s->slicePosition = .5f;
 }
 
 void dcgridSceneRenderSettings(uint32_t scene, DCGridRenderSettings* settings) {

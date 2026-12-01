@@ -20,6 +20,7 @@ const char* ADVECTION[] = {"semi_lagrangian", "maccormack"};
 const char* LIGHT_TYPES[] = {"directional", "point", "spot"};
 const char* EMISSION_FIELDS[] = {"none", "density", "scalar0", "scalar1", "scalar2", "scalar3"};
 const char* CHANNELS[] = {"fluid", "density", "velocity", "fluidity", "cell_size"};
+const char* AXES[] = {"x", "y", "z"};
 
 template <size_t N>
 uint32_t lookup(const char* (&names)[N], const std::string& name, const char* what) {
@@ -216,6 +217,9 @@ json settingsToJson(const DCGridRenderSettings& s) {
              return out;
            }()},
           {"premultiplied", s.premultiplied != 0},
+          {"sliceAxis", AXES[std::min(s.sliceAxis, 2u)]},
+          {"slicePosition", s.slicePosition},
+          {"sliceRange", array(s.sliceRange)},
           {"emissionField", EMISSION_FIELDS[std::min(s.emissionField, 5u)]},
           {"emissionOpacity", s.emissionOpacity},
           {"emissionRamp", [&] {
@@ -283,6 +287,9 @@ DCGridRenderSettings settingsFromJson(const json& j) {
     }
   }
   if (j.contains("premultiplied")) s.premultiplied = j["premultiplied"].get<bool>();
+  if (j.contains("sliceAxis")) s.sliceAxis = lookup(AXES, j["sliceAxis"], "slice axis");
+  if (j.contains("slicePosition")) s.slicePosition = j["slicePosition"];
+  readArray(j, "sliceRange", s.sliceRange);
   if (j.contains("emissionField")) s.emissionField = lookup(EMISSION_FIELDS, j["emissionField"], "emission field");
   if (j.contains("emissionOpacity")) s.emissionOpacity = j["emissionOpacity"];
   if (j.contains("emissionRamp")) {

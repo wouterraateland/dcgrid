@@ -378,6 +378,14 @@ export interface RenderSettings {
   emissionRamp: [number, number, number, number][];
   /** Texture targets: color premultiplied by alpha, for compositing over a scene (otherwise straight). */
   premultiplied: boolean;
+  /**
+   * The debug channels' slice: the axis it cuts (default "z"), its position along it (a fraction of
+   * the domain, default 0.5) and the values its colors span (density, or speed in m/s; [0, 0] gives
+   * 0 to 0.01 for the density and 0 to 30 m/s for the speed).
+   */
+  sliceAxis: "x" | "y" | "z";
+  slicePosition: number;
+  sliceRange: [number, number];
 }
 
 /** Render options (Renderer.render). */

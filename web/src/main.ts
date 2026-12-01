@@ -348,6 +348,8 @@ async function main() {
       options: Object.fromEntries(CHANNELS.map(([value, label], i) => [`${label} (${i + 1})`, value])),
     })
     .on("change", onEdit((c: RenderChannel) => setChannel(c)));
+  const sliceAxis = rendering.addBinding(render, "sliceAxis", { label: "Slice axis", options: { x: "x", y: "y", z: "z" } });
+  const slicePosition = rendering.addBinding(render, "slicePosition", { label: "Slice", min: 0, max: 1, step: 0.01 });
   rendering.addBinding(render, "solids", { label: "Solids" });
   rendering.addBinding(render, "shadows", { label: "Shadows" });
   rendering.addBinding(render, "precise", { label: "Trilinear" });
@@ -378,6 +380,7 @@ async function main() {
     uniformResBinding.hidden = !uniform;
     dcgridResBinding.hidden = blocksBinding.hidden = uniform;
     emissionBinding.hidden = !hasInflow;
+    sliceAxis.hidden = slicePosition.hidden = render.channel === "fluid";
   }
 
   function selectScene(id: number) {

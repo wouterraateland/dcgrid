@@ -264,7 +264,6 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f, dHost: f32, hit: ptr<fun
   let dir = safeDir(dirIn);
   let ambientInv = 1.0 - params.ambient;
   let floorIllumination = max(0.0, sunDir.y);
-  let sliceZ = f32(params.gz) * .5;
   let dirInv = 1.0 / dir;
   let sunDirInv = 1.0 / safeDir(sunDir);
 
@@ -274,12 +273,17 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f, dHost: f32, hit: ptr<fun
   *hit = FLT_MAX;
   var illumination = 0.0;
 
-  // Debug slice
-  if (params.renderChannel != CH_FLUID && (sliceZ - origin.z) * dir.z > 0.0) {
-    let dDebug = (sliceZ - origin.z) / dir.z;
-    let px = origin.x + dDebug * dir.x;
-    let py = origin.y + dDebug * dir.y;
-    if (px >= 0.0 && py >= 0.0 && px < f32(params.gx) && py < f32(params.gy) && dDebug < dSolid) {
+  // Debug slice: the plane at slicePosition along sliceAxis, within the domain
+  let sliceAxis = params.sliceAxis;
+  if (params.renderChannel != CH_FLUID && (params.slicePosition - origin[sliceAxis]) * dir[sliceAxis] > 0.0) {
+    let dDebug = (params.slicePosition - origin[sliceAxis]) / dir[sliceAxis];
+    let p = origin + dDebug * dir;
+    let g = vec3f(f32(params.gx), f32(params.gy), f32(params.gz));
+    var inside = true;
+    for (var k = 0u; k < 3u; k++) {
+      if (k != sliceAxis && (p[k] < 0.0 || p[k] >= g[k])) { inside = false; }
+    }
+    if (inside && dDebug < dSolid) {
       dSolid = dDebug;
       renderable = R_DEBUG;
     }
@@ -412,14 +416,16 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f, dHost: f32, hit: ptr<fun
   }
 
   if (renderable == R_DEBUG) {
-    pos.z = sliceZ;
+    pos[sliceAxis] = params.slicePosition;
     let aux = sampleGrid(pos);
+    let range = params.sliceRange;
 
     if (params.renderChannel == CH_DENSITY) {
-      mixColor(vec3f(aux.density * 1e2, 0.0, 0.0), 1.0, &color);
+      mixColor(vec3f((aux.density - range.x) / (range.y - range.x), 0.0, 0.0), 1.0, &color);
     }
     if (params.renderChannel == CH_VELOCITY) {
-      let v = length(interpVelocity(aux)) * 1e-1;
+      // Dark blue to white over the range
+      let v = 3.0 * (length(interpVelocity(aux)) - range.x) / (range.y - range.x);
       mixColor(vec3f(v - 2.0, v - 1.0, v), 1.0, &color);
     }
     if (params.renderChannel == CH_RESOLUTION) {

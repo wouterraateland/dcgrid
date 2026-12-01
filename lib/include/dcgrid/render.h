@@ -14,7 +14,11 @@ extern "C" {
 typedef enum DCGridRenderChannel {
   /** Shaded smoke (or weather) with solids and the floor. */
   DCGRID_RENDER_FLUID = 0,
-  /** Slice through the domain center (z): density, velocity, fluidity, cell size. */
+  /**
+   * A slice through the domain (DCGridRenderSettings.sliceAxis, slicePosition): density (black to
+   * red), speed (dark blue to white) over sliceRange, fluidity, and the cell size as a checkerboard of
+   * the cells covering each point.
+   */
   DCGRID_RENDER_DENSITY = 1,
   DCGRID_RENDER_VELOCITY = 2,
   DCGRID_RENDER_FLUIDITY = 3,
@@ -141,6 +145,14 @@ typedef struct DCGridRenderSettings {
   float emissionRamp[4][4];
   /** Write color premultiplied by alpha (for compositing over a scene); otherwise straight. */
   uint32_t premultiplied;
+  /**
+   * The debug channels' slice: the axis it cuts (0 x, 1 y, 2 z; default z), its position along it
+   * (a fraction of the domain; default .5) and the values its colors span (density, or speed in m/s;
+   * an empty range [0, 0] gives 0 to .01 for the density and 0 to 30 m/s for the speed).
+   */
+  uint32_t sliceAxis;
+  float slicePosition;
+  float sliceRange[2];
 } DCGridRenderSettings;
 
 void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);
