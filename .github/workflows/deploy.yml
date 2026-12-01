@@ -1,0 +1,55 @@
+# Deploys the web demo to Vercel. The site is built here, where the Emscripten SDK is cached between
+# runs, and uploaded ready-built (vercel deploy --prebuilt): Vercel's own builds downloaded and
+# unpacked Emscripten (300 MB) and CMake every time. web/vercel.json turns those builds off.
+#
+# Needs a repository secret VERCEL_TOKEN (a Vercel access token for the team that owns the project).
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERCEL_ORG_ID: team_TpqLU27idHsTteLAu6E6gbLE
+  VERCEL_PROJECT_ID: prj_PVJELLjYTyIpx7JXhR4nlXlgK0uD
+  VERCEL_CLI: vercel@66.6.0
+
+jobs:
+  deploy:
+    name: ${{ github.event_name == 'push' && 'Production' || 'Preview' }}
+    runs-on: ubuntu-24.04
+    # Pull requests from forks get no secrets
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.1
+          actions-cache-folder: emsdk-cache
+      - name: Check the Vercel token
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::Add a VERCEL_TOKEN repository secret to deploy (see .github/workflows/deploy.yml)"
+            exit 1
+          fi
+      - name: Build and deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          TARGET: ${{ github.event_name == 'push' && 'production' || 'preview' }}
+        run: |
+          prod=""
+          if [ "$TARGET" = production ]; then prod="--prod"; fi
+          npx --yes "$VERCEL_CLI" pull --yes --environment="$TARGET" --token="$VERCEL_TOKEN"
+          npx --yes "$VERCEL_CLI" build $prod --token="$VERCEL_TOKEN"
+          url=$(npx --yes "$VERCEL_CLI" deploy --prebuilt $prod --token="$VERCEL_TOKEN")
+          echo "Deployed to $url" >> "$GITHUB_STEP_SUMMARY"
