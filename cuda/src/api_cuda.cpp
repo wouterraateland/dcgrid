@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,23 @@ struct Volume {
   }
 };
 
+/**
+ * All CUDA simulations share one `__constant__` parameter block per device. An operation selects its
+ * simulation's device, copies its parameters and launches its kernels on the legacy default stream
+ * while holding this lock; the next operation's copy to the constant block waits on that stream for
+ * the kernels before it. So simulations may be used from several threads (one thread per simulation
+ * at a time); their host-side work does not overlap.
+ */
+std::recursive_mutex& cudaLock() {
+  static std::recursive_mutex m;
+  return m;
+}
+
+struct DeviceLock {
+  std::lock_guard<std::recursive_mutex> lock{cudaLock()};
+  explicit DeviceLock(int device) { cudaCheck(cudaSetDevice(device), "Selecting the CUDA device"); }
+};
+
 /** Focus points and criterion weights are WebGPU only. */
 void checkRefinement(uint32_t focusCount, const float* weights) {
   if (focusCount != 0 || std::any_of(weights, weights + DCGRID_CRITERION_COUNT, [](float w) { return w != 0; }))
@@ -86,7 +104,7 @@ void validateVolume(const DCGridHostVolume& v, bool vector) {
 
 class CudaSimulation : public DCGridSimulation {
  public:
-  CudaSimulation(int device, const DCGridDesc& desc) : desc_(desc) {
+  CudaSimulation(int device, const DCGridDesc& desc) : device_(device), desc_(desc) {
     if (desc.nextInChain) throw Unsupported("Extensions (the weather extension) are WebGPU only");
     desc_.nextInChain = nullptr;
     if (desc.vorticityConfinement != 0) throw Unsupported("Vorticity confinement is WebGPU only");
@@ -96,7 +114,7 @@ class CudaSimulation : public DCGridSimulation {
     if ((desc.userCode && *desc.userCode) || desc.criterion == DCGRID_CRITERION_USER)
       throw Unsupported("WGSL hooks are WebGPU only");
     checkRefinement(desc.focusCount, desc.criterionWeights);
-    cudaCheck(cudaSetDevice(device), "Selecting the CUDA device");
+    DeviceLock lock(device_);
     params_ = SimParams::defaultParams();
     params_.gx = int(desc.size[0]);
     params_.gy = int(desc.size[1]);
@@ -117,6 +135,8 @@ class CudaSimulation : public DCGridSimulation {
   }
 
   ~CudaSimulation() override {
+    std::lock_guard<std::recursive_mutex> lock(cudaLock());
+    cudaSetDevice(device_);
     cudaDeviceSynchronize();
     sim_.reset();
     for (float4* map : faceMaps_)
@@ -129,6 +149,7 @@ class CudaSimulation : public DCGridSimulation {
   std::string error() const override { return error_; }
 
   void reset() override {
+    DeviceLock lock(device_);
     sync();
     sim_->reset();
     checkError();
@@ -136,6 +157,7 @@ class CudaSimulation : public DCGridSimulation {
 
   bool step() override {
     if (!error_.empty()) return false;
+    DeviceLock lock(device_);
     sync();
     if (params_.sources) sim_->applySources();
     sim_->advectVelocity();
@@ -181,6 +203,7 @@ class CudaSimulation : public DCGridSimulation {
 
   void setSolids(const DCGridHostVolume* sdf) override {
     if (sdf) validateVolume(*sdf, false);
+    DeviceLock lock(device_);
     solids_ = sdf ? Volume(*sdf, false) : Volume();
     params_.enable_additional_solids = sdf != nullptr;
     params_.solid_sdf = solids_.texture;
@@ -193,6 +216,7 @@ class CudaSimulation : public DCGridSimulation {
   void setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity) override {
     if (density) validateVolume(*density, false);
     if (velocity) validateVolume(*velocity, true);
+    DeviceLock lock(device_);
     sourceDensity_ = density ? Volume(*density, false) : Volume();
     sourceVelocity_ = velocity ? Volume(*velocity, true) : Volume();
     params_.sources = density || velocity;
@@ -203,6 +227,7 @@ class CudaSimulation : public DCGridSimulation {
   }
 
   void setInflowMap(uint32_t face, const float* values) override {
+    DeviceLock lock(device_);
     if (faceMaps_[face]) {
       cudaDeviceSynchronize();
       cudaFree(faceMaps_[face]);
@@ -219,11 +244,13 @@ class CudaSimulation : public DCGridSimulation {
   }
 
   void stats(DCGridStats& s) const override {
+    DeviceLock lock(device_);
     sim_->stats(s);
     s.steps = steps_;
   }
 
   void sampleField(DCGridField field, float* out, const uint32_t size[3], uint32_t channels) {
+    DeviceLock lock(device_);
     sync();
     sim_->sampleField(int(field), out, make_int3(int(size[0]), int(size[1]), int(size[2])), int(channels));
     checkError();
@@ -233,6 +260,7 @@ class CudaSimulation : public DCGridSimulation {
   void readField(DCGridField field, const uint32_t* size, DCGridFieldCallback callback, void* userdata) override {
     const uint32_t channels = field == DCGRID_FIELD_VELOCITY ? 4 : 1;
     const size_t n = size_t(channels) * size[0] * size[1] * size[2];
+    DeviceLock lock(device_);
     struct DeviceArray {
       float* data = nullptr;
       ~DeviceArray() {
@@ -250,7 +278,10 @@ class CudaSimulation : public DCGridSimulation {
   FluidSimulation& sim() { return *sim_; }
   SimParams& params() { return params_; }
   /** Copies the parameters to the device (all CUDA simulations share them). */
-  void sync() { copySimParamsToDevice(params_); }
+  void sync() {
+    DeviceLock lock(device_);
+    copySimParamsToDevice(params_);
+  }
 
  private:
   void applyStepParams() {
@@ -275,6 +306,7 @@ class CudaSimulation : public DCGridSimulation {
     if (e != cudaSuccess && error_.empty()) error_ = std::string("CUDA: ") + cudaGetErrorString(e);
   }
 
+  int device_;
   DCGridDesc desc_;
   SimParams params_;
   std::unique_ptr<FluidSimulation> sim_;
