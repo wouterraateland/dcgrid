@@ -65,6 +65,7 @@ class WebGPUSimulation : public DCGridSimulation {
   void updateSolid(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSolid(i, o, r); }
   void updateSource(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSource(i, o, r); }
   void setInflowMap(uint32_t face, const float* values) override { sim_->setInflowMap(face, values); }
+  void setTerrain(const DCGridTerrainMap* t) override { sim_->setTerrain(t); }
   void stats(DCGridStats& s) const override {
     sim_->stats(s);
     s.steps = sim_->steps();

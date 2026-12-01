@@ -76,7 +76,29 @@ int mipmapCells2d(int w, int h) {
   return n;
 }
 
-std::vector<float> buildSurface(const DCGridWeather& w, int gx, int gz, int d) {
+TerrainMaps resampleTerrain(const DCGridTerrainMap& map, int gx, int gz) {
+  const uint32_t nx = map.size[0], nz = map.size[1];
+  // Bilinear at the column centers; sample 0 at the footprint's edge, n - 1 at the far edge
+  auto resample = [&](const float* src) {
+    std::vector<float> out;
+    if (!src) return out;
+    out.resize(size_t(gx) * gz);
+    for (int z = 0; z < gz; z++)
+      for (int x = 0; x < gx; x++) {
+        const double u = (x + .5) / gx * (nx - 1), v = (z + .5) / gz * (nz - 1);
+        const uint32_t x0 = std::min(uint32_t(u), nx - 2), z0 = std::min(uint32_t(v), nz - 2);
+        const double fu = u - x0, fv = v - z0;
+        auto at = [&](uint32_t i, uint32_t k) { return double(src[size_t(k) * nx + i]); };
+        const double a = at(x0, z0) * (1 - fu) + at(x0 + 1, z0) * fu;
+        const double b = at(x0, z0 + 1) * (1 - fu) + at(x0 + 1, z0 + 1) * fu;
+        out[size_t(z) * gx + x] = float(a * (1 - fv) + b * fv);
+      }
+    return out;
+  };
+  return {resample(map.height), resample(map.fuel), resample(map.humidity), resample(map.heat)};
+}
+
+std::vector<float> buildSurface(const DCGridWeather& w, int gx, int gz, int d, const TerrainMaps* custom) {
   const int mip = mipmapCells2d(gx, gz);
   std::vector<float> data(size_t(S_FIELDS) * mip);
   auto field = [&](int f) { return data.data() + size_t(f) * mip; };
@@ -86,7 +108,9 @@ std::vector<float> buildSurface(const DCGridWeather& w, int gx, int gz, int d) {
 
   // Height map [m]
   float* height = field(S_HEIGHT);
-  if (!mountain) {
+  if (custom) {
+    std::copy(custom->height.begin(), custom->height.end(), height);
+  } else if (!mountain) {
     for (int z = 0; z < gz; z++)
       for (int x = 0; x < gx; x++) height[z * gx + x] = float(1000 * (1 - std::cos((x * 3.14) / gx)));
   } else {
@@ -119,7 +143,11 @@ std::vector<float> buildSurface(const DCGridWeather& w, int gx, int gz, int d) {
     groundHeat[i] = w.emitHeat;
     groundHumidity[i] = w.emitRelativeHumidity;
     fuel[i] = 1;
-    if (mountain) {
+    if (custom) {
+      if (!custom->heat.empty()) groundHeat[i] *= custom->heat[i];
+      if (!custom->humidity.empty()) groundHumidity[i] *= custom->humidity[i];
+      if (!custom->fuel.empty()) fuel[i] *= custom->fuel[i];
+    } else if (mountain) {
       // Less humidity and vegetation on steep slopes and high up (gradient per d = 128 cell)
       double g = (std::abs(gradX[i]) + std::abs(gradZ[i])) / f128;
       double k = std::max(0.0, 1 - 0.636 * std::atan(2e-2 * g) - 5e-8 * double(height[i]) * height[i]);

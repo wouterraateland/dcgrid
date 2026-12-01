@@ -320,7 +320,7 @@ void FluidSimulation::submitBeforeReplacingSceneTextures() {
 
 void FluidSimulation::solidsChanged() {
   version_++;
-  if (state_ == State::Ready || (state_ == State::Resetting && !resetRequested_)) {
+  if (resetRecorded()) {
     writeParams();
     updateFluidity();
   }

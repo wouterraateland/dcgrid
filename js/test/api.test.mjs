@@ -239,6 +239,27 @@ test("takes volumes from GPU textures and updates regions", async () => {
   sdf.destroy();
 });
 
+test("takes a weather terrain from a height map", async () => {
+  const scene = dcgrid.describeScene("Wildfire", 64, { maxBlocks: 4681 });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene("Wildfire");
+  await sim.whenReady();
+  const n = 33, height = new Float32Array(n * n);
+  for (let z = 0; z < n; z++)
+    for (let x = 0; x < n; x++) height[z * n + x] = Math.abs(x / (n - 1) - 0.5) < 0.2 && Math.abs(z / (n - 1) - 0.5) < 0.2 ? 3000 : 0;
+  sim.setTerrain({ size: [n, n], height });
+  sim.step();
+  await sim.idle();
+  const scalar = volumeTexture(32, "r32float");
+  await sim.sampleField("fluidity", scalar);
+  const fluid = await readVolume(scalar, 1);
+  assert.ok(fluid[(16 * 32 + 6) * 32 + 16] < 0.01, "solid under the plateau");
+  assert.ok(fluid[(3 * 32 + 6) * 32 + 3] > 0.99, "air beside it");
+  assert.throws(() => sim.setTerrain({ size: [n, n], height: new Float32Array(5) }), (e) => e.code === "invalid_argument");
+  sim.setTerrain(null);
+  sim.destroy();
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

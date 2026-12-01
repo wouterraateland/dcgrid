@@ -126,6 +126,25 @@ void AdaptiveGrid::build() {
   builds_.push_back(createComputePipelines(ctx_, prefix + embeddedFile("dcgrid_atomic.wgsl"), "dcgrid_atomic", layout));
 }
 
+std::vector<float> AdaptiveGrid::surface() const {
+  return buildSurface(weatherInit_, size_[0], size_[2], int(std::lround(10000 / desc_.cellSize)),
+                      terrain_ ? &*terrain_ : nullptr);
+}
+
+void AdaptiveGrid::setTerrain(const DCGridTerrainMap* terrain) {
+  if (!weather_) throw std::invalid_argument("Terrains need the weather extension");
+  if (terrain)
+    terrain_ = resampleTerrain(*terrain, size_[0], size_[2]);
+  else
+    terrain_.reset();
+  // A reset still to be recorded writes the surface itself
+  if (resetRecorded()) {
+    const std::vector<float> s = surface();
+    runner_.write(surface_, 0, s.data(), 4 * s.size());
+  }
+  solidsChanged();
+}
+
 void AdaptiveGrid::recordReset() {
   generation_++;
   weatherSmoke_ = false;
@@ -153,8 +172,8 @@ void AdaptiveGrid::recordReset() {
   runner_.fill(cellData_);
   runner_.fill(apron_);
   if (weather_) {
-    auto surface = buildSurface(weatherInit_, size_[0], size_[2], int(std::lround(10000 / desc_.cellSize)));
-    runner_.write(surface_, 0, surface.data(), 4 * surface.size());
+    const std::vector<float> s = surface();
+    runner_.write(surface_, 0, s.data(), 4 * s.size());
   }
   run("init_apron_indices", iDivUp(M_, 64));
   // Allocate fully allocatable levels in ordered fashion

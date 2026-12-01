@@ -119,6 +119,19 @@ export interface Solid extends Placement {
   angularVelocity?: Vec3;
 }
 
+/**
+ * A weather terrain: heights in meters over the domain's footprint, `size[0]` samples along x by
+ * `size[1]` along z (x fastest), on the footprint's corners like volume voxels. The optional maps
+ * scale the default fuel, ground humidity and ground heat.
+ */
+export interface TerrainMap {
+  size: [number, number];
+  height: Float32Array;
+  fuel?: Float32Array;
+  humidity?: Float32Array;
+  heat?: Float32Array;
+}
+
 export type Field = "density" | "velocity" | "fluidity" | "cell_size";
 const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size"];
 
@@ -587,6 +600,29 @@ export class Simulation {
   setInflowMap(face: FaceName, values: Float32Array | null): void {
     const f = FACE_NAMES.indexOf(face);
     this.dcgrid.check(this.dcgrid.withFloats(values, (p) => this.m._dcgridSetInflowMap(this.ptr, f, p)));
+  }
+
+  /**
+   * Replaces the weather terrain (null: back to the description's `weather.terrain`). The ground
+   * starts over; the air keeps its state. Kept across resets.
+   */
+  setTerrain(terrain: TerrainMap | null): void {
+    if (!terrain) {
+      this.dcgrid.check(this.m._dcgridJsSetTerrain(this.ptr, 0, 0, 0, 0, 0, 0));
+      return;
+    }
+    const n = terrain.size[0] * terrain.size[1];
+    for (const map of [terrain.height, terrain.fuel, terrain.humidity, terrain.heat])
+      if (map && map.length !== n) throw new DCGridError("Terrain maps need size[0] × size[1] values", "invalid_argument");
+    const w = this.dcgrid.withFloats.bind(this.dcgrid);
+    const code = w(terrain.height, (h) =>
+      w(terrain.fuel ?? null, (f) =>
+        w(terrain.humidity ?? null, (u) =>
+          w(terrain.heat ?? null, (q) => this.m._dcgridJsSetTerrain(this.ptr, terrain.size[0], terrain.size[1], h, f, u, q)),
+        ),
+      ),
+    );
+    this.dcgrid.check(code);
   }
 
   /**

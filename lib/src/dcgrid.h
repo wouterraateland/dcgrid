@@ -5,6 +5,7 @@
 
 #include "layout.h"
 #include "simulation.h"
+#include "weather.h"
 
 class AdaptiveGrid : public FluidSimulation {
  public:
@@ -46,6 +47,9 @@ class AdaptiveGrid : public FluidSimulation {
   void advectDensity();
   void project();
   void weatherStep();
+  void setTerrain(const DCGridTerrainMap* terrain) override;
+  /** The initial surface buffer: the caller's terrain or the procedural one. */
+  std::vector<float> surface() const;
   /** Copies `words` from the start of the temporaries (TEMP) to `offset` in cellData. */
   void copyFromTemp(uint64_t offset, uint64_t words);
 
@@ -72,6 +76,8 @@ class AdaptiveGrid : public FluidSimulation {
   bool weatherSmoke_ = false;
   /** Weather settings at creation (the initial terrain surface). */
   DCGridWeather weatherInit_{};
+  /** A terrain of the caller's (dcgridSetTerrain), resampled to the finest columns. */
+  std::optional<TerrainMaps> terrain_;
   uint32_t mip2_ = 0;
 
   Buffer cellData_, apron_, blockPos_, links_, hash_, meta_, scores_, work_, surface_;

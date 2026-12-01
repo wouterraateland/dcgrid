@@ -54,6 +54,7 @@ struct DCGridSimulation {
   virtual void updateSource(uint32_t, const uint32_t*, const DCGridHostVolume&) {
     throw Unsupported("This backend cannot update part of a source");
   }
+  virtual void setTerrain(const DCGridTerrainMap*) { throw Unsupported("This backend has no weather terrain"); }
   virtual void setInflowMap(uint32_t face, const float* values) = 0;
   virtual void stats(DCGridStats& stats) const = 0;
 

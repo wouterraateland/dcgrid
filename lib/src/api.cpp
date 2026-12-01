@@ -189,6 +189,22 @@ DCGridResult dcgridUpdateSource(DCGridSimulation* sim, uint32_t index, const uin
   });
 }
 
+DCGridResult dcgridSetTerrain(DCGridSimulation* sim, const DCGridTerrainMap* t) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    if (!(sim->desc().extensions & DCGRID_EXTENSION_WEATHER)) throw std::invalid_argument("Terrains need the weather extension");
+    if (t) {
+      if (!t->height) throw std::invalid_argument("A terrain needs heights");
+      if (t->size[0] < 2 || t->size[1] < 2 || t->size[0] > 8192 || t->size[1] > 8192)
+        throw std::invalid_argument("A terrain has 2 to 8192 samples along x and z");
+      const size_t n = size_t(t->size[0]) * t->size[1];
+      for (const float* map : {t->height, t->fuel, t->humidity, t->heat})
+        if (map && !finite(map, int(n))) throw std::invalid_argument("Terrain maps need finite numbers");
+    }
+    sim->setTerrain(t);
+  });
+}
+
 DCGridResult dcgridSetSolids(DCGridSimulation* sim, const DCGridHostVolume* sdf) {
   return guard([&] {
     if (!sim) throw std::invalid_argument("No simulation");

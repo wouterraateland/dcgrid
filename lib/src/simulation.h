@@ -84,6 +84,8 @@ class FluidSimulation {
   void updateSolid(uint32_t index, const uint32_t* offset, const DCGridHostVolume& region);
   void updateSource(uint32_t index, const uint32_t* offset, const DCGridHostVolume& region);
   void setInflowMap(uint32_t face, const float* values);
+  /** Weather terrain (the adaptive grid with the weather extension). */
+  virtual void setTerrain(const DCGridTerrainMap*) { throw std::invalid_argument("Terrains need the weather extension"); }
 
   /** Records a field resample into a 3D texture; false while the field pipelines compile. */
   bool sampleField(DCGridField field, WGPUTexture target);
@@ -116,6 +118,10 @@ class FluidSimulation {
   virtual void prepareEmptySpace() = 0;
   virtual const GridTables* tables() const { return nullptr; }
 
+  /** Recomputes what depends on the solids (fluidity; the render module's light volume). */
+  void solidsChanged();
+  /** Ready, or resetting with the reset commands recorded (the grid can take updates). */
+  bool resetRecorded() const { return state_ == State::Ready || (state_ == State::Resetting && !resetRequested_); }
   void bindBuffers(const std::vector<const Buffer*>& buffers);
   void run(const std::string& name, std::array<uint32_t, 3> workgroups, std::array<uint32_t, 4> args = {});
   void run(const std::string& name, uint32_t workgroups1d, std::array<uint32_t, 4> args = {}) {
@@ -158,8 +164,6 @@ class FluidSimulation {
   void rebuildSceneGroup();
   void submitBeforeReplacingSceneTextures();
   void uploadFaceMaps();
-  /** Recomputes what depends on the solids (fluidity; the render module's light volume). */
-  void solidsChanged();
   void storeSolid(uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid);
   void storeSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement);
   /** Stores a solid's placement and motion in the uniform's tables. */

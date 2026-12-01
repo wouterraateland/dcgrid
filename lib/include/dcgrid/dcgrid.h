@@ -259,6 +259,28 @@ DCGridResult dcgridSetSources(DCGridSimulation* sim, const DCGridHostVolume* den
  */
 DCGridResult dcgridSetInflowMap(DCGridSimulation* sim, uint32_t face, const float* values);
 
+/**
+ * A terrain for the weather extension: heights over the domain's footprint (x and z), with optional
+ * ground maps. Samples lie on the footprint's corners, like volume voxels: sample (0, 0) at
+ * x = z = 0 and sample (n - 1) at the far side; x fastest. Resampled to the finest cells.
+ */
+typedef struct DCGridTerrainMap {
+  /** Samples along x and z (2 or more each). */
+  uint32_t size[2];
+  /** Height above the domain's floor in meters. */
+  const float* height;
+  /** Optional factors on the default fuel, ground humidity and ground heat (NULL: 1 everywhere). */
+  const float* fuel;
+  const float* humidity;
+  const float* heat;
+} DCGridTerrainMap;
+
+/**
+ * Replaces the weather terrain (NULL: back to DCGridWeather.terrain). The ground starts over
+ * (temperature, humidity, fuel, water); the air keeps its state. Kept across resets.
+ */
+DCGridResult dcgridSetTerrain(DCGridSimulation* sim, const DCGridTerrainMap* terrain);
+
 typedef struct DCGridStats {
   DCGridGrid grid;
   uint32_t size[3];

@@ -326,6 +326,13 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsUpdateSlot(DCGridSimulation* sim, int 
   return solid ? dcgridUpdateSolid(sim, index, offset, &v) : dcgridUpdateSource(sim, index, offset, &v);
 }
 
+/** A weather terrain (height null: the description's procedural terrain). */
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetTerrain(DCGridSimulation* sim, uint32_t nx, uint32_t nz, const float* height,
+                                                     const float* fuel, const float* humidity, const float* heat) {
+  DCGridTerrainMap t{{nx, nz}, height, fuel, humidity, heat};
+  return dcgridSetTerrain(sim, height ? &t : nullptr);
+}
+
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsPlaceSlot(DCGridSimulation* sim, int solid, uint32_t index, const char* placement) {
   return guarded([&] {
     const json j = json::parse(placement);

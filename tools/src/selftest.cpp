@@ -436,6 +436,59 @@ void testWeatherScene(const Device& gpu) {
          std::string("wind faces need the weather extension: ") + dcgridGetLastError());
 }
 
+/** A weather terrain of the caller's. */
+void testTerrain(const Device& gpu) {
+  std::printf("Weather terrain from a height map\n");
+  const GpuContext& ctx = gpu.ctx;
+  uint32_t wildfire = 0;
+  while (wildfire < dcgridSceneCount() && std::strcmp(dcgridSceneName(wildfire), "Wildfire") != 0) wildfire++;
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.maxBlocks = 4096 + 512 + 64 + 8 + 1;
+  check(dcgridSceneDescribe(wildfire, 64, &desc, nullptr));
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  check(dcgridSceneApply(sim, wildfire));
+  waitReady(gpu, sim);
+  const uint32_t n = 32;
+  Texture scalar = fieldTexture(ctx, n, WGPUTextureFormat_R32Float);
+  auto at = [&](const std::vector<float>& v, float fx, float fy, float fz) {
+    auto i = [&](float f) { return std::min(n - 1, uint32_t(f * n)); };
+    return v[(size_t(i(fz)) * n + i(fy)) * n + i(fx)];
+  };
+
+  // A plateau 3 km high over the middle of a flat 10 km footprint
+  const uint32_t tn = 33;
+  std::vector<float> height(size_t(tn) * tn), fuel(size_t(tn) * tn, 0);
+  for (uint32_t z = 0; z < tn; z++)
+    for (uint32_t x = 0; x < tn; x++) {
+      const bool middle = std::abs(float(x) / (tn - 1) - .5f) < .2f && std::abs(float(z) / (tn - 1) - .5f) < .2f;
+      height[z * tn + x] = middle ? 3000 : 0;
+    }
+  DCGridTerrainMap plateau{{tn, tn}, height.data(), fuel.data(), nullptr, nullptr};
+  check(dcgridSetTerrain(sim, &plateau));
+  steps(gpu, sim, 1);
+  auto fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(at(fluid, .5f, .2f, .5f) < .01f && at(fluid, .1f, .2f, .1f) > .99f, "a plateau from a height map");
+  check(dcgridReset(sim));
+  waitReady(gpu, sim);
+  steps(gpu, sim, 1);
+  fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(at(fluid, .5f, .2f, .5f) < .01f, "the terrain is kept across resets");
+  check(dcgridSetTerrain(sim, nullptr));
+  steps(gpu, sim, 1);
+  fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(at(fluid, .5f, .2f, .5f) > .99f, "back to the preset's hill");
+
+  DCGridTerrainMap tiny{{1, 5}, height.data(), nullptr, nullptr, nullptr};
+  expect(dcgridSetTerrain(sim, &tiny) == DCGRID_ERROR_INVALID_ARGUMENT, "too few terrain samples");
+  dcgridDestroy(sim);
+  dcgridDescDefaults(&desc);
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  expect(dcgridSetTerrain(sim, &plateau) == DCGRID_ERROR_INVALID_ARGUMENT, "terrains need the weather extension");
+  dcgridDestroy(sim);
+}
+
 /** IEEE half of a float in the normal range (test data only). */
 uint16_t toHalf(float f) {
   uint32_t x;
@@ -583,6 +636,7 @@ int runSelfTest() {
     testMovingSolids(gpu, DCGRID_GRID_ADAPTIVE);
     testMovingSolids(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
+    testTerrain(gpu);
     testErrors(gpu);
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());

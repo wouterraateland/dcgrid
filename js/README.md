@@ -51,7 +51,7 @@ Volumes have any resolution, x fastest, with voxels on the corners of their box.
 
 Instead of a `Volume`, `setSolid` and `setSource` take a 3D `GPUTexture` of yours (`r16float` for distances or density, `rgba16float` for velocity; the 32-bit formats with the `float32-filterable` feature). It is referenced, not copied, so your own compute passes can write it; after writing a solid, call `placeSolid` so the cells' fluidity follows.
 
-In weather scenes (`weather` in the description) the terrain joins the solids, and faces and sources apply as in other scenes: a density source adds smoke. `wind` faces let the weather's horizontal wind blow through; the preset weather scenes use them on the four sides.
+In weather scenes (`weather` in the description) the terrain joins the solids, and faces and sources apply as in other scenes: a density source adds smoke. `wind` faces let the weather's horizontal wind blow through; the preset weather scenes use them on the four sides. `sim.setTerrain({ size: [nx, nz], height, fuel?, humidity?, heat? })` replaces the procedural terrain with heights in meters (and optional factors on the ground maps); `null` brings it back.
 
 `dcgrid.describeScene(scene, resolution)` and `sim.applyScene(scene)` load the five preset scenes of the demo by index or by name (`dcgrid.scenes`: sphere obstacle, open plume, wind over hills, wildfire, clouds over mountains; the last two use the weather extension). A preset scene's inflow maps follow later changes to their faces' velocity and density in `sim.setStepParams`; maps you set with `setInflowMap` are kept as given.
 
