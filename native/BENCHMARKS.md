@@ -1,6 +1,6 @@
 # DCGrid performance profile (Vulkan port, Apple M1)
 
-What every algorithm in the simulation and renderer costs, measured per kernel with GPU timestamps, and where the time could be won back. The measurements in the sections below were taken before any optimization; the profiling lives in `dcgrid --benchmark --profile`. Two optimizations have since been implemented: see [Implemented optimizations](#implemented-optimizations).
+What every algorithm in the simulation and renderer costs, measured per kernel with GPU timestamps, and where the time could be won back. The measurements in the sections below were taken before any optimization; the profiling lives in `dcgrid --benchmark --profile`. Three optimizations have since been implemented: see [Implemented optimizations](#implemented-optimizations).
 
 ## Setup
 
@@ -150,7 +150,7 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
 
 ### Rendering (70–85% of the iteration)
 
-1. **Empty-space skipping in the raymarch.** Add a cheap per-step kernel that writes each block's maximum density, or maximum extinction for weather, dilated by one cell for trilinear support (`M` threads, well under 1 ms). In `raymarch`, when the block under the ray is empty, jump to the ray's exit from that block (4·scale cells) instead of stepping half a cell at a time. A coarse occupancy bit per level-L block lets the march skip large empty regions in one step. The DCGrid blocks already form the acceleration structure, and the hash lookup that `sampleGrid` does anyway finds the block.
+1. **Empty-space skipping in the raymarch.** *Implemented. Measured: −25% raymarch on Clouds and −37% on the uniform grid, but no gain on Sphere DCGrid once its smoke has spread; the 2–4× estimate below was too optimistic. See [Implemented optimizations](#implemented-optimizations).* Add a cheap per-step kernel that writes each block's maximum density, or maximum extinction for weather, dilated by one cell for trilinear support (`M` threads, well under 1 ms). In `raymarch`, when the block under the ray is empty, jump to the ray's exit from that block (4·scale cells) instead of stepping half a cell at a time. A coarse occupancy bit per level-L block lets the march skip large empty regions in one step. The DCGrid blocks already form the acceleration structure, and the hash lookup that `sampleGrid` does anyway finds the block.
    - **Expected gain:** 2–4× on the fluid part of the raymarch for smoke plumes that fill a small part of the domain (Sphere DCGrid and uniform), so about 45–70 ms per Sphere DCGrid frame. On Clouds the gain depends on cloud cover, plausibly 1.5–2×, or 150–250 ms.
    - **Risk:** low to medium. Block borders need the dilation, and the step length must not skip thin features.
 2. **Make the light volume cheap.** *Implemented in a different form (a density texture marched with hardware filtering): 37–78 ms → 4–6 ms. See [Implemented optimizations](#implemented-optimizations).*
@@ -212,10 +212,11 @@ Ordered by expected gain per iteration. Estimates are extrapolated from the meas
 
 ## Suggested order
 
-1. ~~Light-volume changes (item 2)~~ (done). Terrain or solid shadows from the cache (item 3): simple and low risk, worth about 20–25% of a Clouds iteration.
-2. Empty-space skipping (item 1): the largest single gain.
-3. The rest of item 7 (persistent staging buffers, `selectBest` off the recording path; two steps in flight is done) and the weather and advection cleanups (items 9–12): about 10–20% of a step at low risk.
-4. Solver work (item 8), with a divergence check.
+1. ~~Light-volume changes (item 2)~~ and ~~empty-space skipping (item 1)~~ (done).
+2. Terrain or solid shadows from the cache (item 3): simple and low risk, worth about 25–30% of a Clouds render (304 ms with shadows against 213 ms without).
+3. Cheaper samples where there is smoke: what remains of the raymarch is marching through occupied space (see the empty-space section). Options are an alpha-based emptiness threshold, a longer step in faint smoke, and cheaper shading per sample (item 4).
+4. The rest of item 7 (persistent staging buffers, `selectBest` off the recording path; two steps in flight is done) and the weather and advection cleanups (items 9–12): about 10–20% of a step at low risk.
+5. Solver work (item 8), with a divergence check.
 
 ## Implemented optimizations
 
@@ -255,6 +256,49 @@ The native app now submits the next step while the previous one still runs, with
 
 On Clouds, two of the three runs show a 3–10% gain. The third shows a 7% loss, inside that configuration's p10–p90 spread of ±10%. The web port's loop is unchanged.
 
+### Empty-space skipping (item 1)
+
+The raymarch now steps over boxes that cannot contribute.
+
+- **Bounds:** before each render (only after a step), the grid writes an upper bound on the extinction any sample inside a box can see. The bound lives in the temporary cell data, which is free between steps.
+  - **DCGrid**, in three passes:
+    - `block_extinction`: the maximum over a block's 64 cells, one workgroup per block with a shared-memory reduction.
+    - `block_extinction_apron`: also over the blocks its apron reads, because trilinear sampling reaches into neighbours.
+    - `block_extinction_up`, per level: folds the children's bounds into their parents, so an empty block can be skipped together with everything refined below it.
+  - **Uniform grid:** a bound per 8³ brick, including the one-cell ring, and per 4³ bricks.
+- **Lookup:** `emptySpace(pos)` returns the box around a point: for DCGrid the finest block, or its largest empty ancestor if the block is empty. When the box is empty, the raymarch jumps to where the ray leaves it. A box with matter is remembered, so the lookup only happens again once the ray leaves it.
+- **Threshold:** a box counts as empty when the bound is at most 1e-6. That is the same threshold below which shading already skipped a sample, so skipping never drops visible matter. For weather, the bound covers the sum of the four extinction channels.
+- **Cost of the bounds:** 3.6–4.9 ms (DCGrid) and 1.2–2.0 ms (uniform) per render after a step.
+- **Image check:** against the same render without skipping, on the same state, the largest difference is 1/255 on Sphere and uniform and 6/255 on Clouds (p99.9 ≤ 1/255). The only source of difference is that sample positions shift after a skip.
+
+Raymarch time on the same simulation state, alternating renders with and without skipping in one process (medians of 7, light volume reused):
+
+| | 40 steps after reset | 120 steps after reset |
+|---|---:|---:|
+| Sphere DCGrid | 104 → 88 ms (−15%, full render) | 101.8 → 100.7 ms (no gain) |
+| Clouds DCGrid | 461 → 335 ms (−27%, full render) | 406 → 305 ms (−25%) |
+| Sphere uniform 128 | 40 → 26 ms (−35%, full render) | 37.9 → 23.9 ms (−37%) |
+
+**Why Sphere DCGrid gains little:**
+
+- **The empty space was already cheap.** In DCGrid it lies in coarse blocks, where the march already takes long steps (half a cell of the coarse level).
+- **The plume is not empty by this threshold.** Once the plume has spread, faint smoke above 1e-6 keeps most blocks around it "non-empty".
+
+**Where the raymarch time is now:** counting samples per pixel (40-step state, with skipping):
+
+- Sphere: 9 samples per pixel on average; 69% of pixels take no fluid sample at all. Among pixels that do march: median 4, 90th percentile 96, 99th percentile 249.
+- Clouds: 15 samples per pixel on average; 43% of pixels march. Median 20, 90th percentile 88, 99th percentile 133.
+
+The remaining cost is rays through smoke. On the GPU, neighbouring pixels execute together and wait for the longest ray among them.
+
+**Possible next steps for the raymarch:**
+
+- **Alpha-based empty threshold:** skip a box when the most alpha it could add stays under half a display step. On Sphere DCGrid this would treat the faint haze as empty. It changes the image slightly, so it needs a visual check.
+- **Longer steps in faint smoke.**
+- **Terrain shadows from the cache (item 3):** about 90 ms on Clouds.
+
+The ideas in item 4 do not look promising. Passing the block found by the empty-space lookup into `sampleGrid` to skip its hash walk was tried and measured no gain (75 → 80 ms, within noise), so it was dropped.
+
 ### Effect on the app
 
 The time per iteration (step plus render) is now roughly:
@@ -263,7 +307,13 @@ The time per iteration (step plus render) is now roughly:
 - Uniform: 75 → 65 ms
 - Clouds: 600 → 490 ms
 
-The raymarch itself (empty-space skipping, item 1; terrain shadows from the cache, item 3) is now by far the largest cost: 67% of a Sphere DCGrid iteration and 85% of a Clouds iteration.
+With empty-space skipping as well, using the 120-step A/B results:
+
+- Clouds: about 490 → 390 ms
+- Uniform: about 65 → 50 ms
+- Sphere DCGrid: about 135 ms, unchanged once the smoke has spread
+
+The raymarch is still by far the largest cost: about 70% of a Sphere DCGrid iteration and 80% of a Clouds iteration. Runs vary with the simulation state. Sphere DCGrid renders measured 96–121 ms across runs, so A/B comparisons should render the same state in one process.
 
 ## Reproducing
 

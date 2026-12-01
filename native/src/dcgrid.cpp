@@ -24,7 +24,8 @@ const std::vector<std::string> PLAIN_ENTRY_POINTS = {
     // weather.wgsl
     "apply_emission", "apply_buoyancy", "apply_vorticity", "advect_quantities", "calc_precipitation_transport",
     "apply_precipitation_transport", "apply_state_transitions", "gather_slice", "surface_advect", "surface_flush",
-    "surface_diffuse", "surface_state", "surface_mip", "render", "light_density", "light_volume"};
+    "surface_diffuse", "surface_state", "surface_mip", "render", "light_density", "light_volume",
+    "block_extinction", "block_extinction_apron", "block_extinction_up"};
 const std::vector<std::string> ATOMIC_ENTRY_POINTS = {"refine_subblocks", "refill_hash_table", "move_blocks"};
 
 /**
@@ -418,6 +419,13 @@ void DCGridSimulation::weatherStep() {
   run("surface_state", wg2);
   for (int level = 1; level < levels_; level++)
     run("surface_mip", {iDivUp(gx >> level, 8), iDivUp(gz >> level, 8), 1}, {uint32_t(level)});
+}
+
+void DCGridSimulation::prepareEmptySpace() {
+  run("block_extinction", M_);
+  run("block_extinction_apron", iDivUp(M_, 64));
+  for (int level = 1; level < levels_; level++)
+    run("block_extinction_up", iDivUp(maxNumBlocksLevel_[level], 64), {uint32_t(level)});
 }
 
 std::vector<std::string> DCGridSimulation::stats() const {

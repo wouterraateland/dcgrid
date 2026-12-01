@@ -40,6 +40,7 @@ class DCGridSimulation : public FluidSimulation {
   void applyScores(Phase phase, ScoreSnapshot& scores);
   void adaptTopology();
   void adaptTopologySync();
+  void prepareEmptySpace() override;
   uint32_t moveBlocks(ScoreSnapshot& scores);
   uint32_t refineSubblocks(ScoreSnapshot& scores);
 

@@ -51,6 +51,9 @@ const PLAIN_ENTRY_POINTS = [
   "render",
   "light_density",
   "light_volume",
+  "block_extinction",
+  "block_extinction_apron",
+  "block_extinction_up",
 ];
 const ATOMIC_ENTRY_POINTS = ["refine_subblocks", "refill_hash_table", "move_blocks"];
 
@@ -580,7 +583,17 @@ export class DCGridSimulation implements FluidSimulation {
       this.run("surface_mip", [iDivUp(gx >> level, 8), iDivUp(gz >> level, 8), 1], [level]);
   }
 
+  /** Extinction bounds for empty-space skipping in the raymarch (see dcgrid.wgsl). */
+  private prepareEmptySpace() {
+    this.run("block_extinction", this.M);
+    this.run("block_extinction_apron", Math.ceil(this.M / 64));
+    for (let level = 1; level < this.levels; level++)
+      this.run("block_extinction_up", Math.ceil(this.maxNumBlocksLevel[level] / 64), [level]);
+  }
+
   render(out: GPUTextureView, width: number, height: number) {
+    // The bounds depend on the simulation state, which only changes in steps (and steps invalidate light)
+    if (this.light.dirty) this.prepareEmptySpace();
     this.light.update((entry, wg, args, group) =>
       this.runner.dispatch(this.pipelines[entry], this.bindGroup, wg, args, [group]),
     );

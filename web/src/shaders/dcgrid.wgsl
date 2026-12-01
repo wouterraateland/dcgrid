@@ -589,6 +589,98 @@ fn fill_hash(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: ve
   if (i < 2u * HT) { hashTbl[i] = HASH_EMPTY; }
 }
 
+// ---------------------------------------------------------------- empty-space skipping
+//
+// Per block, an upper bound on the extinction any sample resolving to that block, or to a block
+// below it in the hierarchy, can see. Stored in the temporary cell data, which is free between
+// steps: EXT_OWN holds the bound over a block's own cells, EXT_MAX the bound over its own cells,
+// its apron and all its descendants.
+
+const EXT_OWN: u32 = TEMP;
+const EXT_MAX: u32 = TEMP + M;
+
+// Extinction bound of one cell, matching what sampleGrid and shading turn into density
+fn cellExtinction(i: u32) -> f32 {
+  if (isWeather()) {
+    return CLOUD_DENSITY_RATE * (max(wGet(W_CLOUD, i), 0.0) + max(wGet(W_ICE, i), 0.0)) +
+      (SMOKE_DENSITY_RATE + FIRE_DENSITY_RATE) * max(wGet(W_ASH, i), 0.0) +
+      PRECIPITATION_DENSITY_RATE * max(wGet(W_RAIN, i), 0.0);
+  }
+  return abs(cellData[i]);
+}
+
+var<workgroup> extinctionScratch: array<f32, 64>;
+
+// One workgroup per block: maximum over the block's 64 cells
+@compute @workgroup_size(64)
+fn block_extinction(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let blockIndex = wgLinear(wid, nwg);
+  var e = 0.0;
+  if (blockIndex < M && blockPos[blockIndex].w != INACTIVE) { e = cellExtinction(blockIndex * BV + lid); }
+  extinctionScratch[lid] = e;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s >>= 1u) {
+    if (lid < s) { extinctionScratch[lid] = max(extinctionScratch[lid], extinctionScratch[lid + s]); }
+    workgroupBarrier();
+  }
+  if (lid == 0u && blockIndex < M) { cellData[EXT_OWN + blockIndex] = extinctionScratch[0]; }
+}
+
+// One thread per block: include the blocks the apron reads from (trilinear support)
+@compute @workgroup_size(64)
+fn block_extinction_apron(@builtin(global_invocation_id) gid: vec3u) {
+  let blockIndex = gid.x;
+  if (blockIndex >= M) { return; }
+  var e = cellData[EXT_OWN + blockIndex];
+  if (blockPos[blockIndex].w != INACTIVE) {
+    for (var i = 0u; i < AV; i++) {
+      let c = apron[blockIndex * AV + i];
+      if (c != NOT_FOUND) { e = max(e, cellData[EXT_OWN + c / BV]); }
+    }
+  }
+  cellData[EXT_MAX + blockIndex] = e;
+}
+
+// args.a = level >= 1: fold the (final) bounds of the children at level - 1 into their parents
+@compute @workgroup_size(64)
+fn block_extinction_up(@builtin(global_invocation_id) gid: vec3u) {
+  let level = args.a;
+  if (gid.x >= maxBlocksLevel(level)) { return; }
+  let blockIndex = levelOffset(level) + gid.x;
+  if (u32(blockPos[blockIndex].w) != level) { return; }
+  var e = cellData[EXT_MAX + blockIndex];
+  for (var s = 0u; s < 8u; s++) {
+    let child = childIndex(8u * blockIndex + s);
+    if (child != NOT_FOUND) { e = max(e, cellData[EXT_MAX + child]); }
+  }
+  cellData[EXT_MAX + blockIndex] = e;
+}
+
+fn blockBox(blockIndex: u32) -> EmptyBox {
+  let bp = blockPos[blockIndex];
+  let scale = f32(1 << u32(bp.w));
+  let lo = vec3f(bp.xyz) * scale;
+  return EmptyBox(true, lo, lo + f32(BW) * scale);
+}
+
+// The finest block at pos, or, if it is empty, its largest empty ancestor
+fn emptySpace(pos: vec3f) -> EmptyBox {
+  var b = getBlockIndexDeep(clampPos(vec3i(floor(pos))), 0u).index;
+  if (cellData[EXT_MAX + b] > EMPTY_EPS) {
+    var box = blockBox(b);
+    box.empty = false;
+    return box;
+  }
+  loop {
+    let parentSubblock = parentIndex(b);
+    if (parentSubblock == NOT_FOUND) { break; }
+    let parent = parentSubblock / 8u;
+    if (cellData[EXT_MAX + parent] > EMPTY_EPS) { break; }
+    b = parent;
+  }
+  return blockBox(b);
+}
+
 // ---------------------------------------------------------------- rendering
 
 fn sampleGrid(pos: vec3f) -> Aux {

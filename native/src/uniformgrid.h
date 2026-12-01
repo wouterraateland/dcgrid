@@ -16,6 +16,7 @@ class UniformGridSimulation : public FluidSimulation {
   std::array<uint32_t, 3> wg(int level) const;
   void runLevel(const std::string& name, int level, std::array<uint32_t, 4> args);
   void adaptTopology();
+  void prepareEmptySpace() override;
 
   int gx_, gy_, gz_;
   uint32_t numCells_, numMipCells_;

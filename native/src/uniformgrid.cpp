@@ -15,6 +15,7 @@ uint32_t mipmapCells(int w, int h, int d) {
 const std::vector<std::string> ENTRY_POINTS = {
     "set_fluidity", "advect_velocity", "advect_density", "calc_divergence", "restrict_divergence",
     "jacobi",       "prolongate",      "apply_pressure", "render",          "light_density", "light_volume",
+    "brick_extinction", "superbrick_extinction",
 };
 
 std::vector<VkDescriptorType> bindingTypes(int storageBuffers) {
@@ -102,6 +103,14 @@ void UniformGridSimulation::step() {
   runLevel("advect_density", 0, {0});
   runner_.copy(buffers_[4], 0, buffers_[0], 0, 4ull * numCells_);
   submitStep();
+}
+
+void UniformGridSimulation::prepareEmptySpace() {
+  // Bricks of 8³ cells, super bricks of 4³ bricks (see uniform.wgsl), 4³ threads per workgroup
+  auto up = [](uint32_t a, uint32_t b) { return (a + b - 1) / b; };
+  const uint32_t b[3] = {up(gx_, 8), up(gy_, 8), up(gz_, 8)};
+  run("brick_extinction", {up(b[0], 4), up(b[1], 4), up(b[2], 4)});
+  run("superbrick_extinction", {up(up(b[0], 4), 4), up(up(b[1], 4), 4), up(up(b[2], 4), 4)});
 }
 
 std::vector<std::string> UniformGridSimulation::stats() const {

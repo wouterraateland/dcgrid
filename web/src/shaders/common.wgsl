@@ -189,6 +189,16 @@ struct Aux {
   weather: vec4f,
 }
 
+// Empty-space skipping: each grid module provides emptySpace(pos), the box (in finest cells)
+// around pos that the raymarch may step over (empty) or that holds visible matter (not empty).
+// A box is empty when no sample inside it can shade: the bound written by the grid's extinction
+// kernels covers every cell that trilinear or nearest sampling inside the box reads.
+struct EmptyBox { empty: bool, lo: vec3f, hi: vec3f }
+
+// Upper bound on what shading sees from one cell; at or below EMPTY_EPS a sample shades nothing
+// (smoke: aux.density > 1e-6; weather: shadeWeather's sum of the four densities > 1e-6).
+const EMPTY_EPS: f32 = 1e-6;
+
 fn trilerp(f: vec3f, c: array<f32, 8>) -> f32 {
   let c00 = mix(c[0], c[4], f.x);
   let c01 = mix(c[1], c[5], f.x);

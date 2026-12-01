@@ -24,6 +24,8 @@ const ENTRY_POINTS = [
   "render",
   "light_density",
   "light_volume",
+  "brick_extinction",
+  "superbrick_extinction",
 ];
 
 export class UniformGridSimulation implements FluidSimulation {
@@ -152,7 +154,19 @@ export class UniformGridSimulation implements FluidSimulation {
     this.light.dirty = true;
   }
 
+  /** Extinction bounds per 8³ brick and per 4³ bricks for empty-space skipping (see uniform.wgsl). */
+  private prepareEmptySpace() {
+    const up = (a: number, b: number) => Math.ceil(a / b);
+    const b = [up(this.gx, 8), up(this.gy, 8), up(this.gz, 8)];
+    const dispatch = (name: string, n: number[]) =>
+      this.runner.dispatch(this.pipelines[name], this.bindGroup, [up(n[0], 4), up(n[1], 4), up(n[2], 4)], []);
+    dispatch("brick_extinction", b);
+    dispatch("superbrick_extinction", b.map((x) => up(x, 4)));
+  }
+
   render(out: GPUTextureView, width: number, height: number) {
+    // The bounds depend on the simulation state, which only changes in steps (and steps invalidate light)
+    if (this.light.dirty) this.prepareEmptySpace();
     this.light.update((entry, wg, args, group) =>
       this.runner.dispatch(this.pipelines[entry], this.bindGroup, wg, args, [group]),
     );

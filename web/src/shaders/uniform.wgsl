@@ -295,6 +295,63 @@ fn sampleGrid(pos: vec3f) -> Aux {
   return aux;
 }
 
+// ---------------------------------------------------------------- empty-space skipping
+//
+// Extinction bounds per brick of BRICK³ cells, including the one-cell ring trilinear sampling
+// reads, and per super brick of 4³ bricks. Stored in the temporary buffer, which is free between
+// steps: bricks at [0, nb), super bricks after them.
+
+const BRICK: i32 = 8;
+
+fn brickCounts() -> vec3i { return vec3i(iDivUp(params.gx, BRICK), iDivUp(params.gy, BRICK), iDivUp(params.gz, BRICK)); }
+fn superCounts() -> vec3i { return (brickCounts() + 3) / 4; }
+fn brickIdx(b: vec3i) -> u32 { let n = brickCounts(); return u32((b.z * n.y + b.y) * n.x + b.x); }
+fn superIdx(s: vec3i) -> u32 {
+  let n = brickCounts();
+  let m = superCounts();
+  return u32(n.x * n.y * n.z) + u32((s.z * m.y + s.y) * m.x + s.x);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn brick_extinction(@builtin(global_invocation_id) g: vec3u) {
+  let b = vec3i(g);
+  if (any(b >= brickCounts())) { return; }
+  let lo = max(b * BRICK - 1, vec3i(0));
+  let hi = min(b * BRICK + BRICK + 1, vec3i(params.gx, params.gy, params.gz));
+  var e = 0.0;
+  for (var z = lo.z; z < hi.z; z++) {
+    for (var y = lo.y; y < hi.y; y++) {
+      for (var x = lo.x; x < hi.x; x++) { e = max(e, abs(density[idx3(x, y, z)])); }
+    }
+  }
+  temp[brickIdx(b)] = e;
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn superbrick_extinction(@builtin(global_invocation_id) g: vec3u) {
+  let s = vec3i(g);
+  if (any(s >= superCounts())) { return; }
+  let n = brickCounts();
+  var e = 0.0;
+  for (var z = 4 * s.z; z < min(4 * s.z + 4, n.z); z++) {
+    for (var y = 4 * s.y; y < min(4 * s.y + 4, n.y); y++) {
+      for (var x = 4 * s.x; x < min(4 * s.x + 4, n.x); x++) { e = max(e, temp[brickIdx(vec3i(x, y, z))]); }
+    }
+  }
+  temp[superIdx(s)] = e;
+}
+
+fn emptySpace(pos: vec3f) -> EmptyBox {
+  let b = clampPos(vec3i(floor(pos))) / BRICK;
+  let s = b / 4;
+  if (temp[superIdx(s)] <= EMPTY_EPS) {
+    let lo = vec3f(s * 4 * BRICK);
+    return EmptyBox(true, lo, lo + f32(4 * BRICK));
+  }
+  let lo = vec3f(b * BRICK);
+  return EmptyBox(temp[brickIdx(b)] <= EMPTY_EPS, lo, lo + f32(BRICK));
+}
+
 // Terrain hooks; weather scenes only run on DCGrid
 fn terrainHeightCells(x: f32, z: f32) -> f32 { return 0.0; }
 fn terrainOverlap(x: i32, y: i32, z: i32, scale: i32) -> f32 { return 0.0; }

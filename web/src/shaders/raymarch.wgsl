@@ -170,7 +170,22 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
       // Half a cell per step, measured in cells of the level sampled last (DCGrid coarse regions
       // get proportionally longer steps; the uniform grid always uses .5)
       var stepLength = .5;
+      // Box around the last position found to hold matter; empty space is looked up outside it
+      var boxLo = vec3f(1.0);
+      var boxHi = vec3f(0.0);
       for (var it = 0; it < 8192 && dCurrent < dMax && color.a <= .99; it++) {
+        if (any(pos < boxLo) || any(pos >= boxHi)) {
+          let box = emptySpace(pos);
+          if (box.empty && all(pos >= box.lo) && all(pos < box.hi)) {
+            // Jump to just past where the ray leaves the box
+            let tExit = (select(box.lo, box.hi, dir > vec3f(0.0)) - pos) * dirInv;
+            dCurrent = min(dCurrent + max(min(min(tExit.x, tExit.y), tExit.z), 0.0) + 1e-2, dMax);
+            pos = origin + dir * dCurrent;
+            continue;
+          }
+          boxLo = box.lo;
+          boxHi = box.hi;
+        }
         let prevPos = pos;
         dCurrent = min(max(dCurrent * STEP_MULTIPLIER, dCurrent + stepLength), dMax);
         pos = origin + dir * dCurrent;

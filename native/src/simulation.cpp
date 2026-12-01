@@ -199,6 +199,12 @@ bool FluidSimulation::rendering() { return !runner_.done(lastRender_); }
 
 void FluidSimulation::render(const Image& out) {
   if (lightDirty_) {
+    // The extinction bounds depend on the simulation state too, which only changes in steps (and
+    // steps invalidate the light volume)
+    {
+      ProfilePhase phase("empty space");
+      prepareEmptySpace();
+    }
     ProfilePhase phase("light volume");
     lightDirty_ = false;
     auto [x, y, z] = lightSize_;

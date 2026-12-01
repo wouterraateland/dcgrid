@@ -66,6 +66,8 @@ class FluidSimulation {
     run(name, wg1d(workgroups1d), args);
   }
   uint64_t submitStep(std::function<void()> onComplete = {});
+  /** Records the extinction bounds emptySpace() reads (empty-space skipping in the raymarch). */
+  virtual void prepareEmptySpace() = 0;
 
   SimParams params_;
   Runner runner_;
