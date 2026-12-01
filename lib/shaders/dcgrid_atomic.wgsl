@@ -5,14 +5,21 @@
 @group(0) @binding(5) var<storage, read_write> hashTbl: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> metaBuf: array<atomic<u32>>;
 
-// Weak CAS that retries spurious failures. Returns the previous value.
-fn casKey(i: u32, key: u32) -> u32 {
-  var old = HASH_EMPTY;
-  loop {
-    let r = atomicCompareExchangeWeak(&hashTbl[i], HASH_EMPTY, key);
-    old = r.old_value;
-    if (r.exchanged || old != HASH_EMPTY) { break; }
-  }
+// Claims an empty slot for a key without atomicCompareExchangeWeak, which Safari on iOS 27 cannot
+// compile (WebKit emits Metal that the iOS 27 compiler rejects). atomicAnd clears the top bit, which
+// keys never use: an empty slot (all ones) becomes HASH_RESERVED and belongs to this thread, which then
+// stores its key; a slot holding a key or HASH_RESERVED is unchanged. Returns the previous value
+// (HASH_EMPTY when claimed).
+//
+// Unlike a compare-exchange this does not merge two threads inserting the same key in one dispatch (the
+// second sees HASH_RESERVED and probes on). No dispatch does: refine_subblocks inserts distinct child
+// positions and refill_hash_table distinct blocks, so a slot can only hold this key from an earlier
+// dispatch, by which time its key is stored.
+const HASH_RESERVED: u32 = 0x7fffffffu;
+
+fn claimKey(i: u32, key: u32) -> u32 {
+  let old = atomicAnd(&hashTbl[i], HASH_RESERVED);
+  if (old == HASH_EMPTY) { atomicStore(&hashTbl[i], key); }
   return old;
 }
 
@@ -24,7 +31,7 @@ fn insertBlock(position: vec3i, level: u32) -> u32 {
   let slot0 = slot;
 
   loop {
-    let prev = casKey(o + slot, key);
+    let prev = claimKey(o + slot, key);
     if (prev == key) {
       return atomicLoad(&hashTbl[HT + o + slot]);
     }
@@ -86,7 +93,7 @@ fn refill_hash_table(@builtin(global_invocation_id) gid: vec3u) {
   var slot = key % size;
   let slot0 = slot;
   loop {
-    let prev = casKey(o + slot, key);
+    let prev = claimKey(o + slot, key);
     if (prev == HASH_EMPTY || prev == key) {
       atomicStore(&hashTbl[HT + o + slot], blockIndex);
       return;

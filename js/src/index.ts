@@ -273,9 +273,19 @@ export class DCGrid {
    */
   static async load(options: { wasm?: string | URL | ArrayBuffer } = {}): Promise<DCGrid> {
     const settings: Record<string, unknown> = {};
-    if (options.wasm instanceof ArrayBuffer) settings.wasmBinary = options.wasm;
+    // Emscripten's wasmBinary setting is ignored by this build's glue (it fetches dcgrid.wasm anyway);
+    // instantiateWasm hands it the instance instead
+    const bytes = options.wasm;
+    // The hook cannot report a failure, so a rejected instantiation rejects load() directly
+    let fail: (e: unknown) => void = () => {};
+    const failed = new Promise<never>((_, reject) => (fail = reject));
+    if (bytes instanceof ArrayBuffer)
+      settings.instantiateWasm = (imports: WebAssembly.Imports, receive: (instance: WebAssembly.Instance) => void) => {
+        WebAssembly.instantiate(bytes, imports).then((r) => receive(r.instance), fail);
+        return {};
+      };
     else if (options.wasm) settings.locateFile = (file: string) => (file.endsWith(".wasm") ? String(options.wasm) : file);
-    return new DCGrid((await createDCGridModule(settings)) as Module);
+    return new DCGrid((await Promise.race([createDCGridModule(settings), failed])) as Module);
   }
 
   /**
