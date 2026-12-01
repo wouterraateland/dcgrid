@@ -245,21 +245,49 @@ fn cornerApron(k: u32) -> i32 {
   return AA * o.x + AW * o.y + o.z;
 }
 
-fn initSample(pos: vec3f) -> Sample {
-  var s: Sample;
+// The interpolation stencil at a point (finest cells): on the level of the finest block containing
+// it, or on a coarser one where the stencil reaches into a coarser block. The apron holds the coarse
+// cell covering each fine corner there, which the interpolation would place at the fine corner's
+// position, so that the two sides of a level boundary disagree; interpolating on the coarser level
+// uses cells both sides share (repeated while that level's stencil reaches coarser still).
+struct Stencil { level: u32, x0: vec3i, d: vec3f, i: array<u32, 8> }
+
+fn levelStencil(pos: vec3f) -> Stencil {
+  var s: Stencil;
   let ipos = clampPos(vec3i(floor(pos)));
   let r = getBlockIndexDeep(ipos, 0u);
-  s.scale = 1 << r.level;
-  let p = pos / f32(s.scale) - .5;
-  let f = floor(p);
-  let d = p - f;
+  s.level = r.level;
+  var block = r.index;
+  for (var iteration = 0; iteration < 8; iteration++) {
+    let p = pos / f32(1 << s.level) - .5;
+    let f = floor(p);
+    s.d = p - f;
+    s.x0 = vec3i(f);
+    let bp = blockPos[block].xyz;
+    let ijk = clamp(s.x0 + 1 - bp, vec3i(0), vec3i(AW - 2));
+    let base = AV * block + u32(AA * ijk.x + AW * ijk.y + ijk.z);
+    var coarsest = s.level;
+    for (var k = 0u; k < 8u; k++) {
+      s.i[k] = apron[base + u32(cornerApron(k))];
+      coarsest = max(coarsest, u32(blockPos[s.i[k] / BV].w));
+    }
+    if (coarsest == s.level) { break; }
+    let c = getBlockIndexDeep(ipos >> vec3u(coarsest), coarsest);
+    s.level = c.level;
+    block = c.index;
+  }
+  return s;
+}
+
+fn initSample(pos: vec3f) -> Sample {
+  var s: Sample;
+  let st = levelStencil(pos);
+  s.scale = 1 << st.level;
+  let d = st.d;
   let D = 1.0 - d;
-  s.x0 = vec4i(vec3i(f), 0);
-  let bp = blockPos[r.index].xyz;
-  let ijk = clamp(s.x0.xyz + 1 - bp, vec3i(0), vec3i(AW - 2));
-  let base = AV * r.index + u32(AA * ijk.x + AW * ijk.y + ijk.z);
+  s.x0 = vec4i(st.x0, 0);
   for (var k = 0u; k < 8u; k++) {
-    s.i[k] = apron[base + u32(cornerApron(k))];
+    s.i[k] = st.i[k];
     let o = cornerOffset(k);
     let wx = select(D.x, d.x, o.x == 1);
     let wy = select(D.y, d.y, o.y == 1);
@@ -395,7 +423,12 @@ fn advect_scalars(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
 //
 // Scalars (maccormack_forward, then maccormack_correct): the forward semi-Lagrangian result goes to
 // TEMP (accumulated into coarse cells by the host), the corrected one to TEMP + NC. Velocity
-// (maccormack_velocity): from advect_velocity's result in TEMP, corrected in place.
+// (maccormack_velocity): from advect_velocity's result in TEMP, corrected in place. Next to solids the
+// correction is skipped (the semi-Lagrangian result stays): its error estimate mixes in the solid's
+// cells, which left holes in the smoke around solids.
+
+// The sample's corners are all fluid (wAcc is the fluid share of the trilinear weights)
+fn allFluid(s: Sample) -> bool { return s.wAcc > .999; }
 
 fn cellCenter(c: Cell) -> vec3f { return (vec3f(c.pos) + .5) * f32(1 << c.level); }
 
@@ -442,7 +475,7 @@ fn maccormack_correct(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups
     q = forward;
     let back = initSample(cellCenter(c) - travel);
     let ahead = initSample(cellCenter(c) + travel);
-    if (back.wAcc >= 1e-6 && ahead.wAcc >= 1e-6) {
+    if (allFluid(back) && allFluid(ahead)) {
       var lo = FLT_MAX;
       var hi = -FLT_MAX;
       for (var k = 0u; k < 8u; k++) {
@@ -452,7 +485,9 @@ fn maccormack_correct(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups
         lo = min(lo, v);
         hi = max(hi, v);
       }
-      q = clamp(forward + .5 * (fieldAt(f, c.cellIndex) - interpolateField(ahead, f, true)), lo, hi);
+      // Outside the values the forward step interpolated, keep the semi-Lagrangian result
+      let corrected = forward + .5 * (fieldAt(f, c.cellIndex) - interpolateField(ahead, f, true));
+      q = select(corrected, forward, corrected < lo || corrected > hi);
     }
     q *= fieldDecay(f);
   }
@@ -473,7 +508,7 @@ fn maccormack_velocity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroup
   let forward = tempVelocity(c.cellIndex);
   var r = forward;
   let ahead = initSample(cellCenter(c) + u * params.dt * params.rdx);
-  if (ahead.wAcc >= 1e-6) {
+  if (fluidityAt(c.cellIndex) > .999 && allFluid(ahead)) {
     var back = vec3f(0.0);
     for (var k = 0u; k < 8u; k++) {
       let p = ahead.x0.xyz + cornerOffset(k);
@@ -483,11 +518,14 @@ fn maccormack_velocity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroup
     var hi = forward;
     let offsets = array<i32, 6>(-AA, AA, -AW, AW, -1, 1);
     for (var k = 0; k < 6; k++) {
-      let n = tempVelocity(neighbor(c, offsets[k]));
-      lo = min(lo, n);
-      hi = max(hi, n);
+      let i = neighbor(c, offsets[k]);
+      if (fluidityAt(i) <= .999) { continue; }
+      lo = min(lo, tempVelocity(i));
+      hi = max(hi, tempVelocity(i));
     }
-    r = clamp(forward + .5 * (u - back), lo, hi);
+    // Outside that range the correction would start an oscillation: keep the semi-Lagrangian result
+    let corrected = forward + .5 * (u - back);
+    r = select(corrected, forward, any(corrected < lo) || any(corrected > hi));
   }
   setVelocity(c.cellIndex, r);
 }
@@ -944,30 +982,11 @@ fn sampleGridMode(pos: vec3f, trilinear: bool) -> Aux {
   }
 
   aux.ipos = r.pos;
-  // Where the stencil reaches into a coarser block, the apron holds the coarse cell covering each
-  // fine corner, which the interpolation would place at the fine corner's position: the two sides of
-  // a level boundary then disagree (seams along block edges). Such samples interpolate on the
-  // coarser level instead, whose cells both sides share (repeated while that level's stencil reaches
-  // coarser still). aux.scale keeps the finest level, for the raymarch's step length.
-  var level = r.level;
-  var block = r.index;
-  for (var iteration = 0; iteration < 8; iteration++) {
-    let p = pos / f32(1 << level) - .5;
-    let f = floor(p);
-    aux.fraction = p - f;
-    let bp = blockPos[block].xyz;
-    let ijk = clamp(vec3i(f) + 1 - bp, vec3i(0), vec3i(AW - 2));
-    let base = AV * block + u32(AA * ijk.x + AW * ijk.y + ijk.z);
-    var coarsest = level;
-    for (var k = 0u; k < 8u; k++) {
-      aux.ci[k] = apron[base + u32(cornerApron(k))];
-      coarsest = max(coarsest, u32(blockPos[aux.ci[k] / BV].w));
-    }
-    if (coarsest == level) { break; }
-    let c = getBlockIndexDeep(ipos >> vec3u(coarsest), coarsest);
-    level = c.level;
-    block = c.index;
-  }
+  // On a coarser level where the stencil reaches into a coarser block (levelStencil); aux.scale keeps
+  // the finest level, for the raymarch's step length
+  let st = levelStencil(pos);
+  aux.fraction = st.d;
+  aux.ci = st.i;
   aux.density = interpDensity(aux);
   if (isWeather()) { weatherSample(&aux); }
   return aux;

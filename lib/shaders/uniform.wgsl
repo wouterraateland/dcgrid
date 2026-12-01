@@ -189,7 +189,11 @@ fn advect_scalars(@builtin(global_invocation_id) g: vec3u) {
 //
 // Scalars: maccormack_forward writes the semi-Lagrangian result to temp [0, N), maccormack_correct
 // the corrected one to temp [N, 2N). Velocity: maccormack_velocity corrects advect_velocity's result
-// in temp into the velocity.
+// in temp into the velocity. Next to solids the correction is skipped (the semi-Lagrangian result
+// stays): its error estimate mixes in the solid's cells, which left holes in the smoke around solids.
+
+// The sample's corners are all fluid (wAcc is the fluid share of the trilinear weights)
+fn allFluid(s: Sample) -> bool { return s.wAcc > .999; }
 
 fn fieldAt(f: u32, i: u32) -> f32 {
   if (f == 0u) { return density[i]; }
@@ -230,7 +234,7 @@ fn maccormack_correct(@builtin(global_invocation_id) g: vec3u) {
   var q = forward;
   let back = initSample(vec3f(g) + .5 - travel);
   let ahead = initSample(vec3f(g) + .5 + travel);
-  if (back.wAcc >= 1e-6 && ahead.wAcc >= 1e-6) {
+  if (allFluid(back) && allFluid(ahead)) {
     var lo = FLT_MAX;
     var hi = -FLT_MAX;
     for (var k = 0u; k < 8u; k++) {
@@ -240,7 +244,9 @@ fn maccormack_correct(@builtin(global_invocation_id) g: vec3u) {
       lo = min(lo, v);
       hi = max(hi, v);
     }
-    q = clamp(forward + .5 * (fieldAt(f, idx) - interpolateField(ahead, f, true)), lo, hi);
+    // Outside the values the forward step interpolated, keep the semi-Lagrangian result
+    let corrected = forward + .5 * (fieldAt(f, idx) - interpolateField(ahead, f, true));
+    q = select(corrected, forward, corrected < lo || corrected > hi);
   }
   temp[N + idx] = q * fieldDecay(f);
 }
@@ -255,7 +261,7 @@ fn maccormack_velocity(@builtin(global_invocation_id) g: vec3u) {
   let forward = tempVector(idx);
   var r = forward;
   let ahead = initSample(vec3f(g) + .5 + u * params.dt * params.rdx);
-  if (ahead.wAcc >= 1e-6) {
+  if (fluidity[idx] > .999 && allFluid(ahead)) {
     var back = vec3f(0.0);
     for (var k = 0u; k < 8u; k++) {
       let o = cornerOffset(k);
@@ -265,10 +271,13 @@ fn maccormack_velocity(@builtin(global_invocation_id) g: vec3u) {
     var hi = forward;
     let n = neighbors(p.x, p.y, p.z);
     for (var k = 0; k < 6; k++) {
+      if (fluidity[n[k]] <= .999) { continue; }
       lo = min(lo, tempVector(n[k]));
       hi = max(hi, tempVector(n[k]));
     }
-    r = clamp(forward + .5 * (u - back), lo, hi);
+    // Outside that range the correction would start an oscillation: keep the semi-Lagrangian result
+    let corrected = forward + .5 * (u - back);
+    r = select(corrected, forward, any(corrected < lo) || any(corrected > hi));
   }
   velocity[3u * idx] = r.x;
   velocity[3u * idx + 1u] = r.y;
