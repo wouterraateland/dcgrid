@@ -507,6 +507,8 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRender(DCGridRenderer* renderer, const
     std::memcpy(c.forward, camera + 9, 12);
     c.fovScale = camera[12];
     std::memcpy(c.sunDirection, camera + 13, 12);
+    std::memcpy(c.inverseViewProjection, camera + 16, 64);
+    c.useMatrix = camera[32] != 0;
     const DCGridRenderSettings s = settingsFromJson(json::parse(settings));
     return dcgridRender(renderer, &c, &s, target);
   });

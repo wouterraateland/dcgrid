@@ -560,6 +560,81 @@ test("takes shading settings", async () => {
   sim.destroy();
 });
 
+// Column-major 4×4 matrices (m[4 * column + row])
+const mul = (a, b) => {
+  const out = new Array(16).fill(0);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) out[4 * c + r] += a[4 * k + r] * b[4 * c + k];
+  return out;
+};
+const invert = (m) => {
+  // Gauss-Jordan on rows of the row-major form
+  const a = [0, 1, 2, 3].map((r) => [0, 1, 2, 3].map((c) => m[4 * c + r]).concat([0, 1, 2, 3].map((c) => (c === r ? 1 : 0))));
+  for (let i = 0; i < 4; i++) {
+    let p = i;
+    for (let r = i + 1; r < 4; r++) if (Math.abs(a[r][i]) > Math.abs(a[p][i])) p = r;
+    [a[i], a[p]] = [a[p], a[i]];
+    const d = a[i][i];
+    for (let c = 0; c < 8; c++) a[i][c] /= d;
+    for (let r = 0; r < 4; r++) if (r !== i) { const f = a[r][i]; for (let c = 0; c < 8; c++) a[r][c] -= f * a[i][c]; }
+  }
+  const out = new Array(16);
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) out[4 * c + r] = a[r][c + 4];
+  return out;
+};
+// View matrix of a camera basis (looking along -z), WebGPU projections (depth 0 to 1)
+const viewOf = ({ eye, right, up, forward }) => {
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const back = forward.map((x) => -x);
+  return [right[0], up[0], back[0], 0, right[1], up[1], back[1], 0, right[2], up[2], back[2], 0, -dot(right, eye), -dot(up, eye), -dot(back, eye), 1];
+};
+const perspective = (tanX, tanY, n, f) => [1 / tanX, 0, 0, 0, 0, 1 / tanY, 0, 0, 0, 0, f / (n - f), -1, 0, 0, (n * f) / (n - f), 0];
+const orthographic = (halfX, halfY, n, f) => [1 / halfX, 0, 0, 0, 0, 1 / halfY, 0, 0, 0, 0, 1 / (n - f), 0, 0, 0, n / (n - f), 1];
+const translate = (x, y) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1];
+
+test("renders from view-projection matrices", async () => {
+  const scene = dcgrid.describeScene("Sphere obstacle", 64, { grid: "uniform" });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene("Sphere obstacle");
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 15; i++) sim.step();
+  await sim.idle();
+  const W = 160, H = 90;
+  const shot = async (camera) => {
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+    renderer.render(camera, scene.render, target);
+    const buffer = device.createBuffer({ size: 768 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    return new Uint8Array(buffer.getMappedRange()).slice();
+  };
+  const camera = orbitCamera(sceneOrbit(scene.view));
+  const basis = await shot(camera);
+  // The orbit camera's projection: tan of half the view along the longer side is fovScale. Matrix
+  // cameras sample pixel centers, the basis camera pixel corners: shift by half a pixel to compare.
+  const tanX = camera.fovScale, tanY = (camera.fovScale * H) / W;
+  const near = 1000; // past the basis camera's 10-cell start
+  const viewProjection = mul(translate(1 / W, 1 / H), mul(perspective(tanX, tanY, near, 1e6), viewOf(camera)));
+  const matrix = await shot({ inverseViewProjection: invert(viewProjection), sunDirection: camera.sunDirection });
+  let worst = 0, total = 0;
+  for (let i = 0; i < basis.length; i++) {
+    worst = Math.max(worst, Math.abs(basis[i] - matrix[i]));
+    total += Math.abs(basis[i] - matrix[i]);
+  }
+  assert.ok(total / basis.length < 0.5 && worst <= 16, `an equivalent perspective matrix renders the same image (mean ${total / basis.length}, worst ${worst})`);
+
+  const ortho = await shot({ inverseViewProjection: invert(mul(orthographic(8000, 4500, 1, 1e5), viewOf(camera))), sunDirection: camera.sunDirection });
+  let lit = 0, changed = 0;
+  for (let i = 3; i < ortho.length; i += 4) lit += ortho[i] > 0 ? 1 : 0;
+  for (let i = 0; i < ortho.length; i++) changed += ortho[i] !== basis[i] ? 1 : 0;
+  assert.ok(lit > 500 && changed > 1000, `an orthographic view renders (${lit} pixels)`);
+  assert.throws(() => renderer.render({ inverseViewProjection: [1, 0, 0], sunDirection: [0, -1, 0] }, scene.render, device.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING })), (e) => e.code === "invalid_argument");
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

@@ -12,7 +12,6 @@
 @group(3) @binding(5) var densityTex: texture_3d<f32>;
 @group(3) @binding(6) var densitySampler: sampler;
 
-const Z_NEAR: f32 = 10.0;
 const STEP_MULTIPLIER: f32 = 1.0;
 
 const R_NONE: u32 = 0u;
@@ -201,7 +200,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   if (params.renderChannel == CH_FLUID) {
     let nf = rayDomainIntersections(origin, dirInv);
     if (nf.x < nf.y && nf.y > 0.0) {
-      var dCurrent = max(nf.x, Z_NEAR);
+      var dCurrent = max(nf.x, params.zNear);
       var pos = origin + dir * dCurrent;
       let dMax = min(nf.y, dSolid);
       // Half a cell per step, measured in cells of the level sampled last (DCGrid coarse regions
@@ -382,6 +381,13 @@ fn light_volume(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(lightOut, gid, vec4f(t, textureLoad(densityTex, gid, 0).r, 0.0, 1.0));
 }
 
+// A point in clip space to domain meters (matrix camera)
+fn unproject(c: vec3f) -> vec3f {
+  let m = params.inverseViewProjection;
+  let h = m[0] * c.x + m[1] * c.y + m[2] * c.z + m[3];
+  return h.xyz / h.w;
+}
+
 @compute @workgroup_size(8, 8)
 fn render(@builtin(global_invocation_id) gid: vec3u) {
   let res = params.resolution;
@@ -398,6 +404,16 @@ fn render(@builtin(global_invocation_id) gid: vec3u) {
   var acc = vec4f(0.0);
   for (var sx = 0.0; sx < 1.0; sx += step) {
     for (var sy = 0.0; sy < 1.0; sy += step) {
+      if (params.cameraMatrix != 0u) {
+        // The subsample's point in clip space (pixel centers; rows top to bottom), unprojected at
+        // the near and far planes
+        let ndc = vec2f(2.0 * (f32(gid.x) + sx + .5 * step) / f32(res.x) - 1.0,
+          1.0 - 2.0 * (f32(gid.y) + sy + .5 * step) / f32(res.y));
+        let near = unproject(vec3f(ndc, 0.0));
+        let far = unproject(vec3f(ndc, 1.0));
+        acc += raymarch(near * params.rdx, normalize(far - near), params.sunDir.xyz);
+        continue;
+      }
       let view = normalize(vec3f((f32(gid.x) + sx - cx) * s, (py + sy - cy) * s, 1.0));
       let dir = normalize(params.right.xyz * view.x + params.up.xyz * view.y + params.forward.xyz * view.z);
       acc += raymarch(origin, dir, params.sunDir.xyz);

@@ -708,6 +708,22 @@ DCGridCamera domainCamera(const DCGridCamera& world, const DCGridRenderSettings&
     for (int k = 0; k < 3; k++) out[k] = float(R[0][k] * d[0] + R[1][k] * d[1] + R[2][k] * d[2]);
   };
   DCGridCamera c = world;
+  if (world.useMatrix) {
+    // Domain = D × world with D = [Rᵀ, -Rᵀ position]; the matrix maps clip to world, so D × matrix
+    double Dm[4][4] = {};
+    for (int r = 0; r < 3; r++) {
+      for (int k = 0; k < 3; k++) Dm[r][k] = R[k][r];
+      Dm[r][3] = -(R[0][r] * s.domainPosition[0] + R[1][r] * s.domainPosition[1] + R[2][r] * s.domainPosition[2]);
+    }
+    Dm[3][3] = 1;
+    const float* m = world.inverseViewProjection;  // column-major: m[4 * col + row]
+    for (int col = 0; col < 4; col++)
+      for (int row = 0; row < 4; row++) {
+        double v = 0;
+        for (int k = 0; k < 4; k++) v += Dm[row][k] * m[4 * col + k];
+        c.inverseViewProjection[4 * col + row] = float(v);
+      }
+  }
   toDomain(world.eye, c.eye, true);
   toDomain(world.right, c.right, false);
   toDomain(world.up, c.up, false);

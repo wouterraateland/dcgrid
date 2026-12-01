@@ -255,7 +255,23 @@ export interface Stats {
   steps: number;
 }
 
-export interface Camera {
+/** A camera: a position and basis (orbitCamera builds one), or a matrix. */
+export type Camera = BasisCamera | MatrixCamera;
+
+/**
+ * A camera as a matrix: the inverse of projection × view, column-major (16 numbers, as WebGPU
+ * applications and three.js keep matrices: `camera.projectionMatrixInverse` premultiplied by
+ * `camera.matrixWorld`), mapping clip coordinates (x and y from -1 to 1, y up; depth 0 at the near
+ * plane, 1 at the far plane) to world positions in meters. Each pixel's ray runs from its near-plane
+ * point through its far-plane point, so orthographic, off-axis and jittered projections work.
+ */
+export interface MatrixCamera {
+  inverseViewProjection: ArrayLike<number>;
+  /** Direction the sunlight travels in. */
+  sunDirection: Vec3;
+}
+
+export interface BasisCamera {
   /** Position in meters, in world coordinates (see RenderSettings.domainPosition). */
   eye: Vec3;
   right: Vec3;
@@ -365,7 +381,7 @@ const normalize = (a: Vec3): Vec3 => {
  * The render camera of an orbit. `fov` is the field of view in degrees along the longer image side
  * (default 100, as in the demo).
  */
-export function orbitCamera(orbit: Orbit, options: { fov?: number; sunDirection?: Vec3 } = {}): Camera {
+export function orbitCamera(orbit: Orbit, options: { fov?: number; sunDirection?: Vec3 } = {}): BasisCamera {
   const { fov = 100, sunDirection = DEFAULT_SUN_DIRECTION } = options;
   const cp = Math.cos(orbit.pitch);
   const offset: Vec3 = [cp * Math.sin(orbit.yaw), Math.sin(orbit.pitch), cp * Math.cos(orbit.yaw)];
@@ -930,7 +946,15 @@ export class Renderer {
       this.renderToCanvas(camera, settings, target, options.scale ?? 1);
       return;
     }
-    const c = new Float32Array([...camera.eye, ...camera.right, ...camera.up, ...camera.forward, camera.fovScale, ...camera.sunDirection]);
+    const c = new Float32Array(33);
+    if ("inverseViewProjection" in camera) {
+      if (camera.inverseViewProjection.length !== 16) throw new DCGridError("inverseViewProjection needs 16 numbers", "invalid_argument");
+      c.set(camera.sunDirection, 13);
+      c.set(Array.from(camera.inverseViewProjection), 16);
+      c[32] = 1;
+    } else {
+      c.set([...camera.eye, ...camera.right, ...camera.up, ...camera.forward, camera.fovScale, ...camera.sunDirection]);
+    }
     const code = this.dcgrid.withFloats(c, (cam) =>
       this.dcgrid.withString(JSON.stringify(settings), (s) =>
         this.dcgrid.withTexture(target, this.sim.device, (t) => this.m._dcgridJsRender(this.ptr, cam, s, t)),

@@ -15,6 +15,10 @@ struct Params {
   solidColor: vec4f, solidColorTop: vec4f,
   eye: vec4f, right: vec4f, up: vec4f, forward: vec4f, sunDir: vec4f,
   resolution: vec2u, fovScale: f32,
+  // Matrix camera (cameraMatrix != 0): clip to domain meters, columns; rays start zNear cells out
+  inverseViewProjection: array<vec4f, 4>,
+  cameraMatrix: u32,
+  zNear: f32,
   // Grid tables (DCGrid only)
   maxNumBlocks: u32, levels: u32, sparseLevels: u32,
   levelOffsets: array<vec4u, 2>,

@@ -30,6 +30,16 @@ typedef struct DCGridCamera {
   float fovScale;
   /** Direction the sunlight travels in. */
   float sunDirection[3];
+  /**
+   * With useMatrix set, the camera is this matrix instead of eye, the basis and fovScale: the inverse
+   * of projection × view, column-major (as WebGPU applications and three.js keep matrices), mapping
+   * clip coordinates (x and y from -1 to 1, y up; depth 0 at the near plane and 1 at the far plane)
+   * to world positions in meters. Each pixel's ray runs from its near-plane point through its
+   * far-plane point, at the pixel's center, so orthographic, off-axis (stereo, XR) and jittered (TAA)
+   * projections work.
+   */
+  float inverseViewProjection[16];
+  uint32_t useMatrix;
 } DCGridCamera;
 
 typedef struct DCGridRenderSettings {
