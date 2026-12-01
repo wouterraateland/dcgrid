@@ -153,6 +153,7 @@ void dcgridRenderSettingsDefaults(DCGridRenderSettings* s) {
   s->solidColorHeight = 0;
   set(s->sunColor, 1, 1, 1);
   set(s->ambientColor, .3f, .3f, .3f);
+  // domainPosition and domainRotation stay zero: the domain at the world's origin, unrotated
 }
 
 void dcgridSceneRenderSettings(uint32_t scene, DCGridRenderSettings* settings) {

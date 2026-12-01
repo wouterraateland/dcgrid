@@ -149,7 +149,7 @@ export interface Stats {
 }
 
 export interface Camera {
-  /** Position in meters. */
+  /** Position in meters, in world coordinates (see RenderSettings.domainPosition). */
   eye: Vec3;
   right: Vec3;
   up: Vec3;
@@ -181,6 +181,13 @@ export interface RenderSettings {
   /** Weather extension: sunlight and skylight colors. */
   sunColor: Vec3;
   ambientColor: Vec3;
+  /**
+   * Where the domain lies in the world the camera is given in: its origin corner in meters and a
+   * rotation about that corner (unit quaternion x, y, z, w; all zeros for none). The simulation
+   * stays in domain coordinates, with y up.
+   */
+  domainPosition: Vec3;
+  domainRotation: [number, number, number, number];
 }
 
 export interface SceneInfo {

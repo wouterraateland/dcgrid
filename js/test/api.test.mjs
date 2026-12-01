@@ -260,6 +260,64 @@ test("takes a weather terrain from a height map", async () => {
   sim.destroy();
 });
 
+test("renders a moved and rotated domain from a world camera", async () => {
+  const scene = dcgrid.describeScene(0, 64, { maxBlocks: 4000 });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene(0);
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 10; i++) sim.step();
+  await sim.idle();
+  const W = 160, H = 90;
+  const shot = async (camera, settings) => {
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+    renderer.render(camera, settings, target);
+    const buffer = device.createBuffer({ size: 768 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    return new Uint8Array(buffer.getMappedRange()).slice();
+  };
+  const camera = orbitCamera(sceneOrbit(scene.view));
+  const plain = await shot(camera, scene.render);
+
+  // The domain turned 0.7 rad about a tilted axis and moved; the camera and sun follow
+  const axis = [0.3, 1, 0.2], len = Math.hypot(...axis), s = Math.sin(0.35);
+  const [x, y, z, w] = [(axis[0] / len) * s, (axis[1] / len) * s, (axis[2] / len) * s, Math.cos(0.35)];
+  const R = [
+    [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+    [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+    [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+  ];
+  const rotate = (v) => R.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
+  const position = [1234, -500, 8000];
+  const world = {
+    ...camera,
+    eye: rotate(camera.eye).map((c, i) => c + position[i]),
+    right: rotate(camera.right),
+    up: rotate(camera.up),
+    forward: rotate(camera.forward),
+    sunDirection: rotate(camera.sunDirection),
+  };
+  const moved = await shot(world, { ...scene.render, domainPosition: position, domainRotation: [x, y, z, w] });
+  let worst = 0, total = 0, lit = 0;
+  for (let i = 0; i < plain.length; i++) {
+    const d = Math.abs(plain[i] - moved[i]);
+    worst = Math.max(worst, d);
+    total += d;
+    lit += plain[i] > 0 ? 1 : 0;
+  }
+  assert.ok(lit > 1000, "something rendered");
+  assert.ok(total / plain.length < 0.5 && worst <= 16, `the same image (mean ${total / plain.length}, worst ${worst})`);
+  const off = await shot(camera, { ...scene.render, domainPosition: position, domainRotation: [x, y, z, w] });
+  let changed = 0;
+  for (let i = 0; i < plain.length; i++) changed += plain[i] !== off[i] ? 1 : 0;
+  assert.ok(changed > 1000, "the transform moves the domain in the image");
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

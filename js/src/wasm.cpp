@@ -118,7 +118,9 @@ json settingsToJson(const DCGridRenderSettings& s) {
           {"solidColorTop", array(s.solidColorTop)},
           {"solidColorHeight", s.solidColorHeight},
           {"sunColor", array(s.sunColor)},
-          {"ambientColor", array(s.ambientColor)}};
+          {"ambientColor", array(s.ambientColor)},
+          {"domainPosition", array(s.domainPosition)},
+          {"domainRotation", array(s.domainRotation)}};
 }
 
 DCGridRenderSettings settingsFromJson(const json& j) {
@@ -139,6 +141,8 @@ DCGridRenderSettings settingsFromJson(const json& j) {
   if (j.contains("solidColorHeight")) s.solidColorHeight = j["solidColorHeight"];
   readArray(j, "sunColor", s.sunColor);
   readArray(j, "ambientColor", s.ambientColor);
+  readArray(j, "domainPosition", s.domainPosition);
+  readArray(j, "domainRotation", s.domainRotation);
   return s;
 }
 

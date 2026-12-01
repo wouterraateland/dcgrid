@@ -22,7 +22,7 @@ typedef enum DCGridRenderChannel {
 } DCGridRenderChannel;
 
 typedef struct DCGridCamera {
-  /** Position in meters. */
+  /** Position in meters (world coordinates: see DCGridRenderSettings.domainPosition). */
   float eye[3];
   /** Orthonormal basis: right, up, and the viewing direction. */
   float right[3], up[3], forward[3];
@@ -46,6 +46,13 @@ typedef struct DCGridRenderSettings {
   float solidColor[3], solidColorTop[3], solidColorHeight;
   /** Weather extension: sunlight and skylight colors. */
   float sunColor[3], ambientColor[3];
+  /**
+   * Where the domain lies in the world the camera is given in: the position of its origin corner in
+   * meters, and a rotation about that corner (unit quaternion x, y, z, w; all zeros for none). The
+   * simulation stays in domain coordinates, with y up (the floor, weather buoyancy).
+   */
+  float domainPosition[3];
+  float domainRotation[4];
 } DCGridRenderSettings;
 
 void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);

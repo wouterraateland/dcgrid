@@ -634,7 +634,41 @@ std::string Renderer::error() const { return build_->done() ? build_->message() 
 
 bool Renderer::busy() { return !sim_.runner_.done(lastRender_); }
 
-void Renderer::render(const DCGridCamera& camera, const DCGridRenderSettings& settings, WGPUTexture target) {
+namespace {
+/** The camera in domain coordinates: the inverse of the settings' domain transform applied to it. */
+DCGridCamera domainCamera(const DCGridCamera& world, const DCGridRenderSettings& s) {
+  double q[4] = {s.domainRotation[0], s.domainRotation[1], s.domainRotation[2], s.domainRotation[3]};
+  const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+  const bool moved = s.domainPosition[0] != 0 || s.domainPosition[1] != 0 || s.domainPosition[2] != 0;
+  if (n == 0 && !moved) return world;
+  if (n == 0) {
+    q[0] = q[1] = q[2] = 0;
+    q[3] = 1;
+  } else {
+    for (double& c : q) c /= n;
+  }
+  const double x = q[0], y = q[1], z = q[2], w = q[3];
+  const double R[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+                          {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+                          {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
+  // Domain = Rᵀ (world - position) for points, Rᵀ world for directions
+  auto toDomain = [&](const float* v, float* out, bool point) {
+    double d[3];
+    for (int i = 0; i < 3; i++) d[i] = v[i] - (point ? s.domainPosition[i] : 0.f);
+    for (int k = 0; k < 3; k++) out[k] = float(R[0][k] * d[0] + R[1][k] * d[1] + R[2][k] * d[2]);
+  };
+  DCGridCamera c = world;
+  toDomain(world.eye, c.eye, true);
+  toDomain(world.right, c.right, false);
+  toDomain(world.up, c.up, false);
+  toDomain(world.forward, c.forward, false);
+  toDomain(world.sunDirection, c.sunDirection, false);
+  return c;
+}
+}  // namespace
+
+void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSettings& settings, WGPUTexture target) {
+  const DCGridCamera camera = domainCamera(worldCamera, settings);
   if (wgpuTextureGetFormat(target) != WGPUTextureFormat_RGBA8Unorm)
     throw std::invalid_argument("Render targets must be rgba8unorm");
   if (!(wgpuTextureGetUsage(target) & WGPUTextureUsage_StorageBinding))

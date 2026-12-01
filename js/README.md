@@ -60,6 +60,7 @@ In weather scenes (`weather` in the description) the terrain joins the solids, a
 - `await sim.sampleField("density" | "velocity" | "fluidity" | "cell_size", texture)` resamples a field into a 3D `GPUTexture` (`r32float`, `rgba16float` or `rgba32float` with `STORAGE_BINDING`) for your own renderer.
 - `sim.createRenderer()` is the optional raymarcher of the demo. `renderer.render(camera, settings, context, { scale })` draws into a canvas over `settings.backgroundColor`, raymarching at `scale` times the canvas size. `renderer.render(camera, settings, texture)` writes into an `rgba8unorm` texture with `STORAGE_BINDING` instead, with alpha for your own compositing. Renders are asynchronous: skip a frame while `renderer.busy`.
 - Cameras: `orbitCamera({ target, distance, yaw, pitch }, { fov })` builds the `Camera` the renderer takes, and `sceneOrbit(scene.view)` frames a preset scene.
+- Placing the domain in your world: `settings.domainPosition` (meters, the domain's origin corner) and `settings.domainRotation` (a quaternion about that corner) take the camera in world coordinates. The simulation stays in domain coordinates, with y up.
 
 ## Behavior
 
