@@ -52,6 +52,13 @@ jobs:
       - name: Build the demo (web/)
         working-directory: web
         run: npm ci && npm run build:web
+      # Installs the packed package as npm would, so a file missing from it fails the build
+      - name: Build the example against the packed package (examples/basic/)
+        run: |
+          npm pack ./js --pack-destination "$RUNNER_TEMP"
+          cd examples/basic
+          npm install --no-save --install-links "$RUNNER_TEMP"/dcgrid-*.tgz @webgpu/types@0.1.64 typescript@5.9.3 vite@6.4.1
+          npm run build
 
   cuda:
     name: CUDA backend (compile only)

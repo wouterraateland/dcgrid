@@ -4,21 +4,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create, globals } from "webgpu";
 
-import { DCGrid, DCGridError } from "../dist/index.js";
+import { DCGrid, DCGridError, orbitCamera, sceneOrbit } from "../dist/index.js";
 
 Object.assign(globalThis, globals);
 // Keep the GPU object alive: Dawn for Node frees its instance when it is garbage collected, even
 // while a device still processes events through it (a segmentation fault)
 const gpu = (globalThis.dcgridTestGpu = create([]));
 const adapter = await gpu.requestAdapter();
-const L = adapter.limits;
-const device = await adapter.requestDevice({
-  requiredLimits: {
-    maxStorageBuffersPerShaderStage: L.maxStorageBuffersPerShaderStage,
-    maxStorageBufferBindingSize: L.maxStorageBufferBindingSize,
-    maxBufferSize: L.maxBufferSize,
-  },
-});
+const device = await DCGrid.requestDevice(adapter);
 const dcgrid = await DCGrid.load();
 
 async function readVolume(texture, channels) {
@@ -47,6 +40,51 @@ test("lists the preset scenes", () => {
   assert.deepEqual(plume.desc.size, [64, 64, 64]);
   assert.equal(plume.desc.grid, "uniform");
   assert.equal(plume.desc.faces["-y"].type, "inflow");
+});
+
+test("finds scenes by name", () => {
+  const byName = dcgrid.describeScene("Open plume", 64);
+  assert.deepEqual(byName, dcgrid.describeScene(1, 64));
+  assert.throws(() => dcgrid.describeScene("Nope", 64), (e) => e.code === "invalid_argument" && /Open plume/.test(e.message));
+  assert.throws(() => dcgrid.describeScene(99, 64), (e) => e.code === "invalid_argument");
+});
+
+test("frames a scene with an orbit camera", () => {
+  const orbit = sceneOrbit(dcgrid.describeScene(0, 64).view);
+  const camera = orbitCamera(orbit);
+  const toTarget = orbit.target.map((t, i) => t - camera.eye[i]);
+  assert.ok(Math.abs(Math.hypot(...toTarget) - orbit.distance) < 1e-6 * orbit.distance, "eye at the orbit distance");
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  assert.ok(Math.abs(dot(camera.forward, camera.right)) < 1e-9 && Math.abs(dot(camera.forward, camera.up)) < 1e-9, "orthogonal basis");
+  assert.ok(Math.abs(camera.fovScale - Math.sin((50 * Math.PI) / 180)) < 1e-9, "100° field of view");
+});
+
+test("preset inflow maps follow the face velocity", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
+  const sim = dcgrid.create(device, scene.desc);
+  await sim.whenReady();
+  sim.applyScene("Open plume");
+  const vector = volumeTexture(32, "rgba32float");
+  const upflow = async (speed) => {
+    const p = sim.getStepParams();
+    p.faces["-y"].velocity = [0, speed, 0];
+    sim.setStepParams({ faces: p.faces });
+    await sim.reset();
+    for (let i = 0; i < 5; i++) sim.step();
+    await sim.idle();
+    await sim.sampleField("velocity", vector);
+    const vel = await readVolume(vector, 4);
+    let vy = 0;
+    for (let i = 1; i < vel.length; i += 4) vy += vel[i];
+    return vy;
+  };
+  const fast = await upflow(300);
+  const still = await upflow(0);
+  const again = await upflow(300);
+  assert.ok(fast > 0, `inflow drives the plume (${fast})`);
+  assert.ok(Math.abs(still) < fast * 0.01, `no inflow at speed 0 (${still} against ${fast})`);
+  assert.ok(Math.abs(again - fast) < fast * 0.01, `the map follows the speed back up (${again} against ${fast})`);
+  sim.destroy();
 });
 
 test("rejects invalid descriptions", () => {

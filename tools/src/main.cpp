@@ -307,24 +307,24 @@ void App::buildSimulation() {
   }
 }
 
-/** Copies the panel's step settings into the session (emission rebuilds the inflow maps). */
+/** Copies the panel's step settings into the session (the scene's inflow maps follow the emission). */
 void App::applyStepSettings() {
   if (!session_) return;
   DCGridStepParams& p = session_->stepParams;
   p.dt = settings.dt;
   p.criterion = settings.criterion;
   p.wind[0] = settings.wind;
-  bool emissionChanged = false;
-  for (DCGridFace& f : p.faces) {
-    if (f.type != DCGRID_FACE_INFLOW) continue;
-    const float v = std::sqrt(f.velocity[0] * f.velocity[0] + f.velocity[1] * f.velocity[1] + f.velocity[2] * f.velocity[2]);
-    if (v > 0 && std::abs(v - settings.emission) > 1e-3f) {
-      for (float& c : f.velocity) c *= settings.emission / v;
-      emissionChanged = true;
-    }
+  // Inflow directions come from the scene, so an emission of 0 can be raised again
+  DCGridDesc scene;
+  dcgridDescDefaults(&scene);
+  check(dcgridSceneDescribe(settings.scene, 64, &scene, nullptr));
+  for (int i = 0; i < 6; i++) {
+    const float* dir = scene.faces[i].velocity;
+    const float v = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    if (p.faces[i].type != DCGRID_FACE_INFLOW || v == 0) continue;
+    for (int c = 0; c < 3; c++) p.faces[i].velocity[c] = dir[c] * settings.emission / v;
   }
   check(dcgridSetStepParams(session_->sim(), &p));
-  if (emissionChanged) applyScene();
 }
 
 /** Uploads the scene's solids and inflow maps (from the current step parameters). */

@@ -131,6 +131,7 @@ class FluidSimulation {
 
  private:
   void rebuildSceneGroup();
+  void submitBeforeReplacingSceneTextures();
   void uploadFaceMaps();
 
   State state_ = State::Building;

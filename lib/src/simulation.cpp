@@ -300,9 +300,17 @@ void FluidSimulation::rebuildSceneGroup() {
                              {4, nullptr, sceneSampler_}});
 }
 
+void FluidSimulation::submitBeforeReplacingSceneTextures() {
+  // Commands recorded but not yet submitted may use the scene bind group's textures; replacing a
+  // texture destroys it, and a destroyed texture must not be in a later submit (work already
+  // submitted is fine)
+  if (runner_.recording()) runner_.submit();
+}
+
 void FluidSimulation::setSolids(const DCGridHostVolume* sdf) {
+  if (sdf) validateVolume(*sdf, false);
+  submitBeforeReplacingSceneTextures();
   if (sdf) {
-    validateVolume(*sdf, false);
     solidSdf_ = uploadVolume(ctx_, *sdf, 1);
   } else {
     solidSdf_ = emptyVolume(ctx_, WGPUTextureFormat_R16Float);
@@ -319,6 +327,7 @@ void FluidSimulation::setSolids(const DCGridHostVolume* sdf) {
 void FluidSimulation::setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity) {
   if (density) validateVolume(*density, false);
   if (velocity) validateVolume(*velocity, true);
+  submitBeforeReplacingSceneTextures();
   sourceDensity_ = density ? uploadVolume(ctx_, *density, 1) : emptyVolume(ctx_, WGPUTextureFormat_R16Float);
   sourceVelocity_ = velocity ? uploadVolume(ctx_, *velocity, 4) : emptyVolume(ctx_, WGPUTextureFormat_RGBA16Float);
   flags_.sources = density || velocity;
@@ -350,6 +359,7 @@ void FluidSimulation::setInflowMap(uint32_t face, const float* values) {
 }
 
 void FluidSimulation::uploadFaceMaps() {
+  submitBeforeReplacingSceneTextures();
   // One layer per face, as large as the largest mapped face
   uint32_t w = 1, h = 1;
   for (uint32_t f = 0; f < 6; f++)

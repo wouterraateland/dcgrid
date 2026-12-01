@@ -27,6 +27,13 @@ struct DCGridSimulation {
   virtual void setSources(const DCGridHostVolume* density, const DCGridHostVolume* velocity) = 0;
   virtual void setInflowMap(uint32_t face, const float* values) = 0;
   virtual void stats(DCGridStats& stats) const = 0;
+
+  /**
+   * Per face, the preset scene whose inflow map it uses (dcgridSceneApply), or -1. Such maps follow
+   * the face's velocity and density when dcgridSetStepParams changes them; maps set by the caller
+   * (dcgridSetInflowMap) are kept as given.
+   */
+  int sceneInflowMap[6] = {-1, -1, -1, -1, -1, -1};
 };
 
 /** The backend does not implement a feature (DCGRID_ERROR_UNSUPPORTED). */
@@ -67,3 +74,6 @@ void checked(DCGridResult result);
 
 /** The preset scenes (scenes.json). */
 const std::vector<nlohmann::json>& scenes();
+
+/** Uploads a face's preset-scene inflow map again from its current velocity and density. */
+void refreshSceneInflowMap(DCGridSimulation* sim, uint32_t face);

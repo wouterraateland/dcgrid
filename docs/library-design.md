@@ -39,6 +39,7 @@ lib/
 
 js/      Emscripten build (emdawnwebgpu) + TypeScript wrapper → npm package "dcgrid"
 web/     browser demo on js/
+examples/basic/  the npm package in a minimal Vite app (CI builds it from the packed package)
 tools/   dcgrid: window, --benchmark [--profile], --render, --check, --selftest, --golden (Dawn or wgpu-native)
 cuda/    CUDA kernels as a backend of the C API (src/api_cuda.cpp) + viewer and headless app
 tests/golden/  reference renders for dcgrid --golden

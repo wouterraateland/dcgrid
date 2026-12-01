@@ -6,6 +6,8 @@
  *   await sim.whenReady();
  *   sim.step();
  *
+ * To draw into a canvas: `sim.createRenderer().render(orbitCamera(orbit), settings, canvasContext)`.
+ *
  * Nothing blocks: creating and resetting a simulation return at once and `whenReady()` resolves once
  * the pipelines are compiled and the grid is initialized. Steps are submitted to the device queue
  * without waiting; the adaptive grid reads its refinement scores back asynchronously.
@@ -126,6 +128,7 @@ export interface RenderSettings {
   antialiasing: number;
   shadowSamples: number;
   ambient: number;
+  /** Behind the scene when rendering into a canvas (texture targets get alpha instead). */
   backgroundColor: Vec3;
   floorColor: Vec3;
   smokeColor: Vec3;
@@ -144,6 +147,85 @@ export interface SceneInfo {
   view: { shape: Vec3; yaw: number; pitch: number; zoom: number };
   render: RenderSettings;
 }
+
+/** A preset scene by index or by name (one of `DCGrid.scenes`). */
+export type SceneRef = number | string;
+
+// ------------------------------------------------------------------ cameras
+
+/** A camera orbiting `target` (meters) at `distance`; yaw about +y and pitch above the horizon in radians. */
+export interface Orbit {
+  target: Vec3;
+  distance: number;
+  yaw: number;
+  pitch: number;
+}
+
+/** The sunlight direction of the preset scenes. */
+export const DEFAULT_SUN_DIRECTION: Vec3 = (() => {
+  const p = -2.5,
+    y = -2.1;
+  return [-Math.cos(p) * Math.cos(y), -Math.sin(p), -Math.cos(p) * Math.sin(y)];
+})();
+
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const normalize = (a: Vec3): Vec3 => {
+  const l = Math.hypot(...a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+
+/**
+ * The render camera of an orbit. `fov` is the field of view in degrees along the longer image side
+ * (default 100, as in the demo).
+ */
+export function orbitCamera(orbit: Orbit, options: { fov?: number; sunDirection?: Vec3 } = {}): Camera {
+  const { fov = 100, sunDirection = DEFAULT_SUN_DIRECTION } = options;
+  const cp = Math.cos(orbit.pitch);
+  const offset: Vec3 = [cp * Math.sin(orbit.yaw), Math.sin(orbit.pitch), cp * Math.cos(orbit.yaw)];
+  const eye = orbit.target.map((t, i) => t + orbit.distance * offset[i]) as Vec3;
+  const forward = normalize(sub(orbit.target, eye));
+  const right = normalize(cross(forward, [0, 1, 0]));
+  const up = cross(right, forward);
+  return { eye, right, up, forward, sunDirection, fovScale: Math.sin((fov / 2) * (Math.PI / 180)) };
+}
+
+/** The orbit that frames a preset scene (`SceneInfo.view`), for a field of view of 100°. */
+export function sceneOrbit(view: SceneInfo["view"]): Orbit {
+  const domain = view.shape.map((s) => s * 10000) as Vec3; // meters
+  return {
+    target: [domain[0] / 2, domain[1] / 2, domain[2] / 2],
+    distance: (view.zoom * Math.max(domain[0], domain[1])) / Math.sin((50 * Math.PI) / 180),
+    yaw: view.yaw,
+    pitch: view.pitch,
+  };
+}
+
+// ------------------------------------------------------------------ canvas output
+
+/** Draws an rgba8unorm render over a background color into a canvas texture. */
+const PRESENT_WGSL = /* wgsl */ `
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> background: vec4f;
+
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VOut {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  var o: VOut;
+  o.pos = vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+  o.uv = vec2f(p.x, 1.0 - p.y);
+  return o;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4f {
+  let c = textureSample(tex, samp, in.uv);
+  return vec4f(c.rgb * c.a + background.rgb * (1.0 - c.a), 1.0);
+}
+`;
 
 export type ErrorCode = "invalid_argument" | "unsupported" | "not_ready" | "device";
 const CODES: Record<number, ErrorCode> = { 1: "invalid_argument", 2: "unsupported", 3: "not_ready", 4: "device" };
@@ -196,17 +278,45 @@ export class DCGrid {
     return new DCGrid((await createDCGridModule(settings)) as Module);
   }
 
+  /**
+   * Device limits to request for the largest grids the adapter can run: its own maximum storage
+   * buffers per shader stage (the adaptive grid needs 9, the uniform grid 5), storage binding size
+   * and buffer size.
+   */
+  static requiredLimits(adapter: GPUAdapter): Record<string, number> {
+    const L = adapter.limits;
+    return {
+      maxStorageBuffersPerShaderStage: L.maxStorageBuffersPerShaderStage,
+      maxStorageBufferBindingSize: L.maxStorageBufferBindingSize,
+      maxBufferSize: L.maxBufferSize,
+    };
+  }
+
+  /**
+   * Requests a high-performance adapter (unless one is given) and a device with `requiredLimits`.
+   * Throws an "unsupported" DCGridError without WebGPU.
+   */
+  static async requestDevice(adapter?: GPUAdapter): Promise<GPUDevice> {
+    if (!adapter) {
+      if (typeof navigator === "undefined" || !navigator.gpu) throw new DCGridError("WebGPU is not available", "unsupported");
+      adapter = (await navigator.gpu.requestAdapter({ powerPreference: "high-performance" })) ?? undefined;
+      if (!adapter) throw new DCGridError("No WebGPU adapter found", "unsupported");
+    }
+    return adapter.requestDevice({ requiredLimits: DCGrid.requiredLimits(adapter) });
+  }
+
   /** Default description and render settings: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */
   defaults(): { desc: Required<SimulationDesc>; render: RenderSettings } {
     return this.json(this.m._dcgridJsDefaults());
   }
 
   /**
-   * A preset scene at `resolution` cells per 10 km. `base` keeps grid, maxBlocks, criterion and
+   * A preset scene (index or name) at `resolution` cells per 10 km. `base` keeps grid, maxBlocks, criterion and
    * densityScale (other settings come from the scene).
    */
-  describeScene(scene: number, resolution: number, base: Partial<SimulationDesc> = {}): SceneInfo {
-    const ptr = this.withString(JSON.stringify(base), (s) => this.m._dcgridJsDescribeScene(scene, resolution, s));
+  describeScene(scene: SceneRef, resolution: number, base: Partial<SimulationDesc> = {}): SceneInfo {
+    const index = this.sceneIndex(scene);
+    const ptr = this.withString(JSON.stringify(base), (s) => this.m._dcgridJsDescribeScene(index, resolution, s));
     if (!ptr) throw this.error(1);
     return this.json(ptr);
   }
@@ -216,7 +326,15 @@ export class DCGrid {
     const devicePtr = this.importDevice(device);
     const ptr = this.withString(JSON.stringify(desc), (s) => this.m._dcgridJsCreate(devicePtr, s));
     if (!ptr) throw this.error(1);
-    return new Simulation(this, ptr, devicePtr);
+    return new Simulation(this, ptr, devicePtr, device);
+  }
+
+  /** The index of a preset scene; throws an "invalid_argument" DCGridError for unknown ones. */
+  sceneIndex(scene: SceneRef): number {
+    const index = typeof scene === "number" ? scene : this.scenes.indexOf(scene);
+    if (!Number.isInteger(index) || index < 0 || index >= this.scenes.length)
+      throw new DCGridError(`Unknown scene ${JSON.stringify(scene)} (scenes: ${this.scenes.join(", ")})`, "invalid_argument");
+    return index;
   }
 
   // ---------------------------------------------------------------- internals for Simulation/Renderer
@@ -297,6 +415,7 @@ export class Simulation {
     private readonly dcgrid: DCGrid,
     /** @internal */ readonly ptr: number,
     /** @internal */ readonly device: number,
+    /** The device the simulation records into. */ readonly gpuDevice: GPUDevice,
   ) {}
 
   private get m() {
@@ -385,9 +504,12 @@ export class Simulation {
     this.dcgrid.check(this.dcgrid.withFloats(values, (p) => this.m._dcgridSetInflowMap(this.ptr, f, p)));
   }
 
-  /** Uploads a preset scene's solids, sources and inflow maps (for a simulation described by it). */
-  applyScene(scene: number): void {
-    this.dcgrid.check(this.m._dcgridSceneApply(this.ptr, scene));
+  /**
+   * Uploads a preset scene's solids, sources and inflow maps (for a simulation described by it).
+   * The scene's inflow maps follow later changes to their faces' velocity and density.
+   */
+  applyScene(scene: SceneRef): void {
+    this.dcgrid.check(this.m._dcgridSceneApply(this.ptr, this.dcgrid.sceneIndex(scene)));
     this.sources = { density: null, velocity: null };
   }
 
@@ -448,6 +570,11 @@ export class Simulation {
 
 export class Renderer {
   private destroyed = false;
+  /** Canvas output: the raymarched image and the pipeline drawing it, per canvas format. */
+  private image: GPUTexture | null = null;
+  private present: { format: GPUTextureFormat; pipeline: GPURenderPipeline; bindGroup: GPUBindGroup | null } | null = null;
+  private presentResources: { sampler: GPUSampler; background: GPUBuffer } | null = null;
+  private defaultBackground: Vec3 | null = null;
 
   /** @internal */
   constructor(
@@ -475,11 +602,19 @@ export class Renderer {
   }
 
   /**
-   * Records and submits a render into `target` (rgba8unorm with STORAGE_BINDING). Settings not given
-   * take their defaults. Throws a "not_ready" DCGridError until the simulation and the render
-   * pipelines are ready.
+   * Records and submits a render. Settings not given take their defaults. Throws a "not_ready"
+   * DCGridError until the simulation and the render pipelines are ready.
+   *
+   * - A texture target (rgba8unorm with STORAGE_BINDING) receives the image with alpha: 0 where the
+   *   view sees only background. `backgroundColor` does not apply.
+   * - A canvas context (configured on the simulation's device) receives the image over
+   *   `backgroundColor`, raymarched at `scale` times the canvas size (default 1) and scaled up.
    */
-  render(camera: Camera, settings: Partial<RenderSettings>, target: GPUTexture): void {
+  render(camera: Camera, settings: Partial<RenderSettings>, target: GPUTexture | GPUCanvasContext, options: { scale?: number } = {}): void {
+    if ("getCurrentTexture" in target) {
+      this.renderToCanvas(camera, settings, target, options.scale ?? 1);
+      return;
+    }
     const c = new Float32Array([...camera.eye, ...camera.right, ...camera.up, ...camera.forward, camera.fovScale, ...camera.sunDirection]);
     const code = this.dcgrid.withFloats(c, (cam) =>
       this.dcgrid.withString(JSON.stringify(settings), (s) =>
@@ -503,5 +638,66 @@ export class Renderer {
     if (this.destroyed) return;
     this.destroyed = true;
     this.m._dcgridRendererDestroy(this.ptr);
+    this.image?.destroy();
+    this.presentResources?.background.destroy();
+  }
+
+  private renderToCanvas(camera: Camera, settings: Partial<RenderSettings>, context: GPUCanvasContext, scale: number) {
+    const device = this.sim.gpuDevice;
+    const canvas = context.canvas;
+    const w = Math.max(1, Math.round(canvas.width * scale));
+    const h = Math.max(1, Math.round(canvas.height * scale));
+    const format = context.getConfiguration?.()?.format ?? navigator.gpu.getPreferredCanvasFormat();
+    if (!this.image || this.image.width !== w || this.image.height !== h) {
+      this.image?.destroy();
+      this.image = device.createTexture({
+        label: "dcgrid render",
+        size: [w, h],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      if (this.present) this.present.bindGroup = null;
+    }
+    this.render(camera, settings, this.image);
+
+    if (!this.presentResources)
+      this.presentResources = {
+        sampler: device.createSampler({ magFilter: "linear", minFilter: "linear" }),
+        background: device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      };
+    if (this.present?.format !== format) {
+      const module = device.createShaderModule({ code: PRESENT_WGSL });
+      this.present = {
+        format,
+        pipeline: device.createRenderPipeline({
+          label: "dcgrid present",
+          layout: "auto",
+          vertex: { module, entryPoint: "vs" },
+          fragment: { module, entryPoint: "fs", targets: [{ format }] },
+        }),
+        bindGroup: null,
+      };
+    }
+    const present = this.present;
+    present.bindGroup ??= device.createBindGroup({
+      layout: present.pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.image.createView() },
+        { binding: 1, resource: this.presentResources.sampler },
+        { binding: 2, resource: { buffer: this.presentResources.background } },
+      ],
+    });
+    this.defaultBackground ??= this.dcgrid.defaults().render.backgroundColor;
+    const background = settings.backgroundColor ?? this.defaultBackground;
+    device.queue.writeBuffer(this.presentResources.background, 0, new Float32Array([...background, 1]));
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }],
+    });
+    pass.setPipeline(present.pipeline);
+    pass.setBindGroup(0, present.bindGroup);
+    pass.draw(3);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
   }
 }

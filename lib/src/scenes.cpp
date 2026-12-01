@@ -196,6 +196,7 @@ DCGridResult dcgridSceneApply(DCGridSimulation* sim, uint32_t scene) {
       if (face && face->contains("map")) {
         std::vector<float> map = inflowMap(*face, f, d);
         checked(dcgridSetInflowMap(sim, f, map.data()));
+        sim->sceneInflowMap[f] = int(scene);
       } else {
         checked(dcgridSetInflowMap(sim, f, nullptr));
       }
@@ -204,3 +205,9 @@ DCGridResult dcgridSceneApply(DCGridSimulation* sim, uint32_t scene) {
 }
 
 }  // extern "C"
+
+void refreshSceneInflowMap(DCGridSimulation* sim, uint32_t face) {
+  const json& s = sceneAt(uint32_t(sim->sceneInflowMap[face]));
+  std::vector<float> map = inflowMap(s["faces"][FACE_NAMES[face]], face, sim->desc());
+  sim->setInflowMap(face, map.data());
+}

@@ -236,7 +236,10 @@ typedef struct DCGridSceneView {
  * cells). Keeps desc->grid and desc->maxBlocks.
  */
 DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc* desc, DCGridSceneView* view);
-/** Uploads a preset scene's solids, sources and inflow maps into a simulation described by it. */
+/**
+ * Uploads a preset scene's solids, sources and inflow maps into a simulation described by it. The
+ * scene's inflow maps follow later changes to their faces' velocity and density (dcgridSetStepParams).
+ */
 DCGridResult dcgridSceneApply(DCGridSimulation* sim, uint32_t scene);
 
 #ifdef __cplusplus

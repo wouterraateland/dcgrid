@@ -1,9 +1,9 @@
-// The browser demo on the dcgrid package (js/): camera, input, the settings panel and the frame loop.
+// The browser demo on the dcgrid package (js/): camera, input, the settings panel, the frame loop and
+// the settings in the URL.
 import { Pane, type BladeApi } from "tweakpane";
 import * as EssentialsPlugin from "@tweakpane/plugin-essentials";
 import type { ButtonGridApi } from "@tweakpane/plugin-essentials";
-import { DCGrid, type Camera, type Criterion, type RenderChannel, type RenderSettings, type Renderer, type SceneInfo, type Simulation, type Vec3 } from "dcgrid";
-import blitCode from "../../lib/shaders/blit.wgsl?raw";
+import { DCGrid, orbitCamera, sceneOrbit, type Criterion, type Orbit, type RenderChannel, type RenderSettings, type Renderer, type Simulation, type Vec3 } from "dcgrid";
 
 type GridType = "adaptive" | "uniform";
 
@@ -24,111 +24,34 @@ const settings = {
   emission: 0,
 };
 
-async function initDevice(): Promise<GPUDevice> {
-  if (!navigator.gpu) throw new Error("WebGPU is not available in this browser.");
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  if (!adapter) throw new Error("No WebGPU adapter found.");
-  const device = await adapter.requestDevice({
-    requiredLimits: {
-      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-      maxBufferSize: adapter.limits.maxBufferSize,
-      // The adaptive grid binds 9 storage buffers (most adapters support 10 or more)
-      maxStorageBuffersPerShaderStage: Math.min(10, adapter.limits.maxStorageBuffersPerShaderStage),
-    },
-  });
-  device.lost.then((info) => console.error("WebGPU device lost:", info.message));
-  device.addEventListener("uncapturederror", (e) => console.error((e as GPUUncapturedErrorEvent).error.message));
-  return device;
-}
+const camera: Orbit = { target: [0, 0, 0], distance: 1, yaw: 0, pitch: 0 };
 
-// ------------------------------------------------------------------ camera
-
-const camera = { target: [0, 0, 0] as Vec3, distance: 1, yaw: 0, pitch: 0 };
-
-/** Frames the scene's domain like loadScene in the original main.cpp. */
-function frameScene(view: SceneInfo["view"]) {
-  const domain = view.shape.map((s) => s * 10000) as Vec3; // meters
-  camera.target = [domain[0] / 2, domain[1] / 2, domain[2] / 2];
-  camera.distance = (view.zoom * Math.max(domain[0], domain[1])) / Math.sin((50 * Math.PI) / 180);
-  camera.yaw = view.yaw;
-  camera.pitch = view.pitch;
-}
-
-// Directional light: pitch -2.5, yaw -2.1 (main.cpp), pointing towards the sun
-const SUN_DIR: Vec3 = (() => {
-  const p = -2.5,
-    y = -2.1;
-  return [-Math.cos(p) * Math.cos(y), -Math.sin(p), -Math.cos(p) * Math.sin(y)];
-})();
-
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const normalize = (a: Vec3): Vec3 => {
   const l = Math.hypot(...a) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
 
-function cameraState(): Camera {
-  const cp = Math.cos(camera.pitch);
-  const offset: Vec3 = [cp * Math.sin(camera.yaw), Math.sin(camera.pitch), cp * Math.cos(camera.yaw)];
-  const eye = camera.target.map((t, i) => t + camera.distance * offset[i]) as Vec3;
-  const forward = normalize(sub(camera.target, eye));
-  const right = normalize(cross(forward, [0, 1, 0]));
-  const up = cross(right, forward);
-  return { eye, right, up, forward, sunDirection: SUN_DIR, fovScale: Math.sin((50 * Math.PI) / 180) };
-}
-
 // ------------------------------------------------------------------ app
 
 async function main() {
-  const [device, dcgrid] = await Promise.all([initDevice(), DCGrid.load()]);
+  const [device, dcgrid] = await Promise.all([DCGrid.requestDevice(), DCGrid.load()]);
+  device.lost.then((info) => console.error("WebGPU device lost:", info.message));
+  device.addEventListener("uncapturederror", (e) => console.error((e as GPUUncapturedErrorEvent).error.message));
   const canvas = $<HTMLCanvasElement>("canvas");
   const context = canvas.getContext("webgpu")!;
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: "opaque" });
+  context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
 
   const render: RenderSettings = { ...dcgrid.defaults().render, shadowSamples: 32 };
 
-  // Blit of the raymarched image over the background color
-  const blitModule = device.createShaderModule({ code: blitCode });
-  const blitPipeline = device.createRenderPipeline({
-    layout: "auto",
-    vertex: { module: blitModule, entryPoint: "vs" },
-    fragment: { module: blitModule, entryPoint: "fs", targets: [{ format }] },
-    primitive: { topology: "triangle-list" },
-  });
-  const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-  const backgroundBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-
-  let outTexture: GPUTexture | null = null;
-  let blitBindGroup: GPUBindGroup;
-  let rendered = false;
-
+  /** Sizes the canvas to its element; the canvas keeps the last render until the next one. */
   function resize() {
     const dpr = Math.min(window.devicePixelRatio, 2);
     // Assigning the size clears the canvas, so only do it when it changes
     const cw = Math.max(1, Math.floor(canvas.clientWidth * dpr));
     const ch = Math.max(1, Math.floor(canvas.clientHeight * dpr));
-    if (canvas.width !== cw) canvas.width = cw;
-    if (canvas.height !== ch) canvas.height = ch;
-    const w = Math.max(1, Math.floor(canvas.width * settings.renderScale));
-    const h = Math.max(1, Math.floor(canvas.height * settings.renderScale));
-    if (outTexture && outTexture.width === w && outTexture.height === h) return;
-    outTexture?.destroy();
-    outTexture = device.createTexture({
-      size: [w, h],
-      format: "rgba8unorm",
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    blitBindGroup = device.createBindGroup({
-      layout: blitPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: outTexture.createView() },
-        { binding: 1, resource: sampler },
-        { binding: 2, resource: { buffer: backgroundBuffer } },
-      ],
-    });
-    rendered = false;
+    if (canvas.width === cw && canvas.height === ch) return;
+    canvas.width = cw;
+    canvas.height = ch;
     dirty = true;
   }
 
@@ -143,6 +66,8 @@ async function main() {
   let stepsPerSecond = 0;
   let lastStepEnd = 0;
   let dirty = true;
+  /** Inflow directions of the current scene, which the emission speed scales. */
+  let inflowDirections: Partial<Record<string, Vec3>> = {};
 
   const isWeather = (scene: number) => !!dcgrid.describeScene(scene, 64).desc.weather;
 
@@ -151,7 +76,6 @@ async function main() {
     sim?.destroy();
     renderer = sim = null;
     submitted = iteration = lastStepEnd = 0;
-    rendered = false;
     dirty = true;
     try {
       const resolution = settings.grid === "uniform" ? settings.uniformRes : settings.dcgridRes;
@@ -169,7 +93,7 @@ async function main() {
     }
   }
 
-  /** Uploads the scene's solids and inflow maps (from the current step parameters). */
+  /** Uploads the scene's solids and inflow maps. */
   function applyScene() {
     if (!sim) return;
     sim.applyScene(settings.scene);
@@ -177,21 +101,15 @@ async function main() {
     dirty = true;
   }
 
-  /** Copies the panel's step settings into the simulation (emission rebuilds the inflow maps). */
+  /** Copies the panel's step settings into the simulation (the scene's inflow maps follow the emission). */
   function applyStepSettings() {
     if (!sim) return;
     const p = sim.getStepParams();
-    let emissionChanged = false;
-    for (const face of Object.values(p.faces)) {
-      if (face.type !== "inflow") continue;
-      const v = Math.hypot(...face.velocity);
-      if (v > 0 && Math.abs(v - settings.emission) > 1e-3) {
-        face.velocity = face.velocity.map((c) => (c * settings.emission) / v) as Vec3;
-        emissionChanged = true;
-      }
+    for (const [name, face] of Object.entries(p.faces)) {
+      const dir = inflowDirections[name];
+      if (face.type === "inflow" && dir) face.velocity = dir.map((c) => c * settings.emission) as Vec3;
     }
     sim.setStepParams({ dt: settings.dt, criterion: settings.criterion, wind: [settings.wind, p.wind[1]], faces: p.faces });
-    if (emissionChanged) applyScene();
   }
 
   function resetSimulation() {
@@ -206,8 +124,18 @@ async function main() {
   let hasInflow = false;
   const pane = new Pane({ container: $("pane"), title: "DCGrid", expanded: !matchMedia("(max-width: 600px)").matches });
   pane.registerPlugin(EssentialsPlugin);
+  /** The stats monitors, whose updates also reach the pane's change event. */
+  const monitors = new Set<unknown>();
   // Anything changed in the panel needs a new render; changes that rebuild the simulation also set it
-  pane.on("change", () => (dirty = true));
+  pane.on("change", (ev) => {
+    if (monitors.has(ev.target)) return;
+    dirty = true;
+    scheduleUrlUpdate();
+  });
+  const cameraMoved = () => {
+    dirty = true;
+    scheduleUrlUpdate();
+  };
 
   /** Set while the panel is refreshed from code, so refreshed values are not handled as edits. */
   let syncing = false;
@@ -269,18 +197,22 @@ async function main() {
   // Stats, read by Tweakpane's monitors a few times per second
   const stats = { iteration: 0, stepsPerSecond: 0, rendersPerSecond: 0, info: "" };
   const statsFolder = pane.addFolder({ title: "Stats" });
-  statsFolder.addBinding(stats, "iteration", { label: "Iteration", readonly: true, format: (v: number) => v.toFixed(0) });
-  statsFolder.addBinding(stats, "stepsPerSecond", { label: "Steps/s", readonly: true, view: "graph", min: 0, max: 60 });
-  statsFolder.addBinding(stats, "rendersPerSecond", { label: "Renders/s", readonly: true, format: (v: number) => v.toFixed(0) });
+  monitors.add(statsFolder.addBinding(stats, "iteration", { label: "Iteration", readonly: true, format: (v: number) => v.toFixed(0) }));
+  monitors.add(statsFolder.addBinding(stats, "stepsPerSecond", { label: "Steps/s", readonly: true, view: "graph", min: 0, max: 60 }));
+  monitors.add(statsFolder.addBinding(stats, "rendersPerSecond", { label: "Renders/s", readonly: true, format: (v: number) => v.toFixed(0) }));
   // A multiline monitor has a fixed row count, so it is recreated when the number of lines changes
   let infoMonitor: BladeApi | null = null;
   let infoRows = 0;
   const setInfo = (lines: string[]) => {
     stats.info = lines.join("\n");
     if (lines.length === infoRows) return;
-    infoMonitor?.dispose();
+    if (infoMonitor) {
+      monitors.delete(infoMonitor);
+      infoMonitor.dispose();
+    }
     infoRows = lines.length;
     infoMonitor = statsFolder.addBinding(stats, "info", { label: "Grid", readonly: true, multiline: true, rows: infoRows });
+    monitors.add(infoMonitor);
   };
 
   const general = pane.addFolder({ title: "General" });
@@ -331,8 +263,7 @@ async function main() {
   rendering.addBinding(render, "antialiasing", { label: "AA", min: 1, max: 8, step: 1, format: (v: number) => `${v}×${v}` });
   rendering.addBinding(render, "shadowSamples", { label: "Shadow samples", min: 4, max: 100, step: 1 });
   rendering
-    .addBinding(settings, "renderScale", { label: "Render scale", min: 0.25, max: 1, step: 0.05, format: (v: number) => `${Math.round(v * 100)}%` })
-    .on("change", () => resize());
+    .addBinding(settings, "renderScale", { label: "Render scale", min: 0.25, max: 1, step: 0.05, format: (v: number) => `${Math.round(v * 100)}%` });
 
   // Tweakpane edits {r, g, b} objects in place; these read and write the render settings' arrays
   const colors = pane.addFolder({ title: "Colors", expanded: false });
@@ -363,9 +294,15 @@ async function main() {
     if (scene.desc.weather) settings.grid = "adaptive";
     settings.dt = scene.desc.dt;
     settings.wind = scene.desc.weather?.wind[0] ?? 0;
-    const inflow = Object.values(scene.desc.faces).find((f) => f?.type === "inflow");
-    hasInflow = !!inflow?.velocity;
-    settings.emission = inflow?.velocity ? Math.hypot(...inflow.velocity) : 0;
+    inflowDirections = {};
+    settings.emission = 0;
+    for (const [name, face] of Object.entries(scene.desc.faces)) {
+      const speed = face?.type === "inflow" && face.velocity ? Math.hypot(...face.velocity) : 0;
+      if (speed === 0) continue;
+      inflowDirections[name] = face!.velocity!.map((c) => c / speed) as Vec3;
+      settings.emission = speed;
+    }
+    hasInflow = Object.keys(inflowDirections).length > 0;
     Object.assign(render, {
       solidColor: scene.render.solidColor,
       solidColorTop: scene.render.solidColorTop,
@@ -374,7 +311,8 @@ async function main() {
       ambientColor: scene.render.ambientColor,
     });
     syncPanel();
-    frameScene(scene.view);
+    Object.assign(camera, sceneOrbit(scene.view));
+    sceneDefaults = encodeState();
     buildSimulation();
   }
 
@@ -420,7 +358,7 @@ async function main() {
   /** Moves the camera with the held WASD keys; returns whether it moved. */
   function moveCamera(dtSec: number) {
     if (keys.size === 0) return false;
-    const cam = cameraState();
+    const cam = orbitCamera(camera);
     const speed = camera.distance * 0.6 * dtSec;
     const flat = normalize([cam.forward[0], 0, cam.forward[2]]);
     if (keys.has("KeyW")) moveTarget(flat, speed);
@@ -435,20 +373,20 @@ async function main() {
   const moveTarget = (dir: Vec3, s: number) => dir.forEach((c, i) => (camera.target[i] += c * s));
   const zoom = (factor: number) => {
     camera.distance = Math.max(1000, Math.min(200000, camera.distance * factor));
-    dirty = true;
+    cameraMoved();
   };
   /** Moves the target with the image, so the point under the cursor stays under it. */
   const pan = (dx: number, dy: number) => {
-    const cam = cameraState();
+    const cam = orbitCamera(camera);
     const metersPerPixel = (2 * camera.distance * cam.fovScale) / Math.max(canvas.clientWidth, canvas.clientHeight);
     moveTarget(cam.right, -dx * metersPerPixel);
     moveTarget(cam.up, dy * metersPerPixel);
-    dirty = true;
+    cameraMoved();
   };
   const orbit = (dx: number, dy: number) => {
     camera.yaw -= dx * 0.005;
     camera.pitch = Math.max(-1.5, Math.min(1.5, camera.pitch + dy * 0.005));
-    dirty = true;
+    cameraMoved();
   };
 
   /** Active pointers on the canvas: one orbits (or pans with the right button or Shift), two pinch and pan. */
@@ -495,6 +433,111 @@ async function main() {
     { passive: false },
   );
 
+  // ---------------------------------------------------------------- URL state
+
+  // The hash holds the scene and every setting that differs from its default, so a view can be shared:
+  // #scene=Open+plume&grid=uniform&render.channel=density&camera=…
+  const CHANNEL_VALUES: string[] = CHANNELS.map(([c]) => c);
+  const S = settings as unknown as Record<string, unknown>;
+  const R = render as unknown as Record<string, unknown>;
+  const STATE: Record<string, { obj: Record<string, unknown>; values?: string[]; scene?: boolean }> = {
+    grid: { obj: S, values: ["adaptive", "uniform"] },
+    criterion: { obj: S, values: ["vorticity", "density", "static"] },
+    uniformRes: { obj: S },
+    dcgridRes: { obj: S },
+    dcgridBlocks: { obj: S },
+    renderScale: { obj: S },
+    solids: { obj: S },
+    dt: { obj: S, scene: true },
+    wind: { obj: S, scene: true },
+    emission: { obj: S, scene: true },
+    "render.channel": { obj: R, values: CHANNEL_VALUES },
+    "render.solids": { obj: R },
+    "render.shadows": { obj: R },
+    "render.precise": { obj: R },
+    "render.antialiasing": { obj: R },
+    "render.shadowSamples": { obj: R },
+    "render.backgroundColor": { obj: R },
+    "render.smokeColor": { obj: R },
+    "render.solidColor": { obj: R, scene: true },
+    "render.floorColor": { obj: R },
+  };
+  const field = (key: string) => key.replace(/^render\./, "");
+
+  const toHex = (c: Vec3) => c.map((x) => Math.round(Math.max(0, Math.min(1, x)) * 255).toString(16).padStart(2, "0")).join("");
+  const round = (v: number, digits: number) => String(Number(v.toFixed(digits)));
+  const encode = (v: unknown) =>
+    typeof v === "boolean" ? (v ? "1" : "0") : typeof v === "number" ? round(v, 4) : Array.isArray(v) ? toHex(v as Vec3) : String(v);
+  /** Decodes `text` like `current`, or returns undefined if it does not parse. */
+  const decode = (text: string, current: unknown, values?: string[]): unknown => {
+    if (typeof current === "boolean") return text === "1" ? true : text === "0" ? false : undefined;
+    if (typeof current === "number") return text !== "" && Number.isFinite(Number(text)) ? Number(text) : undefined;
+    if (Array.isArray(current)) return /^[0-9a-f]{6}$/i.test(text) ? [0, 2, 4].map((i) => parseInt(text.slice(i, i + 2), 16) / 255) : undefined;
+    return !values || values.includes(text) ? text : undefined;
+  };
+
+  function encodeState(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [key, { obj }] of Object.entries(STATE)) out[key] = encode(obj[field(key)]);
+    out.camera = [...camera.target.map((t) => round(t, 0)), round(camera.distance, 0), round(camera.yaw, 3), round(camera.pitch, 3)].join(",");
+    return out;
+  }
+  /** Values before any edit; sceneDefaults has those of the current scene (step settings, camera). */
+  const appDefaults = encodeState();
+  let sceneDefaults = appDefaults;
+  const isSceneKey = (key: string) => key === "camera" || !!STATE[key]?.scene;
+
+  /** Sets the state keys `filter` accepts from `values`, skipping ones that do not parse. */
+  function applyEncoded(values: Record<string, string>, filter: (key: string) => boolean) {
+    for (const [key, text] of Object.entries(values)) {
+      if (!filter(key)) continue;
+      if (key === "camera") {
+        const v = text.split(",").map(Number);
+        if (v.length === 6 && v.every(Number.isFinite))
+          Object.assign(camera, { target: v.slice(0, 3) as Vec3, distance: v[3], yaw: v[4], pitch: v[5] });
+        continue;
+      }
+      const spec = STATE[key];
+      if (!spec) continue;
+      const value = decode(text, spec.obj[field(key)], spec.values);
+      if (value !== undefined) spec.obj[field(key)] = value;
+    }
+  }
+
+  let urlTimer = 0;
+  let writtenHash = "";
+  function scheduleUrlUpdate() {
+    clearTimeout(urlTimer);
+    urlTimer = window.setTimeout(() => {
+      const params = new URLSearchParams({ scene: dcgrid.scenes[settings.scene] });
+      for (const [key, value] of Object.entries(encodeState()))
+        if (value !== (isSceneKey(key) ? sceneDefaults : appDefaults)[key]) params.set(key, value);
+      writtenHash = "#" + params.toString();
+      history.replaceState(null, "", writtenHash);
+    }, 300);
+  }
+
+  /** Loads the scene and settings in the URL hash (settings it does not name take their defaults). */
+  function loadUrl() {
+    const params = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+    let scene = 0;
+    try {
+      if (params.scene) scene = dcgrid.sceneIndex(/^\d+$/.test(params.scene) ? Number(params.scene) : params.scene);
+    } catch {
+      console.warn(`Unknown scene in the URL: ${params.scene}`);
+    }
+    applyEncoded(appDefaults, (key) => !isSceneKey(key));
+    applyEncoded(params, (key) => !isSceneKey(key));
+    selectScene(scene);
+    applyEncoded(params, isSceneKey);
+    applyStepSettings();
+    syncPanel();
+    dirty = true;
+  }
+  window.addEventListener("hashchange", () => {
+    if (location.hash !== writtenHash) loadUrl();
+  });
+
   // ---------------------------------------------------------------- loop
 
   let renderFps = 0;
@@ -505,7 +548,7 @@ async function main() {
   function frame(now: number) {
     const dtSec = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
-    if (moveCamera(dtSec)) dirty = true;
+    if (moveCamera(dtSec)) cameraMoved();
     resize();
 
     try {
@@ -533,8 +576,7 @@ async function main() {
         // never backs up behind rendering
         if (dirty && renderer?.ready && !renderer.busy) {
           dirty = false;
-          renderer.render(cameraState(), render, outTexture!);
-          rendered = true;
+          renderer.render(orbitCamera(camera), render, context, { scale: settings.renderScale });
           renderFps = renderFps * 0.9 + (1000 / Math.max(1, now - lastRender)) * 0.1;
           lastRender = now;
         }
@@ -542,19 +584,6 @@ async function main() {
     } catch (e) {
       showError(e);
     }
-
-    device.queue.writeBuffer(backgroundBuffer, 0, new Float32Array([...render.backgroundColor, 1]));
-    const encoder = device.createCommandEncoder();
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }],
-    });
-    if (rendered) {
-      pass.setPipeline(blitPipeline);
-      pass.setBindGroup(0, blitBindGroup);
-      pass.draw(3);
-    }
-    pass.end();
-    device.queue.submit([encoder.finish()]);
 
     updateStats();
     requestAnimationFrame(frame);
@@ -606,7 +635,7 @@ async function main() {
     });
   }
 
-  selectScene(settings.scene);
+  loadUrl();
   requestAnimationFrame(frame);
 }
 

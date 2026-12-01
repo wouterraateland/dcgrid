@@ -99,7 +99,19 @@ void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
 DCGridResult dcgridSetStepParams(DCGridSimulation* sim, const DCGridStepParams* p) {
   return guard([&] {
     if (!sim || !p) throw std::invalid_argument("dcgridSetStepParams needs a simulation and parameters");
+    DCGridFace before[6];
+    std::copy(sim->desc().faces, sim->desc().faces + 6, before);
     sim->setStepParams(*p);
+    for (uint32_t f = 0; f < 6; f++) {
+      if (sim->sceneInflowMap[f] < 0) continue;
+      const DCGridFace& now = sim->desc().faces[f];
+      if (now.type != DCGRID_FACE_INFLOW) {
+        sim->setInflowMap(f, nullptr);
+        sim->sceneInflowMap[f] = -1;
+      } else if (std::memcmp(&now, &before[f], sizeof now) != 0) {
+        refreshSceneInflowMap(sim, f);
+      }
+    }
   });
 }
 
@@ -124,6 +136,7 @@ DCGridResult dcgridSetInflowMap(DCGridSimulation* sim, uint32_t face, const floa
     if (values && sim->desc().faces[face].type != DCGRID_FACE_INFLOW)
       throw std::invalid_argument("Inflow maps are for inflow faces");
     sim->setInflowMap(face, values);
+    sim->sceneInflowMap[face] = -1;
   });
 }
 
