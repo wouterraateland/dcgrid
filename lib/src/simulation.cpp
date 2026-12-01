@@ -1250,7 +1250,6 @@ void Renderer::renderMulti(const std::vector<Layer>& layers, const DCGridCamera&
       throw std::invalid_argument("The simulations of a multi render share a device");
     for (size_t j = 0; j < i; j++)
       if (&layers[j].renderer->sim_ == &r.sim_) throw std::invalid_argument("A simulation appears twice in a multi render");
-    if (layers[i].settings->channel != DCGRID_RENDER_FLUID) throw std::invalid_argument("Multi renders draw the fluid channel");
   }
   const WGPUTexture target = targets.color;
   const WGPUTextureFormat format = wgpuTextureGetFormat(target);

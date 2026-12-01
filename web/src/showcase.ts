@@ -1,4 +1,5 @@
-// The demo's showcase scenes, beyond the preset ones: each starts its own simulations and returns,
+// The demo's showcase scenes, beyond the preset ones (all on the adaptive grid, with block budgets
+// below a full grid so that the resolution view shows where it refines): each starts its own simulations and returns,
 // per frame, the layers to draw (one or more simulations placed in one world). The demo's camera
 // starts at the scene's orbit; its pause, step and reset controls, its rendering settings and views,
 // and the scene's own parameters (Running.params) drive it.
@@ -127,7 +128,10 @@ const campfire: ShowcaseScene = {
       {
         size,
         cellSize: cell,
-        grid: "uniform",
+        grid: "adaptive",
+        maxBlocks: 1800,
+        criterionWeights: { density: 1, vorticity: 0.05 },
+        densityScale: 0.05,
         dt: 1 / 60,
         advection: "maccormack",
         faces: { "+y": outflow, "-x": outflow, "+x": outflow, "-z": outflow, "+z": outflow },
@@ -241,7 +245,19 @@ const knot: ShowcaseScene = {
     const p = await part(
       dcgrid,
       device,
-      { size, cellSize: cell, grid: "uniform", dt: 1 / 60, advection: "maccormack", vorticityConfinement: 0.3, densityDissipation: 0.15, faces: stream(1.2) },
+      {
+        size,
+        cellSize: cell,
+        grid: "adaptive",
+        maxBlocks: 6000,
+        criterionWeights: { density: 1, vorticity: 0.05 },
+        densityScale: 0.05,
+        dt: 1 / 60,
+        advection: "maccormack",
+        vorticityConfinement: 0.3,
+        densityDissipation: 0.15,
+        faces: stream(1.2),
+      },
       step,
     );
     // The knot's tube: the distance to the closest point of the curve, less its radius
@@ -332,7 +348,10 @@ const propeller: ShowcaseScene = {
       {
         size,
         cellSize: cell,
-        grid: "uniform",
+        grid: "adaptive",
+        maxBlocks: 4500,
+        criterionWeights: { density: 1, vorticity: 0.05 },
+        densityScale: 0.05,
         dt,
         advection: "maccormack",
         vorticityConfinement: 0.2,
@@ -417,7 +436,7 @@ const domains: ShowcaseScene = {
     "their smoke is ordered front to back where the domains overlap, and each shadows the other from the sun.",
   async start(dcgrid, device, progress) {
     const step = tracker(progress, 2, 1);
-    const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
+    const scene = dcgrid.describeScene("Open plume", 64, { grid: "adaptive", maxBlocks: 2500 });
     const [a, b] = await Promise.all([part(dcgrid, device, scene.desc, step), part(dcgrid, device, scene.desc, step)]);
     const warmUp = async () => {
       for (const p of [a, b]) p.sim.applyScene("Open plume");
@@ -577,7 +596,7 @@ const branching: ShowcaseScene = {
     "each with its own crosswind (calm, breeze, gale); every few seconds they branch from the checkpoint again.",
   async start(dcgrid, device, progress) {
     const step = tracker(progress, 4, 1);
-    const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
+    const scene = dcgrid.describeScene("Open plume", 64, { grid: "adaptive", maxBlocks: 2500 });
     const winds = [0, 20, 45];
     // The run to save and the three branches compile in parallel
     const [base, ...parts] = await Promise.all([0, ...winds].map(() => part(dcgrid, device, scene.desc, step)));

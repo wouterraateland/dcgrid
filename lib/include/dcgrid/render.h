@@ -217,7 +217,7 @@ typedef struct DCGridRenderLayer {
  * domains shadow each other (the sun only; surfaces take shadows from their own domain). The target
  * takes the first layer's premultiplied setting; floors and backgrounds are drawn per layer as their
  * settings say (turn the floor off on all but one). A depth input works as in dcgridRenderTargets;
- * there is no depth output. Settings must use the fluid channel.
+ * there is no depth output. With a debug channel, each layer draws its own slice.
  */
 DCGridResult dcgridRenderMulti(const DCGridRenderLayer* layers, uint32_t layerCount, const DCGridCamera* camera,
                                const DCGridRenderTargets* targets, uint32_t slabs);

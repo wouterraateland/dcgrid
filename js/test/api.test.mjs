@@ -914,7 +914,29 @@ test("renders two simulations into one image, nearest in front", async () => {
   const front = await center(20), back = await center(-20);
   assert.ok(front[0] > front[2], `red in front (${front})`);
   assert.ok(back[2] > back[0], `blue in front (${back})`);
-  assert.throws(() => dcgrid.renderMulti([{ renderer: a.renderer, settings: { channel: "density" } }], camera, target), (e) => e.code === "invalid_argument");
+  // Debug views slice each domain
+  const slices = async (channel) => {
+    dcgrid.renderMulti(
+      [
+        { renderer: a.renderer, settings: { ...base, channel } },
+        { renderer: b.renderer, settings: { ...base, channel, domainPosition: [40, 0, 0] } },
+      ],
+      { ...camera, eye: [36, 16, -90] },
+      target,
+    );
+    const buffer = device.createBuffer({ size: 256 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 256 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(buffer.getMappedRange());
+    // Opaque pixels in the left and the right half of the middle row
+    let left = 0, right = 0;
+    for (let x = 0; x < W; x++) if (px[(H / 2) * 256 + 4 * x + 3] === 255) x < W / 2 ? left++ : right++;
+    return [left, right];
+  };
+  const [left, right] = await slices("fluidity");
+  assert.ok(left > 2 && right > 2, `both domains' slices show (${left}, ${right})`);
   for (const x of [a, b]) {
     x.renderer.destroy();
     x.sim.destroy();

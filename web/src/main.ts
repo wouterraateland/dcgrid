@@ -876,8 +876,7 @@ async function main() {
         // Showcase scenes animate every frame; skip a frame while a render runs or a simulation resets
         if (!layers.some((l) => l.renderer.busy || !l.renderer.ready || !l.renderer.simulation.ready)) {
           const view = orbitCamera(camera, { fov: running.fov, sunDirection: running.sun });
-          // The debug views slice one simulation (the first)
-          if (layers.length > 1 && render.channel === "fluid") dcgrid.renderMulti(layers, view, context, { scale: settings.renderScale });
+          if (layers.length > 1) dcgrid.renderMulti(layers, view, context, { scale: settings.renderScale });
           else layers[0].renderer.render(view, layers[0].settings, context, { scale: settings.renderScale });
           markStarted();
           renderFps = renderFps * 0.9 + (1000 / Math.max(1, now - lastRender)) * 0.1;

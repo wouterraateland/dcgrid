@@ -80,6 +80,8 @@ kbd {
 
 #nav {
   position: fixed;
+  /* Above the settings panel (the menu may open over it), below the loading and error screens */
+  z-index: 5;
   top: 8px;
   left: 8px;
   width: 300px;
