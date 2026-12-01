@@ -60,7 +60,7 @@ while (!dcgridIsReady(sim)) dcgridPoll(sim);         /* a browser polls once per
 dcgridStep(sim);
 ```
 
-Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failures. The devices need the adapter's storage buffer limits (the adaptive grid binds 9 storage buffers per stage, and large grids need large buffers); creation reports which limit is missing.
+Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failures. `dcgridQueryLimitsWebGPU(device, &desc, &limits)` reports the levels a size gets (and a padded size that gets more) and the largest `maxBlocks` or cell count the device allows. The devices need the adapter's storage buffer limits (the adaptive grid binds 9 storage buffers per stage, and large grids need large buffers); creation reports which limit is missing.
 
 ## Running in the browser
 

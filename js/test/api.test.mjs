@@ -92,6 +92,17 @@ test("rejects invalid descriptions", () => {
   assert.throws(() => dcgrid.create(device, { size: [64, 64, 64], cellSize: 10, faces: { "-x": { type: "wall" } } }), /Unknown face type/);
 });
 
+test("reports the levels a size gets and the device's largest grid", () => {
+  const l = dcgrid.queryLimits(device, { size: [100, 60, 100], cellSize: 100 });
+  assert.equal(l.levels, 3);
+  assert.equal(l.maxLevels, 4);
+  assert.deepEqual(l.paddedSize, [104, 64, 104]);
+  assert.equal(l.minBlocks, 7 * 4 * 7);
+  const bytes = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+  assert.ok(l.maxBlocks * 2048 <= bytes && (l.maxBlocks + 1) * 2048 > bytes, `maxBlocks ${l.maxBlocks}`);
+  assert.throws(() => dcgrid.queryLimits(device, { size: [2, 64, 64], cellSize: 100 }), (e) => e.code === "invalid_argument");
+});
+
 test("names the device limit a large grid needs", async () => {
   const small = await (await gpu.requestAdapter()).requestDevice();
   const scene = dcgrid.describeScene(4, 256, { maxBlocks: 40000 });

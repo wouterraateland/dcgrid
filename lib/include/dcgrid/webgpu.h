@@ -20,6 +20,33 @@ extern "C" {
 DCGridResult dcgridCreateWebGPU(WGPUInstance instance, WGPUDevice device, const DCGridDesc* desc,
                                 DCGridSimulation** sim);
 
+/** What a device and a domain size allow (dcgridQueryLimitsWebGPU). */
+typedef struct DCGridLimits {
+  /**
+   * Levels the adaptive grid gets for desc->size: each level halves the cells, needs a whole number
+   * of cells along every axis and a block of 4³ cells along the smallest; at most 8.
+   */
+  uint32_t levels;
+  /** Levels the smallest size would allow, and the smallest sizes at or above desc->size that get them. */
+  uint32_t maxLevels;
+  uint32_t paddedSize[3];
+  /**
+   * Adaptive grid: the blocks that cover the coarsest level (the least maxBlocks), and the most the
+   * device's largest storage buffer holds (maxStorageBufferBindingSize and maxBufferSize).
+   */
+  uint32_t minBlocks, maxBlocks;
+  /** Uniform grid: the most cells the device's largest storage buffer holds. */
+  uint64_t maxCells;
+  /** Storage buffers per shader stage the grid binds, and what the device allows. */
+  uint32_t storageBuffers, deviceStorageBuffers;
+} DCGridLimits;
+
+/**
+ * The levels a description's size gets and the largest grid the device allows, for its grid type
+ * (fields of both grids are filled). Use it before creating a simulation to pick sizes and maxBlocks.
+ */
+DCGridResult dcgridQueryLimitsWebGPU(WGPUDevice device, const DCGridDesc* desc, DCGridLimits* limits);
+
 /**
  * Records a resample of a field into a 3D texture the caller owns (r32float, rgba16float or
  * rgba32float, with the storage binding usage), texel centers spanning the domain. Submitted with

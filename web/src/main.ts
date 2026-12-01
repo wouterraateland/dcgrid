@@ -3,7 +3,7 @@
 import { Pane, type BladeApi } from "tweakpane";
 import * as EssentialsPlugin from "@tweakpane/plugin-essentials";
 import type { ButtonGridApi } from "@tweakpane/plugin-essentials";
-import { DCGrid, DCGridError, orbitCamera, sceneOrbit, type Criterion, type Orbit, type RenderChannel, type RenderSettings, type Renderer, type Simulation, type Vec3 } from "dcgrid";
+import { DCGrid, DCGridError, orbitCamera, sceneOrbit, type Criterion, type Limits, type Orbit, type RenderChannel, type RenderSettings, type Renderer, type Simulation, type Vec3 } from "dcgrid";
 import wasmUrl from "dcgrid/dcgrid.wasm?url";
 import { DeviceLostError, DownloadError, Loading, setEnvironment, showError as showErrorDialog } from "./status";
 
@@ -158,6 +158,8 @@ async function main() {
   let inflowDirections: Partial<Record<string, Vec3>> = {};
 
   const isWeather = (scene: number) => !!dcgrid.describeScene(scene, 64).desc.weather;
+  /** What the device and the current size allow. */
+  let limits: Limits | null = null;
 
   function buildSimulation() {
     renderer?.destroy();
@@ -172,6 +174,7 @@ async function main() {
         maxBlocks: settings.dcgridBlocks,
         criterion: settings.criterion,
       });
+      limits = dcgrid.queryLimits(device, scene.desc);
       sim = dcgrid.create(device, scene.desc);
       applyScene();
       applyStepSettings();
@@ -694,6 +697,7 @@ async function main() {
     const lines: string[] = [];
     if (s.grid === "uniform") {
       lines.push(`Cells: ${s.size.join("×")}`, `= ${(s.cells / 1e6).toFixed(2)}M`, `Multigrid levels: ${s.levels}`);
+      if (limits) lines.push(`Device max: ${(limits.maxCells / 1e6).toFixed(0)}M cells`);
     } else {
       lines.push(
         `Finest: ${s.size.join("×")}`,
@@ -701,6 +705,11 @@ async function main() {
         `Moved/refined: ${s.moved} / ${s.refined}`,
         ...s.levelBlocks.map((b, l) => `L${l} (${1 << l}×): ${b} / ${s.levelMaxBlocks[l]}`),
       );
+      if (limits) {
+        lines.push(`Device max: ${limits.maxBlocks.toLocaleString("en")} blocks`);
+        if (limits.levels < limits.maxLevels)
+          lines.push(`⚠ Size allows ${limits.levels} of ${limits.maxLevels} levels (pad to ${limits.paddedSize.join("×")})`);
+      }
     }
     setInfo(lines);
   }

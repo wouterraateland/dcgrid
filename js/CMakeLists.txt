@@ -26,7 +26,7 @@ set_target_properties(dcgrid_wasm PROPERTIES OUTPUT_NAME dcgrid SUFFIX .mjs)
 target_link_libraries(dcgrid_wasm PRIVATE dcgrid nlohmann_json::nlohmann_json)
 set(EXPORTS
   _malloc _free
-  _dcgridJsInstance _dcgridJsLastError _dcgridJsCreate _dcgridJsDefaults _dcgridJsDescribeScene _dcgridJsDesc
+  _dcgridJsInstance _dcgridJsLastError _dcgridJsCreate _dcgridJsDefaults _dcgridJsQueryLimits _dcgridJsDescribeScene _dcgridJsDesc
   _dcgridJsSetStepParams _dcgridJsStats _dcgridJsSetVolume _dcgridJsSetSlot _dcgridJsPlaceSlot _dcgridJsSetSlotTexture _dcgridJsUpdateSlot _dcgridJsSetTerrain _dcgridJsCreateRenderer _dcgridJsRender
   _dcgridDestroy _dcgridPoll _dcgridIsReady _dcgridGetStatus _dcgridReset _dcgridStep _dcgridStepsInFlight
   _dcgridSetInflowMap _dcgridSetSourceField _dcgridSampleFieldWebGPU _dcgridFlush _dcgridSceneCount _dcgridSceneName _dcgridSceneApply

@@ -206,6 +206,26 @@ const FIELDS: readonly Field[] = ["density", "velocity", "fluidity", "cell_size"
 /** What a scalar source adds to. */
 export type SourceField = "density" | ScalarField;
 
+/** What a device and a domain size allow (DCGrid.queryLimits). */
+export interface Limits {
+  /**
+   * Levels the adaptive grid gets for the size: each level halves the cells, needs a whole number of
+   * cells along every axis and a block of 4³ cells along the smallest; at most 8.
+   */
+  levels: number;
+  /** Levels the smallest size would allow, and the smallest sizes at or above the size that get them. */
+  maxLevels: number;
+  paddedSize: Vec3;
+  /** Adaptive grid: the blocks that cover the coarsest level, and the most the device's largest storage buffer holds. */
+  minBlocks: number;
+  maxBlocks: number;
+  /** Uniform grid: the most cells the device's largest storage buffer holds. */
+  maxCells: number;
+  /** Storage buffers per shader stage the grid binds, and what the device allows. */
+  storageBuffers: number;
+  deviceStorageBuffers: number;
+}
+
 export interface Stats {
   grid: "adaptive" | "uniform";
   size: Vec3;
@@ -438,6 +458,17 @@ export class DCGrid {
       if (!adapter) throw new DCGridError("No WebGPU adapter found", "unsupported");
     }
     return adapter.requestDevice({ requiredLimits: DCGrid.requiredLimits(adapter) });
+  }
+
+  /**
+   * The levels a description's size gets and the largest grid `device` allows (its storage buffer
+   * limits), to pick sizes and maxBlocks before creating a simulation.
+   */
+  queryLimits(device: GPUDevice, desc: SimulationDesc): Limits {
+    const devicePtr = this.importDevice(device);
+    const ptr = this.withString(JSON.stringify(desc), (s) => this.m._dcgridJsQueryLimits(devicePtr, s));
+    if (!ptr) throw this.error(1);
+    return this.json(ptr);
   }
 
   /** Default description and render settings: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */

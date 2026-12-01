@@ -255,6 +255,27 @@ EMSCRIPTEN_KEEPALIVE DCGridSimulation* dcgridJsCreate(WGPUDevice device, const c
   return sim;
 }
 
+/** dcgridQueryLimitsWebGPU as JSON (null on failure; the last error says why). */
+EMSCRIPTEN_KEEPALIVE char* dcgridJsQueryLimits(WGPUDevice device, const char* desc) {
+  char* out = nullptr;
+  guarded([&] {
+    const DCGridDesc d = descFromJson(json::parse(desc));
+    DCGridLimits l;
+    const DCGridResult r = dcgridQueryLimitsWebGPU(device, &d, &l);
+    if (r == DCGRID_SUCCESS)
+      out = toJs({{"levels", l.levels},
+                  {"maxLevels", l.maxLevels},
+                  {"paddedSize", std::vector<uint32_t>(l.paddedSize, l.paddedSize + 3)},
+                  {"minBlocks", l.minBlocks},
+                  {"maxBlocks", l.maxBlocks},
+                  {"maxCells", l.maxCells},
+                  {"storageBuffers", l.storageBuffers},
+                  {"deviceStorageBuffers", l.deviceStorageBuffers}});
+    return r;
+  });
+  return out;
+}
+
 EMSCRIPTEN_KEEPALIVE char* dcgridJsDefaults() {
   DCGridDesc d;
   dcgridDescDefaults(&d);

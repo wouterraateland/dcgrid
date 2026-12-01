@@ -37,18 +37,51 @@ std::vector<uint32_t> selectBest(const std::vector<float>& scores, uint32_t star
 
 }  // namespace
 
+uint32_t AdaptiveGrid::levelsFor(const uint32_t size[3], bool divisible) {
+  // Each level halves the cells; a level needs a whole cell count along every axis (divisible) and
+  // a block of 4³ of its cells along the smallest one
+  const uint32_t minDim = std::min({size[0], size[1], size[2]});
+  uint32_t levels = 1;
+  for (uint32_t cell = 2; levels < MAX_LEVELS && cell * BW <= minDim; cell *= 2) {
+    if (divisible && (size[0] % cell || size[1] % cell || size[2] % cell)) break;
+    levels++;
+  }
+  return levels;
+}
+
+uint32_t AdaptiveGrid::coarseBlocks(const uint32_t size[3], uint32_t levels) {
+  uint32_t n = 1;
+  for (int i = 0; i < 3; i++) n *= iDivUp(size[i], (1u << (levels - 1)) * BW);
+  return n;
+}
+
+DCGridLimits AdaptiveGrid::limits(const DCGridDesc& desc, uint64_t maxBuffer) {
+  DCGridLimits l{};
+  l.levels = levelsFor(desc.size, true);
+  l.maxLevels = levelsFor(desc.size, false);
+  const uint32_t unit = 1u << (l.maxLevels - 1);
+  for (int i = 0; i < 3; i++) l.paddedSize[i] = (desc.size[i] + unit - 1) / unit * unit;
+  l.minBlocks = coarseBlocks(desc.size, l.levels);
+  // Blocks the largest buffer can hold: its words per block from the layout at M = 1 and 2
+  const auto json = nlohmann::json::parse(embeddedFile("dcgrid_layout.json"));
+  const bool weather = desc.extensions & DCGRID_EXTENSION_WEATHER;
+  auto layout = [&](uint64_t M) {
+    return BufferLayout(json, {{"M", M}, {"NC", M * BV}, {"SNC", desc.scalarCount * M * BV}}, weather);
+  };
+  const BufferLayout one = layout(1), two = layout(2);
+  uint64_t blocks = 0xffffffffu;
+  for (const char* buffer : {"cellData", "apron", "blockPos", "links", "hash", "meta", "scores", "work"}) {
+    const uint64_t perBlock = two.words(buffer) - one.words(buffer), fixed = one.words(buffer) - perBlock;
+    if (perBlock && maxBuffer / 4 > fixed) blocks = std::min(blocks, (maxBuffer / 4 - fixed) / perBlock);
+  }
+  l.maxBlocks = uint32_t(blocks);
+  return l;
+}
+
 AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
     : FluidSimulation(ctx, desc, 9), size_{int(desc.size[0]), int(desc.size[1]), int(desc.size[2])} {
   const uint32_t maxNumBlocks = desc.maxBlocks;
-  const int minDim = std::min({size_[0], size_[1], size_[2]});
-  int cellSize = 2;
-  int levels = 1;
-  auto divides = [&](int c) { return size_[0] % c == 0 && size_[1] % c == 0 && size_[2] % c == 0; };
-  while (divides(cellSize) && cellSize * int(BW) <= minDim) {
-    levels++;
-    cellSize *= 2;
-  }
-  if (levels > MAX_LEVELS) throw std::invalid_argument("Too many levels (" + std::to_string(levels) + ")");
+  const int levels = int(levelsFor(desc.size, true));
   levels_ = levels;
 
   fullBlocksLevel_.resize(levels);

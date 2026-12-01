@@ -3,6 +3,8 @@
 #include <memory>
 #include <optional>
 
+#include <dcgrid/webgpu.h>
+
 #include "layout.h"
 #include "simulation.h"
 #include "weather.h"
@@ -12,6 +14,15 @@ class AdaptiveGrid : public FluidSimulation {
   AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc);
 
   const char* name() const override { return "DCGrid (adaptive)"; }
+  /**
+   * Levels for a domain size: with every level a whole number of cells along each axis (divisible),
+   * or limited by the smallest size only. At most MAX_LEVELS.
+   */
+  static uint32_t levelsFor(const uint32_t size[3], bool divisible);
+  /** Blocks that cover the coarsest of `levels` levels. */
+  static uint32_t coarseBlocks(const uint32_t size[3], uint32_t levels);
+  /** The adaptive fields of dcgridQueryLimitsWebGPU, for buffers of at most `maxBuffer` bytes. */
+  static DCGridLimits limits(const DCGridDesc& desc, uint64_t maxBuffer);
   void stats(DCGridStats& s) const override;
 
  protected:

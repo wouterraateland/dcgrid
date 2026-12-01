@@ -27,7 +27,7 @@ class WebGPUSimulation : public DCGridSimulation {
     ctx_.queue = queueRef_;
     ctx_.timestamps = wgpuDeviceHasFeature(device, WGPUFeatureName_TimestampQuery);
     if (wgpuDeviceGetLimits(device, &ctx_.limits) != WGPUStatus_Success) ctx_.limits = WGPU_LIMITS_INIT;
-    const uint32_t buffers = desc.grid == DCGRID_GRID_ADAPTIVE ? 9 : 6;
+    const uint32_t buffers = desc.grid == DCGRID_GRID_ADAPTIVE ? 9 : 6;  // as in dcgridQueryLimitsWebGPU
     const uint32_t available = ctx_.limits.maxStorageBuffersPerShaderStage;
     if (available != WGPU_LIMIT_U32_UNDEFINED && available > 0 && available < buffers)
       throw std::invalid_argument("The " + std::string(desc.grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform") +
@@ -106,6 +106,25 @@ DCGridResult dcgridCreateWebGPU(WGPUInstance instance, WGPUDevice device, const 
     *sim = nullptr;
     validateDesc(*desc);
     *sim = new WebGPUSimulation(instance, device, *desc);
+  });
+}
+
+DCGridResult dcgridQueryLimitsWebGPU(WGPUDevice device, const DCGridDesc* desc, DCGridLimits* limits) {
+  return guard([&] {
+    if (!device || !desc || !limits) throw std::invalid_argument("dcgridQueryLimitsWebGPU needs a device, a description and an output");
+    for (uint32_t s : desc->size)
+      if (s < 8 || s > 4096) throw std::invalid_argument("Each grid dimension needs 8 to 4096 cells");
+    if (desc->scalarCount > DCGRID_MAX_SCALARS) throw std::invalid_argument("Too many extra scalar fields");
+    WGPULimits device_limits = WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(device, &device_limits) != WGPUStatus_Success) throw std::runtime_error("Cannot read the device's limits");
+    uint64_t maxBuffer = UINT64_MAX;
+    for (uint64_t l : {device_limits.maxStorageBufferBindingSize, device_limits.maxBufferSize})
+      if (l != WGPU_LIMIT_U64_UNDEFINED && l > 0) maxBuffer = std::min(maxBuffer, l);
+    *limits = AdaptiveGrid::limits(*desc, maxBuffer);
+    // The uniform grid's largest buffers: velocity and temporaries (3 floats per cell), scalars
+    limits->maxCells = maxBuffer / (4 * std::max<uint64_t>(3, desc->scalarCount));
+    limits->storageBuffers = desc->grid == DCGRID_GRID_ADAPTIVE ? 9 : 6;
+    limits->deviceStorageBuffers = device_limits.maxStorageBuffersPerShaderStage;
   });
 }
 

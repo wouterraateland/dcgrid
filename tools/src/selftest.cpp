@@ -982,6 +982,42 @@ void testUserCode(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+void testLimits(const Device& gpu) {
+  std::printf("Limits\n");
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.size[0] = 100, desc.size[1] = 60, desc.size[2] = 100;
+  desc.cellSize = 100;
+  DCGridLimits l;
+  check(dcgridQueryLimitsWebGPU(gpu.device, &desc, &l));
+  expect(l.levels == 3 && l.maxLevels == 4, "100×60×100 gets 3 of the 4 levels its smallest size allows");
+  expect(l.paddedSize[0] == 104 && l.paddedSize[1] == 64 && l.paddedSize[2] == 104, "padding to 104×64×104 gets them");
+  desc.maxBlocks = 4000;
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  waitReady(gpu, sim);
+  DCGridStats stats;
+  dcgridGetStats(sim, &stats);
+  expect(stats.levels == l.levels, "the simulation has the levels the query reported");
+  dcgridDestroy(sim);
+  std::copy(l.paddedSize, l.paddedSize + 3, desc.size);
+  DCGridLimits padded;
+  check(dcgridQueryLimitsWebGPU(gpu.device, &desc, &padded));
+  expect(padded.levels == l.maxLevels, "the padded size gets the levels");
+
+  WGPULimits deviceLimits = WGPU_LIMITS_INIT;
+  wgpuDeviceGetLimits(gpu.device, &deviceLimits);
+  const uint64_t bufferLimit = std::min(deviceLimits.maxStorageBufferBindingSize, deviceLimits.maxBufferSize);
+  expect(l.maxBlocks > 0 && uint64_t(l.maxBlocks) * 64 * 8 * 4 <= bufferLimit &&
+             uint64_t(l.maxBlocks + 1) * 64 * 8 * 4 > bufferLimit,
+         "maxBlocks fills the largest storage buffer (" + std::to_string(l.maxBlocks) + " blocks of 2 KiB in " +
+             std::to_string(bufferLimit) + " bytes)");
+  expect(l.minBlocks == 7 * 4 * 7, "minBlocks covers the coarsest level");
+  expect(l.maxCells == bufferLimit / 12, "maxCells fills it with the uniform grid's velocity");
+  desc.size[1] = 2;
+  expect(dcgridQueryLimitsWebGPU(gpu.device, &desc, &l) == DCGRID_ERROR_INVALID_ARGUMENT, "too small a size is rejected");
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -1035,6 +1071,7 @@ int runSelfTest() {
     testUserCode(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
+    testLimits(gpu);
     testErrors(gpu);
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());

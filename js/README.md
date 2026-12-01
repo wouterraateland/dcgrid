@@ -103,6 +103,8 @@ Nothing blocks. `create` and `reset` return at once; `whenReady()` resolves once
 
 `dcgrid.wasm` is loaded from next to `dcgrid.mjs` (bundlers that handle `new URL(..., import.meta.url)` pick it up; Vite needs `optimizeDeps.exclude: ["dcgrid"]`, see [the example's config](../examples/basic/vite.config.ts)). `DCGrid.load({ wasm })` takes another URL or the bytes.
 
+`dcgrid.queryLimits(device, desc)` tells before creating a simulation what a size and a device allow: the levels the adaptive grid gets for the size (each level halves the cells and needs a whole number of them along every axis, so 100 × 60 × 100 gets 3 of the 4 its smallest side allows; `paddedSize` gets them all), the blocks the coarsest level needs (`minBlocks`) and the most the device's largest storage buffer holds (`maxBlocks`; `maxCells` for the uniform grid).
+
 The adaptive grid binds 9 storage buffers per shader stage and the uniform grid 6, above WebGPU's default of 8 for the adaptive grid; `DCGrid.requestDevice(adapter?)` and `DCGrid.requiredLimits(adapter)` request what the adapter allows.
 
 ## Building
