@@ -7,7 +7,7 @@ import type { ButtonGridApi } from "@tweakpane/plugin-essentials";
 import { DCGrid, DCGridError, orbitCamera, sceneOrbit, type Criterion, type Limits, type Orbit, type RenderChannel, type RenderSettings, type Renderer, type Simulation, type Vec3 } from "dcgrid";
 import wasmUrl from "dcgrid/dcgrid.wasm?url";
 import { catalog, thumbnailUrl, type CatalogEntry } from "./catalog.ts";
-import type { Running, ShowcaseScene } from "./showcase.ts";
+import type { Param, Running, ShowcaseScene } from "./showcase.ts";
 import { DeviceLostError, DownloadError, Loading, setEnvironment, showError as showErrorDialog } from "./status.ts";
 
 type GridType = "adaptive" | "uniform";
@@ -234,6 +234,23 @@ async function main() {
       card.setAttribute("aria-current", String(card.dataset.slug === entry.slug));
   }
 
+  /**
+   * Build progress of the current scene (null when built): in the scene box, and on the loading
+   * screen while the demo starts.
+   */
+  let progressShown: string | null = null;
+  function setProgress(fraction: number | null, label = "") {
+    const box = $("scene-progress");
+    box.hidden = fraction === null;
+    const key = fraction === null ? null : `${fraction.toFixed(3)} ${label}`;
+    if (key === progressShown) return;
+    progressShown = key;
+    if (fraction === null) return;
+    box.style.setProperty("--progress", String(fraction));
+    $("scene-progress-label").textContent = label;
+    if (!started) loading.buildProgress(fraction, label);
+  }
+
   function selectEntry(entry: CatalogEntry, params: Record<string, string> = {}) {
     showEntry(entry);
     if (entry.showcase) {
@@ -264,28 +281,25 @@ async function main() {
     const encoder = device.createCommandEncoder();
     encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] }).end();
     device.queue.submit([encoder.finish()]);
-    iteration = 0;
-    $("scene-status").textContent = "Compiling shaders and building the simulations…";
+    iteration = stepsPerSecond = 0;
+    showcaseSteps = { count: 0, at: 0 };
+    setSceneParams(null);
+    setProgress(0, "Compiling the simulation");
     syncPanel();
     scene
-      .start(dcgrid, device)
+      .start(dcgrid, device, (done, total, label) => {
+        if (token === showcaseToken) setProgress(done / total, label);
+      })
       .then((running) => {
         if (token !== showcaseToken) return running.destroy();
         showcase = { scene, running };
+        setProgress(null);
         Object.assign(camera, { ...running.orbit, target: [...running.orbit.target] as Vec3 });
         zoomBase = camera.distance;
         sceneDefaults = encodeState();
         applyEncoded(params, (key) => key === "camera");
-        for (const action of running.actions ?? []) {
-          const button = document.createElement("button");
-          button.textContent = action.label;
-          button.addEventListener("click", () => {
-            void Promise.resolve(action.run()).catch(showError);
-            dirty = true;
-          });
-          $("scene-actions").append(button);
-        }
-        $("scene-status").textContent = "";
+        setSceneParams(running.params ?? null);
+        syncPanel();
         dirty = true;
       })
       .catch(showError);
@@ -336,7 +350,10 @@ async function main() {
   }
 
   function resetSimulation() {
-    if (showcase) return startShowcase(showcase.scene);
+    if (showcase) {
+      showcase.running?.reset().catch(showError);
+      return;
+    }
     if (!sim) return;
     sim.reset().catch(showError);
     submitted = iteration = lastStepEnd = 0;
@@ -434,6 +451,32 @@ async function main() {
     monitors.add(infoMonitor);
   };
 
+  // A showcase scene's own settings, rebuilt for each scene
+  let sceneFolder: ReturnType<typeof pane.addFolder> | null = null;
+  function setSceneParams(params: Param[] | null) {
+    sceneFolder?.dispose();
+    sceneFolder = null;
+    if (!params?.length) return;
+    sceneFolder = pane.addFolder({ title: "Scene settings", index: 2 });
+    for (const param of params) {
+      const target = { value: param.value };
+      const digits = param.step && param.step < 1 ? Math.max(0, -Math.floor(Math.log10(param.step))) : 0;
+      sceneFolder
+        .addBinding(target, "value", {
+          label: param.label,
+          min: param.min,
+          max: param.max,
+          step: param.step,
+          format: (v: number) => `${v.toFixed(digits)}${param.unit ? ` ${param.unit}` : ""}`,
+        })
+        .on("change", (ev) => {
+          param.value = ev.value;
+          param.apply(ev.value);
+          dirty = true;
+        });
+    }
+  }
+
   const general = pane.addFolder({ title: "General" });
   general.addBinding(settings, "solids", { label: "Solids" }).on("change", onEdit(() => applyScene()));
   const stepSetting = <K extends "dt" | "wind" | "emission">(key: K, label: string, max: number, unit: string, min = 0) => {
@@ -505,10 +548,11 @@ async function main() {
 
   function syncVisibility() {
     // Showcase scenes bring their own simulations and render settings
+    // Showcase scenes take the rendering settings and views, not the grid, step and color ones
     const preset = !showcase;
     gridBinding.hidden = criterionBinding.hidden = !preset;
     general.hidden = gridSize.hidden = colors.hidden = !preset;
-    for (const b of [...renderingPresetBindings, sliceAxis, slicePosition]) b.hidden = !preset;
+    sliceAxis.hidden = slicePosition.hidden = render.channel === "fluid";
     if (!preset) return;
     const uniform = settings.grid === "uniform";
     // Weather scenes need DCGrid's terrain surface buffer
@@ -786,6 +830,18 @@ async function main() {
   let lastFrame = performance.now();
   let debugSuspended = false;
 
+  /** The panel's rendering settings that apply to showcase scenes (and Solids, which can only hide them). */
+  const renderOverrides = (): Partial<RenderSettings> => ({
+    channel: render.channel,
+    shadows: render.shadows,
+    precise: render.precise,
+    antialiasing: render.antialiasing,
+    shadowSamples: render.shadowSamples,
+    lightResolution: render.lightResolution,
+    sliceAxis: render.sliceAxis,
+    slicePosition: render.slicePosition,
+  });
+
   /** After the first render: the loading screen goes once the GPU has drawn it. */
   function markStarted() {
     if (started) return;
@@ -813,12 +869,15 @@ async function main() {
       if (running && !debugSuspended) {
         const step = !paused || stepOnce;
         stepOnce = false;
-        const layers = running.frame(now / 1000, step);
-        if (step) iteration++;
+        // The panel's rendering settings and view apply over the scene's own
+        const layers = running
+          .frame(now / 1000, step)
+          .map((l) => ({ ...l, settings: { ...l.settings, ...renderOverrides(), solids: l.settings.solids !== false && render.solids } }));
         // Showcase scenes animate every frame; skip a frame while a render runs or a simulation resets
         if (!layers.some((l) => l.renderer.busy || !l.renderer.ready || !l.renderer.simulation.ready)) {
           const view = orbitCamera(camera, { fov: running.fov, sunDirection: running.sun });
-          if (layers.length > 1) dcgrid.renderMulti(layers, view, context, { scale: settings.renderScale });
+          // The debug views slice one simulation (the first)
+          if (layers.length > 1 && render.channel === "fluid") dcgrid.renderMulti(layers, view, context, { scale: settings.renderScale });
           else layers[0].renderer.render(view, layers[0].settings, context, { scale: settings.renderScale });
           markStarted();
           renderFps = renderFps * 0.9 + (1000 / Math.max(1, now - lastRender)) * 0.1;
@@ -855,25 +914,40 @@ async function main() {
     requestAnimationFrame(frame);
   }
 
+  let showcaseSteps = { count: 0, at: 0 };
   function updateStats() {
+    // Showcase scenes: the first simulation's steps and grid
+    const shown = showcase ? (showcase.running?.simulations[0] ?? null) : sim;
     if (showcase) {
-      stats.iteration = iteration;
-      stats.stepsPerSecond = 0;
-      stats.rendersPerSecond = renderFps;
-      const status = showcase.running?.status?.() ?? "";
-      $("scene-status").textContent = showcase.running ? status : $("scene-status").textContent;
-      setInfo([showcase.running ? "Showcase scene" : "Building simulations…"]);
+      $("scene-status").textContent = showcase.running?.status?.() ?? "";
+      if (shown?.ready) {
+        const steps = shown.stats().steps;
+        const now = performance.now();
+        // Measured over half-second windows (several steps land in some frames and none in others)
+        if (now - showcaseSteps.at >= 500) {
+          if (showcaseSteps.at) stepsPerSecond = (Math.max(0, steps - showcaseSteps.count) * 1000) / (now - showcaseSteps.at);
+          showcaseSteps = { count: steps, at: now };
+        }
+        iteration = steps;
+      }
+    } else if (sim && !sim.ready) {
+      setProgress(0.25, "Compiling the simulation's shaders");
+    } else if (sim && renderer && !renderer.ready) {
+      setProgress(0.75, "Compiling the renderer's shaders");
+    } else if (progressShown !== null && !showcase) {
+      setProgress(null);
+    }
+    if (!shown || !shown.ready || (!showcase && !renderer?.ready)) {
+      setInfo([shown || showcase ? "Building simulation…" : "No simulation"]);
       return;
     }
-    if (!sim || !sim.ready || !renderer?.ready) {
-      setInfo([sim ? "Building simulation…" : "No simulation"]);
-      return;
-    }
-    const s = sim.stats();
+    const s = shown.stats();
     stats.iteration = iteration;
     stats.stepsPerSecond = paused ? 0 : stepsPerSecond;
     stats.rendersPerSecond = renderFps;
     const lines: string[] = [];
+    if (showcase && showcase.running!.simulations.length > 1)
+      lines.push(`${showcase.running!.simulations.length} simulations; the first:`);
     if (s.grid === "uniform") {
       lines.push(`Cells: ${s.size.join("×")}`, `= ${(s.cells / 1e6).toFixed(2)}M`, `Multigrid levels: ${s.levels}`);
       if (limits) lines.push(`Device max: ${(limits.maxCells / 1e6).toFixed(0)}M cells`);

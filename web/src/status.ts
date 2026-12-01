@@ -19,6 +19,7 @@ export class Loading {
   private readonly started = new Map<Stage, number>();
   private readonly done = new Set<Stage>();
   private downloadFraction = 0;
+  private buildFraction = 0;
   private timer = 0;
 
   constructor() {
@@ -49,6 +50,13 @@ export class Loading {
     const mb = (n: number) => (n / 1e6).toFixed(1);
     this.downloadFraction = total > 0 ? Math.min(1, received / total) : 0;
     this.detail("download", total > 0 ? `${Math.round(this.downloadFraction * 100)}%` : `${mb(received)} MB`);
+    this.update();
+  }
+
+  /** Build progress (0 to 1) and what is being built, while the first scene builds. */
+  buildProgress(fraction: number, label: string) {
+    this.buildFraction = Math.min(1, Math.max(0, fraction));
+    this.row("build").querySelector(".label")!.textContent = label;
     this.update();
   }
 
@@ -86,6 +94,7 @@ export class Loading {
     for (const s of STAGES) {
       if (this.done.has(s)) fraction += WEIGHTS[s];
       else if (s === "download") fraction += WEIGHTS[s] * this.downloadFraction;
+      else if (s === "build") fraction += WEIGHTS[s] * this.buildFraction;
     }
     this.bar.style.setProperty("--progress", String(fraction));
     this.bar.setAttribute("aria-valuenow", String(Math.round(fraction * 100)));

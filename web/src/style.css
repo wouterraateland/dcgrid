@@ -218,6 +218,30 @@ kbd {
   margin: 0;
 }
 
+#scene-progress {
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+#scene-progress[hidden] {
+  display: none;
+}
+
+#scene-progress .track {
+  height: 3px;
+  margin-bottom: 4px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.1);
+  overflow: hidden;
+}
+
+#scene-progress .fill {
+  height: 100%;
+  width: calc(var(--progress, 0) * 100%);
+  background: #bbbcc4;
+  transition: width 0.3s ease-out;
+}
+
 #scene-actions {
   display: flex;
   flex-wrap: wrap;
@@ -257,7 +281,13 @@ kbd {
     width: auto;
   }
 
-  #scene-info {
+  #scene-text,
+  #scene-status {
+    display: none;
+  }
+
+  /* Only the build progress shows here */
+  #scene-info:has(#scene-progress[hidden]) {
     display: none;
   }
 }
