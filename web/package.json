@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run build --prefix ../js && tsc --noEmit && vite build",
+    "build": "npm ci --prefix ../js && npm run build --prefix ../js && tsc --noEmit && vite build",
     "build:web": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },
