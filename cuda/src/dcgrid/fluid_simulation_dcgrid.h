@@ -29,6 +29,11 @@ public:
 
   void debugStats();
 
+  void applySources();
+  void updateFluidity();
+  void sampleField(int field, float *out, const int3 &n, int channels);
+  void stats(DCGridStats &s) const;
+
 private:
   size_t *h_fullBlocksLevel = nullptr;
   size_t *h_maxNumBlocksLevel = nullptr;
@@ -55,6 +60,9 @@ private:
   size_t blockSize = 256;
   size_t gridSize = 0;
   dim3 renderBlockSize = dim3(16, 16);
+
+  /** Blocks the last adaptation moved and refined. */
+  size_t lastMoved = 0, lastRefined = 0;
 
   DCGrid *h_grid = nullptr;
   DCGrid *d_grid = nullptr;

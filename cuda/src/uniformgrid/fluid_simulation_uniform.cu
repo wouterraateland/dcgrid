@@ -40,7 +40,7 @@ FluidSimulationUniform::FluidSimulationUniform(const int3 &size)
   cudaMalloc(&h_grid->fluidity,
              mipmapCells(size.x, size.y, size.z) * sizeof(float));
 
-  cudaMalloc(&h_grid->temporary, numCells * max(sizeof(float3), sizeof(float)));
+  cudaMalloc(&h_grid->temporary, numCells * sizeof(float3)); // the larger of float3 and float
 
   cudaMalloc(&d_grid, sizeof(UniformGrid));
   cudaMemcpy(d_grid, h_grid, sizeof(UniformGrid), cudaMemcpyHostToDevice);
@@ -173,4 +173,33 @@ void FluidSimulationUniform::debugStats() {
     sum += h_stats[i];
 
   printf("Smoke: %g\n", sum);
+}
+// ------------------------------------------------------------------ the C API
+
+__global__ void k_uniform_apply_sources(UniformGrid *grid);
+__global__ void k_uniform_sample_field(UniformGrid *grid, float *out, int3 n,
+                                       int channels, int field);
+
+void FluidSimulationUniform::applySources() {
+  k_uniform_apply_sources<<<gridSize, blockSize>>>(d_grid);
+  getLastCudaError("Apply sources");
+}
+
+void FluidSimulationUniform::updateFluidity() { adaptTopology(); }
+
+void FluidSimulationUniform::sampleField(int field, float *out, const int3 &n,
+                                         int channels) {
+  const dim3 block(4, 4, 4);
+  const dim3 grid(iDivUp(n.x, 4), iDivUp(n.y, 4), iDivUp(n.z, 4));
+  k_uniform_sample_field<<<grid, block>>>(d_grid, out, n, channels, field);
+  getLastCudaError("Sample field");
+}
+
+void FluidSimulationUniform::stats(DCGridStats &s) const {
+  s.grid = DCGRID_GRID_UNIFORM;
+  s.size[0] = size.x;
+  s.size[1] = size.y;
+  s.size[2] = size.z;
+  s.cells = numCells;
+  s.levels = uint32_t(mipmapLevels);
 }

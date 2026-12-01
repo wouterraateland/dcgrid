@@ -34,6 +34,8 @@ struct Viewer {
   float renderScale = .5f;
   bool paused = true;
   bool dirty = true;
+  bool solids = true;
+  float emission = 0;
   int iteration = 0;
   double stepMs = 0;
   std::string error;
@@ -46,7 +48,6 @@ struct Viewer {
       SimParams p = sceneParams(settings);
       // Keep the user's settings that do not depend on the domain
       p.dt = params.dt;
-      p.velocity_emission_rate = params.velocity_emission_rate;
       p.render_solids = params.render_solids;
       p.render_shadows = params.render_shadows;
       p.render_precise = params.render_precise;
@@ -57,6 +58,8 @@ struct Viewer {
       p.scene_color = params.scene_color;
       p.floor_color = params.floor_color;
       session = std::make_unique<Session>(settings, p);
+      if (!solids) session->setSolids(false);
+      if (emission > 0) session->setEmission(emission);
     } catch (const std::exception& e) {
       error = e.what();
     }
@@ -145,9 +148,13 @@ struct Viewer {
     ImGui::Text("%s, %d×%d×%d", session->gridName(), p.gx, p.gy, p.gz);
     ImGui::Text("Iteration %d, %.1f ms per step", iteration, stepMs);
     if (ImGui::CollapsingHeader("General", ImGuiTreeNodeFlags_DefaultOpen)) {
-      dirty |= ImGui::Checkbox("Additional solids", &p.enable_additional_solids);
-      ImGui::SliderFloat("Timestep", &p.dt, 0.f, 60.f, "%.0f s");
-      ImGui::SliderFloat("Emission velocity", &p.velocity_emission_rate, 0.f, 500.f, "%.0f m/s");
+      if (ImGui::Checkbox("Solids", &solids)) {
+        session->setSolids(solids);
+        dirty = true;
+      }
+      ImGui::SliderFloat("Timestep", &p.dt, 1.f, 60.f, "%.0f s");
+      emission = session->emission();
+      if (ImGui::SliderFloat("Emission velocity", &emission, 0.f, 500.f, "%.0f m/s")) session->setEmission(emission);
     }
     if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen)) {
       static const char* channels[] = {"Default", "Density", "Velocity", "Fluidity", "Resolution"};

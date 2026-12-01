@@ -1,5 +1,6 @@
-# DCGrid, the original CUDA implementation: the solver library (src/) and an app (app/) with an
-# interactive viewer and a headless mode that renders frames to PNG files.
+# DCGrid on CUDA: the original implementation as a backend of the library's C API
+# (include/dcgrid/cuda.h, src/api_cuda.cpp), and an app (app/) with an interactive viewer and a
+# headless mode that renders frames to PNG files.
 cmake_minimum_required(VERSION 3.24)
 
 # Compile for every major GPU architecture unless told otherwise; pass
@@ -24,10 +25,13 @@ find_package(CUDAToolkit REQUIRED)
 
 # ------------------------------------------------------------------ solver library
 
+# The C API shared with the WebGPU backend (dcgrid_core: API, preset scenes, shared data)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../lib ${CMAKE_CURRENT_BINARY_DIR}/lib)
+
 file(GLOB_RECURSE DCGRID_SOURCES CONFIGURE_DEPENDS src/*.cu src/*.cpp)
 add_library(dcgrid_cuda STATIC ${DCGRID_SOURCES})
-target_include_directories(dcgrid_cuda PUBLIC src include/cuda)
-target_link_libraries(dcgrid_cuda PUBLIC CUDA::cudart)
+target_include_directories(dcgrid_cuda PUBLIC src include/cuda PRIVATE ../lib/src)
+target_link_libraries(dcgrid_cuda PUBLIC dcgrid_core CUDA::cudart PRIVATE nlohmann_json::nlohmann_json)
 # Kernels in different files share the __constant__ SimParams (sim_utils.h)
 set_target_properties(dcgrid_cuda PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 target_compile_options(dcgrid_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)

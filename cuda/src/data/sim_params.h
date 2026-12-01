@@ -22,12 +22,23 @@ struct SimParams {
   float dx;
   float rdx;
 
-  float velocity_emission_rate;
-  float density_emission_rate;
-  float emission_radius;
+  // Adaptivity: DCGRID_CRITERION_* (include/dcgrid/dcgrid.h), static focus (xyz as a fraction of
+  // the domain, w: radius without refinement / gx), density at which the density criterion scores 1
+  int criterion;
+  float4 focus;
+  float density_scale;
 
-  // Controls
+  // Scene input (the C API): solid signed distance [m] and sources as 3D textures (voxels on the
+  // domain's corners), per-face boundaries with optional inflow maps (finest cells along the face)
   bool enable_additional_solids;
+  cudaTextureObject_t solid_sdf;
+  int3 solid_size;
+  bool sources;
+  cudaTextureObject_t source_density, source_velocity;
+  int3 source_density_size, source_velocity_size;
+  int face_type[6];
+  float4 face_value[6];
+  const float4 *face_map[6];
 
   // Rendering
   bool render_solids;

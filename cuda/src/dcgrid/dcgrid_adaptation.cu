@@ -3,7 +3,14 @@
 #include "utils/sim_utils.h"
 #include <float.h>
 
+// Criteria (DCGRID_CRITERION_* in include/dcgrid/dcgrid.h)
+#define CRITERION_STATIC 0
+#define CRITERION_VORTICITY 1
+#define CRITERION_DENSITY 2
+
 inline __device__ float calcCellScore(DCGrid *grid, const size_t &cellIndex) {
+  if (params.criterion == CRITERION_DENSITY)
+    return grid->density[cellIndex] / params.density_scale;
   return length(grid->vorticity[cellIndex]);
 }
 
@@ -23,20 +30,27 @@ __global__ void k_dcgrid_calc_subblock_scores(DCGrid *grid,
     return;
   }
 
-  const float3 p =
-      (1 << level) *
-      (make_float3(grid->blockPositions[blockIndex]) +
-       2.f * make_float3((subblockIndex >> 2) & 1, (subblockIndex >> 1) & 1,
-                         (subblockIndex >> 0) & 1) +
-       1.f);
-  const float d = length(
-      p - make_float3(.5f * params.gx, .45f * params.gy, .5f * params.gz));
-  subblockScores[subblockIndex] = d < .2f * params.gx ? 0.f : params.gx / d;
+  if (params.criterion == CRITERION_STATIC) {
+    // Distance to the focus point
+    const float3 p =
+        (1 << level) *
+        (make_float3(grid->blockPositions[blockIndex]) +
+         2.f * make_float3((subblockIndex >> 2) & 1, (subblockIndex >> 1) & 1,
+                           (subblockIndex >> 0) & 1) +
+         1.f);
+    const float d = length(p - make_float3(params.focus) *
+                                   make_float3(params.gx, params.gy, params.gz));
+    subblockScores[subblockIndex] =
+        d < params.focus.w * params.gx ? 0.f : params.gx / d;
+    return;
+  }
 
-  // subblockScores[subblockIndex] = 0.f;
-  // size_t cellIndex = DCGrid::subblockV * subblockIndex;
-  // for (int i = 0; i < DCGrid::subblockV; i++, cellIndex++)
-  //   subblockScores[subblockIndex] += calcCellScore(grid, cellIndex);
+  // Sum over the subblock's cells
+  float score = 0.f;
+  size_t cellIndex = DCGrid::subblockV * subblockIndex;
+  for (int i = 0; i < DCGrid::subblockV; i++, cellIndex++)
+    score += calcCellScore(grid, cellIndex);
+  subblockScores[subblockIndex] = score;
 }
 
 __global__ void k_dcgrid_accumulate_subblock_scores(DCGrid *grid,
@@ -56,10 +70,11 @@ __global__ void k_dcgrid_accumulate_subblock_scores(DCGrid *grid,
     return;
 
   const float *s = subblockScores + 8 * blockIndex;
-  if (s[0] > 0.f && s[1] > 0.f && s[2] > 0.f && s[3] > 0.f && s[4] > 0.f &&
-      s[5] > 0.f && s[6] > 0.f && s[7] > 0.f)
+  // Blocks with refined subblocks (negative scores) cannot move; zero scores can (as on WebGPU)
+  if (s[0] >= 0.f && s[1] >= 0.f && s[2] >= 0.f && s[3] >= 0.f && s[4] >= 0.f &&
+      s[5] >= 0.f && s[6] >= 0.f && s[7] >= 0.f)
     blockScores[blockIndex] =
-        .125f * (s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7] + s[8]);
+        .125f * (s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7]);
 }
 
 __global__ void k_dcgrid_move_blocks(DCGrid *grid, size_t *blockIndices,

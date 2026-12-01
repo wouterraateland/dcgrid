@@ -1,16 +1,17 @@
-// A simulation with its settings, shared by the viewer and the headless mode.
+// A preset scene on the library's C API (CUDA backend), shared by the viewer and the headless mode.
 #pragma once
+
+#include <dcgrid/cuda.h>
 
 #include <memory>
 #include <string>
 
 #include "data/sim_params.h"
-#include "fluid_simulation.h"
 #include "render_target.h"
 
 enum class GridType { DCGrid, Uniform };
 
-/** The two setups of the original code: a plume around a sphere (Scenes::SPGridCmp) or without. */
+/** The two setups of the original code: a plume around a sphere or without (preset scenes 0 and 1). */
 enum class SceneType { Sphere, Plume };
 
 struct SessionSettings {
@@ -35,21 +36,37 @@ struct OrbitCamera {
 };
 
 class Session {
- public:
-  Session(const SessionSettings& settings, const SimParams& params);
+  // First: the parameter reference below points into it
+  DCGridSimulation* sim_;
 
-  SimParams params;
+ public:
+  /** Creates the simulation; `render` provides the render settings (and dt) to start with. */
+  Session(const SessionSettings& settings, const SimParams& render);
+  ~Session();
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
+
+  /** The device parameters: render settings and dt may be changed directly. */
+  SimParams& params;
   const SessionSettings settings;
 
-  /** advectVelocity, adaptTopology, project, advectDensity (Simulation::updateSimulation). */
   void step();
   void reset();
   void render(RenderTarget& target, const OrbitCamera& camera);
   const char* gridName() const { return settings.grid == GridType::DCGrid ? "DCGrid (adaptive)" : "Uniform grid"; }
 
+  bool solids() const { return solids_; }
+  void setSolids(bool solids);
+  /** Inflow speed of the scene's inlet in m/s. */
+  float emission() const { return emission_; }
+  void setEmission(float speed);
+
  private:
-  std::unique_ptr<FluidSimulation> sim_;
+  void applyScene();
+
+  bool solids_ = true;
+  float emission_ = 0;
 };
 
-/** Default parameters of a scene at a base resolution. */
+/** Default parameters of a scene at a base resolution (render settings, dt and the grid size). */
 SimParams sceneParams(const SessionSettings& settings);

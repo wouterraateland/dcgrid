@@ -22,6 +22,11 @@ public:
 
   void debugStats();
 
+  void applySources();
+  void updateFluidity();
+  void sampleField(int field, float *out, const int3 &n, int channels);
+  void stats(DCGridStats &s) const;
+
 private:
   size_t mipmapLevels;
 

@@ -1,3 +1,5 @@
+#include <stdexcept>
+#include <string>
 #include "fluid_simulation_dcgrid.h"
 #include "helper_cuda.h"
 #include "utils/grid_math.cuh"
@@ -33,9 +35,14 @@ FluidSimulationDCGrid::FluidSimulationDCGrid(const int3 &size,
 
   // Lowest resolution block should be completely filled
   if (maxNumBlocks < h_fullBlocksLevel[levels - 1]) {
-    printf("Error: Too few blocks to fill lowest resolution (%zu / %zu).\n",
-           maxNumBlocks, h_fullBlocksLevel[levels - 1]);
-    exit(1);
+    const std::string message = "Too few blocks to fill lowest resolution (" +
+                                std::to_string(maxNumBlocks) + " / " +
+                                std::to_string(h_fullBlocksLevel[levels - 1]) + ").";
+    free(h_fullBlocksLevel);
+    free(h_maxNumBlocksLevel);
+    free(h_blockLoads);
+    free(h_levelOffsets);
+    throw std::invalid_argument(message);
   }
 
   h_maxNumBlocksLevel[levels - 1] = h_fullBlocksLevel[levels - 1];
@@ -43,13 +50,16 @@ FluidSimulationDCGrid::FluidSimulationDCGrid(const int3 &size,
 
   for (int level = levels - 2; level >= 0; level--) {
     h_maxNumBlocksLevel[level] =
-        min(blocksLeft / (level + 1), h_fullBlocksLevel[level]);
+        std::min(blocksLeft / (level + 1), h_fullBlocksLevel[level]);
     blocksLeft -= h_maxNumBlocksLevel[level];
   }
 
   if (h_maxNumBlocksLevel[0] == 0) {
-    printf("Error: Too few blocks to reach highest resolution.\n");
-    exit(1);
+    free(h_fullBlocksLevel);
+    free(h_maxNumBlocksLevel);
+    free(h_blockLoads);
+    free(h_levelOffsets);
+    throw std::invalid_argument("Too few blocks to reach highest resolution.");
   }
 
   h_levelOffsets[0] = 0;
@@ -71,7 +81,7 @@ FluidSimulationDCGrid::FluidSimulationDCGrid(const int3 &size,
   numCells = maxNumBlocks * DCGrid::blockV;
   const size_t numApronCells = maxNumBlocks * DCGrid::apronV;
   const size_t numSubblocks = 8 * maxNumBlocks;
-  const size_t tempSize = max(sizeof(float), sizeof(float3));
+  const size_t tempSize = std::max(sizeof(float), sizeof(float3));
 
   cudaMalloc(&h_grid->density, numCells * sizeof(float));
   cudaMalloc(&h_grid->velocity, numCells * sizeof(float3));
@@ -226,7 +236,7 @@ void FluidSimulationDCGrid::reset() {
   cudaMemset(h_grid->velocity, 0, numCells * sizeof(float3));
   cudaMemset(h_grid->fluidity, 0, numCells * sizeof(float));
   cudaMemset(h_grid->temporary, 0,
-             numCells * max(sizeof(float), sizeof(float3)));
+             numCells * std::max(sizeof(float), sizeof(float3)));
   getLastCudaError("reset flags");
 
   for (int level = 0; level < h_grid->levels; level++) {
@@ -322,6 +332,7 @@ void FluidSimulationDCGrid::adaptTopology() {
 
   size_t numBlocksTouched = 0;
   moveBlocks(numBlocksTouched);
+  lastMoved = numBlocksTouched;
 
   if (numBlocksTouched > 0) {
     cudaMemset(h_grid->hashKey, 0xff, hashTableSize * sizeof(uint32_t));
@@ -332,6 +343,7 @@ void FluidSimulationDCGrid::adaptTopology() {
   }
 
   refineSubblocks(numBlocksTouched);
+  lastRefined = numBlocksTouched - lastMoved;
 
   if (numBlocksTouched > 0) {
     k_dcgrid_refresh_apron_indices<<<h_grid->maxNumBlocks, DCGrid::apronV>>>(
@@ -526,4 +538,44 @@ void FluidSimulationDCGrid::debugStats() {
     sum += h_stats[i];
 
   printf("Residual: %g\n", sum);
+}
+// ------------------------------------------------------------------ the C API
+
+__global__ void k_dcgrid_apply_sources(DCGrid *grid);
+__global__ void k_dcgrid_set_fluidity(DCGrid *grid);
+__global__ void k_dcgrid_sample_field(DCGrid *grid, float *out, int3 n,
+                                      int channels, int field);
+
+void FluidSimulationDCGrid::applySources() {
+  k_dcgrid_apply_sources<<<h_grid->maxNumBlocks, DCGrid::blockV>>>(d_grid);
+  getLastCudaError("Apply sources");
+}
+
+void FluidSimulationDCGrid::updateFluidity() {
+  k_dcgrid_set_fluidity<<<h_grid->maxNumBlocks, DCGrid::blockV>>>(d_grid);
+  getLastCudaError("Update fluidity");
+}
+
+void FluidSimulationDCGrid::sampleField(int field, float *out, const int3 &n,
+                                        int channels) {
+  const dim3 block(4, 4, 4);
+  const dim3 grid(iDivUp(n.x, 4), iDivUp(n.y, 4), iDivUp(n.z, 4));
+  k_dcgrid_sample_field<<<grid, block>>>(d_grid, out, n, channels, field);
+  getLastCudaError("Sample field");
+}
+
+void FluidSimulationDCGrid::stats(DCGridStats &s) const {
+  s.grid = DCGRID_GRID_ADAPTIVE;
+  s.size[0] = size.x;
+  s.size[1] = size.y;
+  s.size[2] = size.z;
+  s.blocks = uint32_t(h_grid->maxNumBlocks);
+  s.cells = uint64_t(h_grid->maxNumBlocks) * DCGrid::blockV;
+  s.levels = uint32_t(h_grid->levels);
+  for (int l = 0; l < h_grid->levels && l < 8; l++) {
+    s.levelBlocks[l] = uint32_t(h_blockLoads[l]);
+    s.levelMaxBlocks[l] = uint32_t(h_maxNumBlocksLevel[l]);
+  }
+  s.moved = uint32_t(lastMoved);
+  s.refined = uint32_t(lastRefined);
 }
