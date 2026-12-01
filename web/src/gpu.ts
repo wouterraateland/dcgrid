@@ -1,3 +1,5 @@
+import { entryPoints } from "./layout";
+
 export async function initDevice(): Promise<GPUDevice> {
   if (!navigator.gpu) throw new Error("WebGPU is not available in this browser.");
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
@@ -126,11 +128,11 @@ export function storageLayoutEntries(bindings: number[]): GPUBindGroupLayoutEntr
   }));
 }
 
+/** Pipelines for every `@compute` entry point of a WGSL module. */
 export async function createPipelines(
   device: GPUDevice,
   code: string,
   layout: GPUPipelineLayout | ((entryPoint: string) => GPUPipelineLayout),
-  entryPoints: string[],
   label: string,
 ): Promise<Record<string, GPUComputePipeline>> {
   const module = device.createShaderModule({ code, label });
@@ -141,7 +143,7 @@ export async function createPipelines(
     throw new Error(msg);
   }
   const entries = await Promise.all(
-    entryPoints.map(
+    entryPoints(code).map(
       async (entryPoint) =>
         [entryPoint, await device.createComputePipelineAsync({ layout: typeof layout === "function" ? layout(entryPoint) : layout, compute: { module, entryPoint }, label: `${label}:${entryPoint}` })] as const,
     ),

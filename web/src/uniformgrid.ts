@@ -12,22 +12,6 @@ function mipmapCells(w: number, h: number, d: number) {
   return n;
 }
 
-const ENTRY_POINTS = [
-  "set_fluidity",
-  "advect_velocity",
-  "advect_density",
-  "calc_divergence",
-  "restrict_divergence",
-  "jacobi",
-  "prolongate",
-  "apply_pressure",
-  "render",
-  "light_density",
-  "light_volume",
-  "brick_extinction",
-  "superbrick_extinction",
-];
-
 export class UniformGridSimulation implements FluidSimulation {
   readonly name = "Uniform grid";
   readonly paramsBuffer: GPUBuffer;
@@ -86,7 +70,7 @@ export class UniformGridSimulation implements FluidSimulation {
     const pipelineLayout = pipelineLayoutFor(this.device, layout, this.runner.argsLayout, layouts);
     this.light = new LightVolume(this.device, layouts, [this.params.gx, this.params.gy, this.params.gz]);
     const code = `const N: u32 = ${this.numCells}u;\nconst MIP: u32 = ${this.numMipCells}u;\n${common}\n${uniform}\n${raymarch}`;
-    this.pipelines = await createPipelines(this.device, code, pipelineLayout, ENTRY_POINTS, "uniform");
+    this.pipelines = await createPipelines(this.device, code, pipelineLayout, "uniform");
     this.bindGroup = this.device.createBindGroup({
       layout,
       entries: [this.paramsBuffer, ...this.buffers].map((buffer, binding) => ({ binding, resource: { buffer } })),

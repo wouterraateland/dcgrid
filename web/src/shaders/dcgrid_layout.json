@@ -1,0 +1,41 @@
+{
+  "cellData": [
+    { "name": "DENSITY", "size": "NC" },
+    { "name": "VEL", "size": "3 NC" },
+    { "name": "FLUID", "size": "NC" },
+    {
+      "name": "TEMP",
+      "size": "3 NC",
+      "parts": [
+        { "name": "DIV", "size": "NC" },
+        { "name": "PRES", "size": "NC" },
+        { "name": "TPRES", "size": "NC" }
+      ]
+    },
+    { "name": "W0", "size": "6 NC", "weather": true }
+  ],
+  "apron": [{ "name": "APRON", "size": "216 M" }],
+  "blockPos": [{ "name": "BLOCK_POS", "size": "4 M" }],
+  "links": [
+    { "name": "PARENT", "size": "M" },
+    { "name": "CHILD", "size": "8 M" },
+    { "name": "FLAGS", "size": "M" }
+  ],
+  "hash": [
+    { "name": "HASH_KEYS", "size": "4 M" },
+    { "name": "HASH_VALUES", "size": "4 M" }
+  ],
+  "meta": [
+    { "name": "LOADS", "size": "8" },
+    { "name": "FREE", "size": "M" }
+  ],
+  "scores": [
+    { "name": "SUBBLOCK_SCORES", "size": "8 M" },
+    { "name": "BLOCK_SCORES", "size": "M" }
+  ],
+  "work": [
+    { "name": "MOVE", "size": "M" },
+    { "name": "DEST", "size": "8 M" },
+    { "name": "TOUCHED", "size": "M" }
+  ]
+}

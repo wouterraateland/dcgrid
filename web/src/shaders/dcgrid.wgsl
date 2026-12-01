@@ -235,7 +235,9 @@ fn neighbor(c: Cell, offset: i32) -> u32 { return apron[c.blockIndex * AV + u32(
 
 // ---------------------------------------------------------------- fluid
 
-struct Sample { x0: vec3i, scale: i32, i: array<u32, 8>, w: array<f32, 8>, wAcc: f32 }
+// x0 (lower corner, xyz) is a vec4i: a vec3i followed by a scalar is packed in Metal, which the
+// Metal backend of wgpu (naga) cannot add to (as_type of packed_int3)
+struct Sample { x0: vec4i, scale: i32, i: array<u32, 8>, w: array<f32, 8>, wAcc: f32 }
 
 fn cornerOffset(k: u32) -> vec3i { return vec3i(i32((k >> 2u) & 1u), i32((k >> 1u) & 1u), i32(k & 1u)); }
 
@@ -253,9 +255,9 @@ fn initSample(pos: vec3f) -> Sample {
   let f = floor(p);
   let d = p - f;
   let D = 1.0 - d;
-  s.x0 = vec3i(f);
+  s.x0 = vec4i(vec3i(f), 0);
   let bp = blockPos[r.index].xyz;
-  let ijk = clamp(s.x0 + 1 - bp, vec3i(0), vec3i(AW - 2));
+  let ijk = clamp(s.x0.xyz + 1 - bp, vec3i(0), vec3i(AW - 2));
   let base = AV * r.index + u32(AA * ijk.x + AW * ijk.y + ijk.z);
   for (var k = 0u; k < 8u; k++) {
     s.i[k] = apron[base + u32(cornerApron(k))];
@@ -277,7 +279,7 @@ fn advectVelocity(pos: vec3f) -> vec3f {
   if (s.wAcc < 1e-6) { return vec3f(0.0); }
   var v = vec3f(0.0);
   for (var k = 0u; k < 8u; k++) {
-    let p = s.x0 + cornerOffset(k);
+    let p = s.x0.xyz + cornerOffset(k);
     v += velocityBndCond(velocityAt(s.i[k]), p.x, p.y, p.z, s.scale) * s.w[k];
   }
   return v;
@@ -288,7 +290,7 @@ fn advectDensity(pos: vec3f) -> f32 {
   if (s.wAcc < 1e-6) { return 0.0; }
   var q = 0.0;
   for (var k = 0u; k < 8u; k++) {
-    let p = s.x0 + cornerOffset(k);
+    let p = s.x0.xyz + cornerOffset(k);
     q += densityBndCond(cellData[s.i[k]], p.x, p.y, p.z, s.scale) * s.w[k];
   }
   return q;

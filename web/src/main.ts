@@ -1,7 +1,7 @@
 // Port of main.cpp, simulation.cpp and simulation_ui.cpp
 import { DCGridSimulation } from "./dcgrid";
 import { initDevice } from "./gpu";
-import { Criterion, defaultParams, packParams, RenderChannel, SCENES, setDomain, type CameraState, type SimParams, type Vec3 } from "./params";
+import { applySceneDefaults, Criterion, defaultParams, packParams, RenderChannel, SCENES, setDomain, type CameraState, type SimParams, type Vec3 } from "./params";
 import blitCode from "./shaders/blit.wgsl?raw";
 import { createRenderLayouts, type FluidSimulation } from "./simulation";
 import { UniformGridSimulation } from "./uniformgrid";
@@ -20,7 +20,7 @@ const settings = {
 };
 
 const params: SimParams = defaultParams();
-params.enableAdditionalSolids = true;
+applySceneDefaults(params, SCENES[settings.scene]);
 params.shadowSamples = 32;
 
 // ------------------------------------------------------------------ camera
@@ -30,7 +30,7 @@ const camera = { target: [0, 0, 0] as Vec3, distance: 1, yaw: 0, pitch: 0 };
 /** Frames the scene's domain like loadScene in main.cpp. */
 function resetCamera() {
   const scene = SCENES[settings.scene];
-  const domain = scene.shape(1).map((s) => s * 10000) as Vec3; // meters
+  const domain = scene.shape.map((s) => s * 10000) as Vec3; // meters
   camera.target = [domain[0] / 2, domain[1] / 2, domain[2] / 2];
   camera.distance = (scene.camera.zoom * Math.max(domain[0], domain[1])) / Math.sin((50 * Math.PI) / 180);
   camera.yaw = scene.camera.yaw;
@@ -212,11 +212,7 @@ async function main() {
   const selectScene = (id: number) => {
     settings.scene = id;
     sceneSelect.value = String(id);
-    const scene = SCENES[id];
-    params.enableAdditionalSolids = scene.solids;
-    params.velocityEmissionRate = scene.emissionVelocity;
-    params.dt = scene.weather?.dt ?? 3;
-    if (scene.weather) params.windX = scene.weather.wind[0];
+    applySceneDefaults(params, SCENES[id]);
     syncGridType();
     syncSolids();
     syncEmission();

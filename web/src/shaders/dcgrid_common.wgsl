@@ -14,26 +14,11 @@ const BLOCK_MOVED: u32 = 1u;
 const BLOCK_REFINED: u32 = 2u;
 
 const NC: u32 = M * BV;
-// cellData: density [0, NC), velocity [NC, 4NC), fluidity [4NC, 5NC), temp [5NC, 8NC)
-// temp aliases: t_velocity [0, 3NC), t_density / divergence [0, NC), pressure [NC, 2NC), t_pressure [2NC, 3NC)
-const VEL: u32 = NC;
-const FLUID: u32 = 4u * NC;
-const TEMP: u32 = 5u * NC;
-const DIV: u32 = 5u * NC;
-const PRES: u32 = 6u * NC;
-const TPRES: u32 = 7u * NC;
-// links: parent [0, M), child [M, 9M), flags [9M, 10M)
-const CHILD: u32 = M;
-const FLAGS: u32 = 9u * M;
-// hash: keys [0, HT), values [HT, 2HT)
-const HT: u32 = 4u * M;
-// meta: blockLoads [0, 8), freeBlockIndices [8, 8 + M)
-const FREE: u32 = 8u;
-// scores: subblock [0, 8M), block [8M, 9M)
-const BLOCK_SCORES: u32 = 8u * M;
-// work: blocks to move [0, M), destination / refine subblocks [M, 9M), touched blocks [9M, 10M)
-const DEST: u32 = M;
-const TOUCHED: u32 = 9u * M;
+// Offsets into the storage buffers (DENSITY, VEL, FLUID, TEMP, DIV, PRES, TPRES, W0, CHILD, FLAGS,
+// HASH_VALUES, FREE, BLOCK_SCORES, DEST, TOUCHED, ...) are injected by the host from
+// dcgrid_layout.json, which also sizes the buffers.
+// Hash table size per level array: keys [0, HT), values [HT, 2HT)
+const HT: u32 = HASH_VALUES;
 
 @group(0) @binding(1) var<storage, read_write> cellData: array<f32>;
 @group(0) @binding(2) var<storage, read_write> apron: array<u32>;
@@ -107,8 +92,7 @@ fn localCellIndex(p: vec3i) -> u32 { return spread(p.x, 2u) + spread(p.y, 1u) + 
 // ---------------------------------------------------------------- weather scenes
 // Constant MIP2 (cells in a gx × gz mip pyramid) is injected.
 
-// Weather cell fields, after the 8 regular floats per cell
-const W0: u32 = 8u * NC;
+// Weather cell fields, W_FIELDS arrays of NC floats from W0 (see dcgrid_layout.json)
 const W_T: u32 = 0u; // potential temperature [K]
 const W_VAPOR: u32 = 1u;
 const W_CLOUD: u32 = 2u;

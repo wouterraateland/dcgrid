@@ -1,61 +1,23 @@
 // Port of dcgrid/fluid_simulation_dcgrid.cu
 import { createPipelines, Runner, storageLayoutEntries, wg1d } from "./gpu";
+import { bufferLayout, type BufferLayout, type BufferSpec } from "./layout";
 import { Criterion, PARAMS_SIZE, SCENES, type GridTables, type SimParams, type WeatherSettings } from "./params";
 import { LightVolume, pipelineLayoutFor, type FluidSimulation, type RenderLayouts } from "./simulation";
 import common from "./shaders/common.wgsl?raw";
 import dcgridAtomic from "./shaders/dcgrid_atomic.wgsl?raw";
 import dcgridCommon from "./shaders/dcgrid_common.wgsl?raw";
 import dcgrid from "./shaders/dcgrid.wgsl?raw";
+import layoutJson from "./shaders/dcgrid_layout.json";
 import raymarch from "./shaders/raymarch.wgsl?raw";
 import weatherCode from "./shaders/weather.wgsl?raw";
 import { buildSurface, mipmapCells2d, S_FIELDS } from "./weather";
 
 const BW = 4;
 const BV = 64;
-const AV = 216;
 const NOT_FOUND = 0xffffffff;
 const MAX_LEVELS = 8;
 
 const iDivUp = (a: number, b: number) => Math.ceil(a / b);
-
-const PLAIN_ENTRY_POINTS = [
-  "init_apron_indices",
-  "activate_level",
-  "refresh_apron_indices",
-  "advect_velocity",
-  "advect_density",
-  "calc_divergence",
-  "apply_pressure",
-  "jacobi",
-  "prolongate",
-  "accumulate",
-  "calc_subblock_scores",
-  "accumulate_subblock_scores",
-  "propagate_values",
-  "fill_hash",
-  "calc_vorticity",
-  // weather.wgsl
-  "apply_emission",
-  "apply_buoyancy",
-  "apply_vorticity",
-  "advect_quantities",
-  "calc_precipitation_transport",
-  "apply_precipitation_transport",
-  "apply_state_transitions",
-  "gather_slice",
-  "surface_advect",
-  "surface_flush",
-  "surface_diffuse",
-  "surface_state",
-  "surface_mip",
-  "render",
-  "light_density",
-  "light_volume",
-  "block_extinction",
-  "block_extinction_apron",
-  "block_extinction_up",
-];
-const ATOMIC_ENTRY_POINTS = ["refine_subblocks", "refill_hash_table", "move_blocks"];
 
 /**
  * Indices in [start, start + count) whose score passes `valid`, the best `k` of them in order
@@ -136,6 +98,8 @@ export class DCGridSimulation implements FluidSimulation {
   private blockLoads: number[] = [];
   private moveLimit: number[] = [];
   private size: [number, number, number];
+  /** Offsets and sizes in the storage buffers (dcgrid_layout.json), in 4-byte words. */
+  private L: BufferLayout;
 
   private cellData: GPUBuffer;
   private apron: GPUBuffer;
@@ -211,25 +175,25 @@ export class DCGridSimulation implements FluidSimulation {
     };
 
     const M = this.M;
-    const storage = (label: string, words: number) =>
+    this.paramsBuffer = device.createBuffer({ size: PARAMS_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.weather = SCENES[params.scene].weather;
+    this.mip2 = mipmapCells2d(params.gx, params.gz);
+    const L = (this.L = bufferLayout(layoutJson as Record<string, BufferSpec>, { M, NC: M * BV }, !!this.weather));
+    const storage = (label: string, words = L.words(label)) =>
       device.createBuffer({
         label,
         size: 4 * words,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
       });
-    this.paramsBuffer = device.createBuffer({ size: PARAMS_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.weather = SCENES[params.scene].weather;
-    this.mip2 = mipmapCells2d(params.gx, params.gz);
-    // 8 floats per cell, plus 6 weather fields in weather scenes
-    this.cellData = storage("cellData", (this.weather ? 14 : 8) * M * BV);
+    this.cellData = storage("cellData");
     this.surface = storage("surface", this.weather ? S_FIELDS * this.mip2 : 4);
-    this.apron = storage("apron", M * AV);
-    this.blockPos = storage("blockPos", 4 * M);
-    this.links = storage("links", 10 * M);
-    this.hash = storage("hash", 8 * M);
-    this.meta = storage("meta", 8 + M);
-    this.scores = storage("scores", 9 * M);
-    this.work = storage("work", 10 * M);
+    this.apron = storage("apron");
+    this.blockPos = storage("blockPos");
+    this.links = storage("links");
+    this.hash = storage("hash");
+    this.meta = storage("meta");
+    this.scores = storage("scores");
+    this.work = storage("work");
   }
 
   static async create(device: GPUDevice, params: SimParams, maxNumBlocks: number, layouts: RenderLayouts) {
@@ -242,10 +206,10 @@ export class DCGridSimulation implements FluidSimulation {
     const layout = this.device.createBindGroupLayout({ entries: storageLayoutEntries([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) });
     const pipelineLayout = pipelineLayoutFor(this.device, layout, this.runner.argsLayout, layouts);
     this.light = new LightVolume(this.device, layouts, [this.params.gx, this.params.gy, this.params.gz]);
-    const prefix = `const M: u32 = ${this.M}u;\nconst MIP2: u32 = ${this.mip2}u;\n${common}\n${dcgridCommon}\n`;
+    const prefix = `const M: u32 = ${this.M}u;\nconst MIP2: u32 = ${this.mip2}u;\n${this.L.wgsl()}${common}\n${dcgridCommon}\n`;
     const [plain, atomic] = await Promise.all([
-      createPipelines(this.device, `${prefix}${dcgrid}\n${weatherCode}\n${raymarch}`, pipelineLayout, PLAIN_ENTRY_POINTS, "dcgrid"),
-      createPipelines(this.device, `${prefix}${dcgridAtomic}`, pipelineLayout, ATOMIC_ENTRY_POINTS, "dcgrid_atomic"),
+      createPipelines(this.device, `${prefix}${dcgrid}\n${weatherCode}\n${raymarch}`, pipelineLayout, "dcgrid"),
+      createPipelines(this.device, `${prefix}${dcgridAtomic}`, pipelineLayout, "dcgrid_atomic"),
     ]);
     this.pipelines = { ...plain, ...atomic };
     const buffers = [this.paramsBuffer, this.cellData, this.apron, this.blockPos, this.links, this.hash, this.meta, this.scores, this.work, this.surface];
@@ -266,26 +230,27 @@ export class DCGridSimulation implements FluidSimulation {
     this.pending = null;
     this.phase = "move";
     const M = this.M;
+    const L = this.L;
     const q = this.device.queue;
-    q.writeBuffer(this.hash, 0, new Uint32Array(8 * M).fill(0xffffffff));
-    const pos = new Int32Array(4 * M);
+    q.writeBuffer(this.hash, 0, new Uint32Array(L.words("hash")).fill(0xffffffff));
+    const pos = new Int32Array(L.words("blockPos"));
     for (let i = 0; i < M; i++) pos[4 * i + 3] = 255;
     q.writeBuffer(this.blockPos, 0, pos);
-    const links = new Uint32Array(10 * M).fill(NOT_FOUND);
-    links.fill(0, 9 * M); // flags
+    const links = new Uint32Array(L.words("links")).fill(NOT_FOUND);
+    links.fill(0, L.offset("FLAGS"), L.offset("FLAGS") + L.size("FLAGS"));
     q.writeBuffer(this.links, 0, links);
 
     this.blockLoads = this.maxNumBlocksLevel.map((max, l) => (max === this.fullBlocksLevel[l] ? max : 0));
     this.moveLimit = new Array(this.levels).fill(0);
-    const meta = new Uint32Array(8 + M);
-    this.blockLoads.forEach((n, l) => (meta[l] = n));
-    for (let i = 0; i < M; i++) meta[8 + i] = i;
+    const meta = new Uint32Array(L.words("meta"));
+    this.blockLoads.forEach((n, l) => (meta[L.offset("LOADS") + l] = n));
+    for (let i = 0; i < M; i++) meta[L.offset("FREE") + i] = i;
     q.writeBuffer(this.meta, 0, meta);
 
     this.runner.clear(this.cellData);
     this.runner.clear(this.apron);
     if (this.weather)
-      q.writeBuffer(this.surface, 0, buildSurface(this.weather, this.params.gx, this.params.gz, this.params.gz));
+      q.writeBuffer(this.surface, 0, buildSurface(this.weather, this.params.gx, this.params.gz, this.params.d));
     this.runner.submit();
     await this.init();
   }
@@ -314,34 +279,33 @@ export class DCGridSimulation implements FluidSimulation {
 
   private advectVelocity() {
     this.run("advect_velocity", this.M);
-    const NC = this.M * BV;
-    this.runner.copy(this.cellData, 5 * NC * 4, this.cellData_tmp(), 0, 12 * NC);
-    this.runner.copy(this.cellData_tmp(), 0, this.cellData, NC * 4, 12 * NC);
+    this.copyFromTemp(this.L.offset("VEL"), this.L.size("VEL"));
     this.accumulate("velocity");
   }
 
   private advectDensity() {
     this.run("advect_density", this.M);
-    const NC = this.M * BV;
-    this.runner.copy(this.cellData, 5 * NC * 4, this.cellData_tmp(), 0, 4 * NC);
-    this.runner.copy(this.cellData_tmp(), 0, this.cellData, 0, 4 * NC);
-    this.accumulate(0);
+    this.copyFromTemp(this.L.offset("DENSITY"), this.L.size("DENSITY"));
+    this.accumulate(this.L.offset("DENSITY"));
   }
 
-  // copyBufferToBuffer cannot copy within one buffer, so stage through a scratch buffer
-  private scratch: GPUBuffer | null = null;
-  private cellData_tmp() {
+  /** Copies `words` from the start of the temporaries (TEMP) to `offset` in cellData. */
+  private copyFromTemp(offset: number, words: number) {
+    // copyBufferToBuffer cannot copy within one buffer, so stage through a scratch buffer
     if (!this.scratch)
       this.scratch = this.device.createBuffer({
-        size: 12 * this.M * BV,
+        size: 4 * this.L.size("TEMP"),
         usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
       });
-    return this.scratch;
+    this.runner.copy(this.cellData, 4 * this.L.offset("TEMP"), this.scratch, 0, 4 * words);
+    this.runner.copy(this.scratch, 0, this.cellData, 4 * offset, 4 * words);
   }
+
+  private scratch: GPUBuffer | null = null;
 
   private project() {
     this.run("calc_divergence", this.M);
-    this.accumulate(5 * this.M * BV); // divergence
+    this.accumulate(this.L.offset("DIV"));
     const top = this.levels - 1;
     for (let i = 0; i < 5; i++) {
       this.run("jacobi", this.maxNumBlocksLevel[top], [top, 0]);
@@ -373,25 +337,32 @@ export class DCGridSimulation implements FluidSimulation {
     if (this.criterion() === Criterion.Vorticity) this.run("calc_vorticity", M);
     this.run("calc_subblock_scores", iDivUp(8 * M, 64));
     this.run("accumulate_subblock_scores", iDivUp(M, 64));
-    const staging = this.device.createBuffer({ size: 4 * (9 * M + 8), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    this.runner.copy(this.scores, 0, staging, 0, 4 * 9 * M);
-    this.runner.copy(this.meta, 0, staging, 4 * 9 * M, 32);
+    const L = this.L;
+    const scoreWords = L.words("scores");
+    const staging = this.device.createBuffer({
+      size: 4 * (scoreWords + L.size("LOADS")),
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    this.runner.copy(this.scores, 0, staging, 0, 4 * scoreWords);
+    this.runner.copy(this.meta, 4 * L.offset("LOADS"), staging, 4 * scoreWords, 4 * L.size("LOADS"));
     return { generation: this.generation, staging, result: null, done: null };
   }
 
   /** Starts mapping the staging buffer; call after the request was submitted. */
   private startRead(p: PendingScores) {
-    const M = this.M;
     p.done = p.staging
       .mapAsync(GPUMapMode.READ)
       .then(() => {
         if (p.generation === this.generation) {
           const data = p.staging.getMappedRange();
-          const scores = new Float32Array(data.slice(0, 4 * 9 * M));
-          const loads = new Uint32Array(data.slice(4 * 9 * M, 4 * 9 * M + 32));
+          const L = this.L;
+          const scoreWords = L.words("scores");
+          const scores = new Float32Array(data.slice(0, 4 * scoreWords));
+          const loads = new Uint32Array(data.slice(4 * scoreWords, 4 * (scoreWords + L.size("LOADS"))));
+          const region = (name: string) => scores.subarray(L.offset(name), L.offset(name) + L.size(name));
           p.result = {
-            subblockScores: scores.subarray(0, 8 * M),
-            blockScores: scores.subarray(8 * M, 9 * M),
+            subblockScores: region("SUBBLOCK_SCORES"),
+            blockScores: region("BLOCK_SCORES"),
             loads: Array.from(loads.slice(0, this.levels)),
           };
         }
@@ -408,7 +379,7 @@ export class DCGridSimulation implements FluidSimulation {
   /** Records the topology update for a score snapshot; returns the number of touched blocks. */
   private applyScores(phase: Phase, scores: ScoreSnapshot) {
     this.blockLoads = scores.loads;
-    this.runner.clear(this.links, 4 * 9 * this.M, 4 * this.M); // block flags
+    this.runner.clear(this.links, 4 * this.L.offset("FLAGS"), 4 * this.L.size("FLAGS"));
     let touched: number;
     if (phase === "move") {
       touched = this.moveBlocks(scores);
@@ -450,7 +421,6 @@ export class DCGridSimulation implements FluidSimulation {
   }
 
   private moveBlocks({ subblockScores, blockScores }: ScoreSnapshot): number {
-    const M = this.M;
     const moveList: number[] = [];
     const destList: number[] = [];
     for (let level = 0; level < this.levels - 1; level++) {
@@ -485,9 +455,10 @@ export class DCGridSimulation implements FluidSimulation {
 
     if (moveList.length > 0) {
       const q = this.device.queue;
-      q.writeBuffer(this.work, 0, new Uint32Array(moveList));
-      q.writeBuffer(this.work, 4 * M, new Uint32Array(destList));
-      q.writeBuffer(this.work, 4 * 9 * M, new Uint32Array(moveList));
+      const L = this.L;
+      q.writeBuffer(this.work, 4 * L.offset("MOVE"), new Uint32Array(moveList));
+      q.writeBuffer(this.work, 4 * L.offset("DEST"), new Uint32Array(destList));
+      q.writeBuffer(this.work, 4 * L.offset("TOUCHED"), new Uint32Array(moveList));
       this.run("move_blocks", iDivUp(moveList.length, 64), [moveList.length]);
     }
     return moveList.length;
@@ -511,7 +482,7 @@ export class DCGridSimulation implements FluidSimulation {
     }
 
     if (toRefine.length > 0) {
-      this.device.queue.writeBuffer(this.work, 4 * this.M, new Uint32Array(toRefine));
+      this.device.queue.writeBuffer(this.work, 4 * this.L.offset("DEST"), new Uint32Array(toRefine));
       this.run("refine_subblocks", iDivUp(toRefine.length, 64), [toRefine.length, 0]);
     }
     return toRefine.length;
@@ -542,7 +513,7 @@ export class DCGridSimulation implements FluidSimulation {
   private weatherStep() {
     const M = this.M;
     const NC = M * BV;
-    const W0 = 8 * NC;
+    const W0 = this.L.offset("W0");
     this.run("apply_emission", M);
     this.advectVelocity();
     this.run("apply_buoyancy", M);
@@ -560,8 +531,7 @@ export class DCGridSimulation implements FluidSimulation {
       [3, 2],
     ]) {
       this.run("advect_quantities", M, [first, count]);
-      this.runner.copy(this.cellData, 5 * NC * 4, this.cellData_tmp(), 0, 4 * count * NC);
-      this.runner.copy(this.cellData_tmp(), 0, this.cellData, (W0 + first * NC) * 4, 4 * count * NC);
+      this.copyFromTemp(W0 + first * NC, count * NC);
     }
     for (let f = 0; f < 5; f++) this.accumulate(W0 + f * NC);
 

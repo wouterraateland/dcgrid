@@ -50,7 +50,7 @@ fn rayDomainIntersections(o: vec3f, dirInv: vec3f) -> vec2f {
 fn lightmarchChannel(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f, withFluid: bool) -> f32 {
   var lightTransport = 1.0;
 
-  if (params.renderSolids != 0u && (params.additionalSolids != 0u || isWeather())) {
+  if (params.renderSolids != 0u && (params.additionalSolids != 0u || params.geometry == GEOMETRY_TERRAIN)) {
     var dScene = 0.0;
     for (var i = 0; i < 100; i++) {
       let sdf = sceneSDF(origin + sunDir * dScene);
@@ -143,7 +143,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   }
 
   // Scene
-  if (params.renderSolids != 0u && (params.additionalSolids != 0u || isWeather())) {
+  if (params.renderSolids != 0u && (params.additionalSolids != 0u || params.geometry == GEOMETRY_TERRAIN)) {
     var sdf = FLT_MAX;
     var dScene = 0.0;
     for (var i = 0; i < 100; i++) {
@@ -206,7 +206,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   var pos = origin + dir * dSolid;
   let backgroundAlpha = densityToAlpha(1e-6, dSolid);
 
-  if (renderable == R_SCENE && isWeather()) {
+  if (renderable == R_SCENE && params.geometry == GEOMETRY_TERRAIN) {
     var light = params.sunColor.rgb * max(0.0, dot(terrainNormal(pos), sunDir));
     if (params.renderShadows != 0u) { light *= lightmarchSurface(pos, sunDir, sunDirInv); }
     light = params.ambientColor.rgb + (1.0 - params.ambient) * light;
@@ -221,7 +221,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
     }
     illumination = params.ambient + illumination * ambientInv;
     var sceneColor = params.sceneColor.rgb;
-    if (params.scene == SCENE_HILLS) {
+    if (params.geometry == GEOMETRY_HILLS) {
       // Grassy slopes, rocky tops
       let t = clamp(pos.y / (.45 * f32(params.gy)), 0.0, 1.0);
       sceneColor = mix(vec3f(.42, .55, .3), params.floorColor.rgb, t);

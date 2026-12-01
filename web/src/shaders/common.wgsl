@@ -1,5 +1,7 @@
 // Port of sim_params.h, sim_utils.cu, sdf.cuh, colors.cuh and grid_math.cuh.
 
+// The hosts compute this struct's layout from the source below and pack it by field name
+// (packParams in params.ts / params.cpp), so fields can be added or reordered here freely.
 struct Params {
   gx: i32, gy: i32, gz: i32, dt: f32,
   dx: f32, rdx: f32, velocityEmission: f32, densityEmission: f32,
@@ -8,31 +10,42 @@ struct Params {
   backgroundColor: vec4f, floorColor: vec4f, smokeColor: vec4f, sceneColor: vec4f,
   eye: vec4f, right: vec4f, up: vec4f, forward: vec4f, sunDir: vec4f,
   resolution: vec2u, fovScale: f32, shadowSamples: u32,
-  maxNumBlocks: u32, levels: u32, sparseLevels: u32, scene: u32,
+  // Grid tables (DCGrid only)
+  maxNumBlocks: u32, levels: u32, sparseLevels: u32,
   levelOffsets: array<vec4u, 2>,
   maxNumBlocksLevel: array<vec4u, 2>,
   fullBlocksLevel: array<vec4u, 2>,
   hashTableSize: array<vec4u, 2>,
   hashTableOffset: array<vec4u, 2>,
+  // Scene features (GEOMETRY_*, BOUNDARY_*; weather: 0 or 1), from scenes.json
+  geometry: u32, boundary: u32, weather: u32, criterion: u32,
   // Static refinement focus (xyz as a fraction of the domain, w: radius without refinement / gx)
   focus: vec4f,
-  criterion: u32, pad1: u32, pad2: u32, pad3: u32,
-  // Weather scenes: (wind x, wind z, vorticity confinement, emit heat), (emit relative humidity, ...)
-  weather: vec4f,
-  weather2: vec4f,
+  // Weather scenes
+  wind: vec2f, vortConfinement: f32, emitHeat: f32,
+  emitRelativeHumidity: f32,
   sunColor: vec4f,
   ambientColor: vec4f,
 }
 
-const SCENE_SPHERE: u32 = 0u;
-const SCENE_OPEN: u32 = 1u;
-const SCENE_HILLS: u32 = 2u;
-const SCENE_WILDFIRE: u32 = 3u;
-const SCENE_MOUNTAIN: u32 = 4u;
+// Scene features. The hosts look these constants up by name for the "geometry" and "boundary" of
+// each scene in scenes.json, so a new value only needs a constant here and the code that uses it.
+// Solid obstacle in the domain
+const GEOMETRY_NONE: u32 = 0u;
+const GEOMETRY_SPHERE: u32 = 1u;
+const GEOMETRY_HILLS: u32 = 2u;
+// Terrain height map from the DCGrid surface buffer (weather scenes)
+const GEOMETRY_TERRAIN: u32 = 3u;
+// Inflow at the bottom center, no-slip elsewhere
+const BOUNDARY_INLET: u32 = 0u;
+// Wind and a smoke band entering at -x, outflow at +x
+const BOUNDARY_WIND_TUNNEL: u32 = 1u;
+// Wind through the sides, free-slip top and bottom (weather scenes)
+const BOUNDARY_ATMOSPHERE: u32 = 2u;
 
 // Weather scenes (ported from the weather code that DCGrid was stripped from) simulate temperature,
 // vapor, clouds, ash and rain over a terrain height map. They need the DCGrid surface buffer.
-fn isWeather() -> bool { return params.scene >= SCENE_WILDFIRE; }
+fn isWeather() -> bool { return params.weather != 0u; }
 
 const CRITERION_STATIC: u32 = 0u;
 const CRITERION_VORTICITY: u32 = 1u;
@@ -80,18 +93,18 @@ fn hillHeight(x: f32, z: f32) -> f32 {
 }
 
 fn sceneSDF(p: vec3f) -> f32 {
-  switch (params.scene) {
-    case SCENE_HILLS: {
+  switch (params.geometry) {
+    case GEOMETRY_HILLS: {
       // Terrain only covers the domain footprint; outside it sits just below the floor
       let outside = max(max(-p.x, p.x - f32(params.gx)), max(-p.z, p.z - f32(params.gz)));
       if (outside > 0.0) { return max(outside, p.y + 1.0); }
       // Conservative distance bound for the height field
       return (p.y - hillHeight(p.x, p.z)) * .6;
     }
-    case SCENE_OPEN: {
+    case GEOMETRY_NONE: {
       return 1e9;
     }
-    case SCENE_WILDFIRE, SCENE_MOUNTAIN: {
+    case GEOMETRY_TERRAIN: {
       // Height field inside the domain footprint, with vertical walls at its edges
       let outside = max(max(-p.x, p.x - f32(params.gx)), max(-p.z, p.z - f32(params.gz)));
       let edge = clamp(p.xz, vec2f(0.0), vec2f(f32(params.gx), f32(params.gz)) - .5);
@@ -105,7 +118,7 @@ fn sceneSDF(p: vec3f) -> f32 {
 }
 
 fn sceneNormal(p: vec3f) -> vec3f {
-  if (params.scene == SCENE_SPHERE) { return normalize(p - sphereCenter()); }
+  if (params.geometry == GEOMETRY_SPHERE) { return normalize(p - sphereCenter()); }
   let e = .5;
   return normalize(vec3f(
     sceneSDF(p + vec3f(e, 0.0, 0.0)) - sceneSDF(p - vec3f(e, 0.0, 0.0)),
@@ -114,7 +127,7 @@ fn sceneNormal(p: vec3f) -> vec3f {
 }
 
 fn getCellFluidity(x: i32, y: i32, z: i32, scale: i32) -> f32 {
-  if (isWeather()) { return 1.0 - terrainOverlap(x, y, z, scale); }
+  if (params.geometry == GEOMETRY_TERRAIN) { return 1.0 - terrainOverlap(x, y, z, scale); }
   if (params.additionalSolids == 0u) { return 1.0; }
   let d = sceneSDF((vec3f(f32(x), f32(y), f32(z)) + .5) * f32(scale));
   let sceneOverlap = clamp(.5 - d / (f32(scale) * 1.73205), 0.0, 1.0);
@@ -141,15 +154,15 @@ fn isWindSmoke(y: i32, z: i32, scale: i32) -> bool {
 
 // v is the value of the nearest cell inside the domain
 fn velocityBndCond(v: vec3f, x: i32, y: i32, z: i32, scale: i32) -> vec3f {
-  if (isWeather()) {
+  if (params.boundary == BOUNDARY_ATMOSPHERE) {
     // Sides: wind. Top and bottom: free-slip
     if (x < 0 || z < 0 || x * scale >= params.gx || z * scale >= params.gz) {
-      return vec3f(params.weather.x, v.y, params.weather.y);
+      return vec3f(params.wind.x, v.y, params.wind.y);
     }
     if (y < 0 || y * scale >= params.gy) { return vec3f(v.x, 0.0, v.z); }
     return v;
   }
-  if (params.scene == SCENE_HILLS) {
+  if (params.boundary == BOUNDARY_WIND_TUNNEL) {
     // Wind inflow at -x, outflow at +x, no-slip ground, free-slip top and sides
     if (x < 0) { return vec3f(params.velocityEmission, 0.0, 0.0); }
     if (y < 0) { return vec3f(0.0); }
@@ -166,7 +179,7 @@ fn velocityBndCond(v: vec3f, x: i32, y: i32, z: i32, scale: i32) -> vec3f {
 }
 
 fn densityBndCond(q: f32, x: i32, y: i32, z: i32, scale: i32) -> f32 {
-  if (params.scene == SCENE_HILLS) {
+  if (params.boundary == BOUNDARY_WIND_TUNNEL) {
     if (x < 0) { return select(0.0, params.densityEmission, isWindSmoke(y, z, scale)); }
     if (x * scale >= params.gx) { return q; }
     if (isOutside(x, y, z, scale)) { return 0.0; }

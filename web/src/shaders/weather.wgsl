@@ -42,10 +42,10 @@ const RAIN_TERMINAL_VELOCITY: f32 = 10.0;
 const RAIN_ALPHA_AUTOCONVERSION: f32 = .4;
 const RAIN_ALPHA_ACCRETION: f32 = .05;
 
-fn windVelocity() -> vec2f { return params.weather.xy; }
-fn vortConfinement() -> f32 { return params.weather.z; }
-fn emitHeat() -> f32 { return params.weather.w; }
-fn emitRelativeHumidity() -> f32 { return params.weather2.x; }
+fn windVelocity() -> vec2f { return params.wind; }
+fn vortConfinement() -> f32 { return params.vortConfinement; }
+fn emitHeat() -> f32 { return params.emitHeat; }
+fn emitRelativeHumidity() -> f32 { return params.emitRelativeHumidity; }
 
 fn calcXi(q: f32) -> f32 { return q / (q + 1.0); }
 fn calcXiAbs(q: f32) -> f32 { return q / (abs(q) + 1.0); }
@@ -192,7 +192,7 @@ fn advect_quantities(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups)
       if (field == W_T) { q = defaultTemperature(back.y * params.dx); }
     } else {
       for (var k = 0u; k < 8u; k++) {
-        q += quantityBndCond(wGet(field, s.i[k]), field, s.x0 + cornerOffset(k), s.scale) * s.w[k];
+        q += quantityBndCond(wGet(field, s.i[k]), field, s.x0.xyz + cornerOffset(k), s.scale) * s.w[k];
       }
     }
     cellData[TEMP + f * NC + c.cellIndex] = q;
