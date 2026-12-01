@@ -93,7 +93,7 @@ The window has the same scenes, settings and controls as the browser. Other mode
 ./tools/build/dcgrid --golden tests/golden  # compare preset renders with the reference images
 ```
 
-`-DDCGRID_WEBGPU=wgpu` builds on [wgpu-native](https://github.com/gfx-rs/wgpu-native) instead. It builds simulations faster, but its shader compiler makes renders up to 2× slower than Dawn on Apple M1. Only macOS has been tested.
+On Windows, Dawn's prebuilt libraries need a recent Visual Studio 2022 (CI uses the `windows-2025` image); older toolsets fail to link with unresolved `__std_*` symbols. `-DDCGRID_WEBGPU=wgpu` builds on [wgpu-native](https://github.com/gfx-rs/wgpu-native) instead. It builds simulations faster, but its shader compiler makes renders up to 2× slower than Dawn on Apple M1. Only macOS has been tested.
 
 ### Tests
 
