@@ -82,6 +82,7 @@ class CudaSimulation : public DCGridSimulation {
  public:
   CudaSimulation(int device, const DCGridDesc& desc) : desc_(desc) {
     if (desc.extensions & DCGRID_EXTENSION_WEATHER) throw Unsupported("The weather extension is WebGPU only");
+    if (desc.vorticityConfinement != 0) throw Unsupported("Vorticity confinement is WebGPU only");
     cudaCheck(cudaSetDevice(device), "Selecting the CUDA device");
     params_ = SimParams::defaultParams();
     params_.gx = int(desc.size[0]);
@@ -147,6 +148,7 @@ class CudaSimulation : public DCGridSimulation {
     d.pressureSmoothing = p.pressureSmoothing;
     d.pressureCoarseSmoothing = p.pressureCoarseSmoothing;
     d.densityDissipation = p.densityDissipation;
+    if (p.vorticityConfinement != 0) throw Unsupported("Vorticity confinement is WebGPU only");
     if (!(d.dt > 0)) throw std::invalid_argument("The time step must be positive");
     if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100)
       throw std::invalid_argument("At most 100 pressure iterations per level");

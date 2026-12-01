@@ -117,7 +117,6 @@ typedef struct DCGridWeather {
   uint32_t ignite;
   /** Wind through the sides in m/s (x, z). */
   float wind[2];
-  float vorticityConfinement;
   float emitHeat;
   float emitRelativeHumidity;
 } DCGridWeather;
@@ -150,6 +149,12 @@ typedef struct DCGridDesc {
   uint32_t pressureSmoothing, pressureCoarseSmoothing;
   /** Fraction of the density that fades per second (rate k: density decays as exp(-k t)). */
   float densityDissipation;
+  /**
+   * Vorticity confinement strength (0: off): adds back swirls that numerical diffusion smooths
+   * out, especially in coarse adaptive regions. Acceleration ε (N × ω) with ω the vorticity and N the
+   * direction towards stronger vorticity; ε is in m/s.
+   */
+  float vorticityConfinement;
 } DCGridDesc;
 
 /** Fills a description with defaults: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */
@@ -183,12 +188,12 @@ typedef struct DCGridStepParams {
   DCGridFace faces[6];
   /** Weather extension only. */
   float wind[2];
-  float vorticityConfinement;
   float emitHeat;
   float emitRelativeHumidity;
   /** As in DCGridDesc. */
   uint32_t pressureSmoothing, pressureCoarseSmoothing;
   float densityDissipation;
+  float vorticityConfinement;
 } DCGridStepParams;
 
 void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* params);

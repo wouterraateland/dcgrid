@@ -256,7 +256,7 @@ void FluidSimulation::setStepParams(const DCGridStepParams& p) {
   d.densityScale = p.densityScale;
   std::copy(p.faces, p.faces + 6, d.faces);
   std::copy(p.wind, p.wind + 2, d.weather.wind);
-  d.weather.vorticityConfinement = p.vorticityConfinement;
+  d.vorticityConfinement = p.vorticityConfinement;
   d.weather.emitHeat = p.emitHeat;
   d.weather.emitRelativeHumidity = p.emitRelativeHumidity;
   d.pressureSmoothing = p.pressureSmoothing;

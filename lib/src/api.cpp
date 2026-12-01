@@ -59,7 +59,7 @@ void dcgridDescDefaults(DCGridDesc* d) {
   d->densityScale = .002f;
   d->dt = 3;
   for (DCGridFace& f : d->faces) f = {DCGRID_FACE_NO_SLIP, {0, 0, 0}, 0};
-  d->weather = {DCGRID_TERRAIN_HILL, 0, {0, 0}, 0, 2, 1};
+  d->weather = {DCGRID_TERRAIN_HILL, 0, {0, 0}, 2, 1};
 }
 
 const char* dcgridGetLastError(void) { return lastError.c_str(); }
@@ -110,7 +110,7 @@ void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* p) {
   p->densityScale = d.densityScale;
   std::copy(d.faces, d.faces + 6, p->faces);
   std::copy(d.weather.wind, d.weather.wind + 2, p->wind);
-  p->vorticityConfinement = d.weather.vorticityConfinement;
+  p->vorticityConfinement = d.vorticityConfinement;
   p->emitHeat = d.weather.emitHeat;
   p->emitRelativeHumidity = d.weather.emitRelativeHumidity;
   p->pressureSmoothing = d.pressureSmoothing;

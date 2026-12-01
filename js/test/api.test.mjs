@@ -221,6 +221,11 @@ test("fades density and takes solver settings", async () => {
   sim.setStepParams({ pressureSmoothing: 3, pressureCoarseSmoothing: 8 });
   assert.equal(sim.getStepParams().pressureCoarseSmoothing, 8);
   assert.throws(() => sim.setStepParams({ densityDissipation: -1 }), (e) => e.code === "invalid_argument");
+  sim.setStepParams({ vorticityConfinement: 5 });
+  assert.equal(sim.getStepParams().vorticityConfinement, 5);
+  sim.step();
+  await sim.idle();
+  assert.equal(dcgrid.describeScene("Wildfire", 64).desc.vorticityConfinement, 10, "preset weather scenes keep their confinement");
   sim.destroy();
 });
 

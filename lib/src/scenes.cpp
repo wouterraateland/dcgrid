@@ -153,6 +153,7 @@ DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc
           for (int i = 0; i < 3; i++) d.faces[f].velocity[i] = face["velocity"][i];
         if (face.contains("density")) d.faces[f].density = face["density"];
       }
+    d.vorticityConfinement = s.value("vorticityConfinement", 0.f);
     if (s.contains("weather")) {
       const json& w = s["weather"];
       const std::string terrain = w.at("terrain");
@@ -162,7 +163,6 @@ DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc
       d.weather.ignite = w.at("ignite") ? 1 : 0;
       d.weather.wind[0] = w.at("wind")[0];
       d.weather.wind[1] = w.at("wind")[1];
-      d.weather.vorticityConfinement = w.at("vorticityConfinement");
       d.weather.emitHeat = w.at("emitHeat");
       d.weather.emitRelativeHumidity = w.at("emitRelativeHumidity");
     }

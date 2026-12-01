@@ -60,6 +60,7 @@ In weather scenes (`weather` in the description) the terrain joins the solids, a
 These settings go in the description and can change between steps with `sim.setStepParams`:
 
 - `densityDissipation`: the fraction of the density that fades per second (rate k: it decays as exp(-k t)).
+- `vorticityConfinement`: a strength in m/s (0: off) that adds back the swirls numerical diffusion smooths out, especially in coarse adaptive regions.
 - `pressureSmoothing` and `pressureCoarseSmoothing`: Jacobi iteration pairs of the pressure solver on each multigrid level and on the coarsest one. 0 is the grid's default (adaptive: 5 and 5; uniform: 1 and 2). More iterations leave less divergence (less volume loss) at more cost.
 
 ## Output

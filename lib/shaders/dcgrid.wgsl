@@ -533,6 +533,26 @@ fn calc_vorticity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   cellData[b + 2u] = w.z;
 }
 
+fn vorticityLength(i: u32) -> f32 {
+  let b = TEMP + 3u * i;
+  return length(vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]));
+}
+
+// Vorticity confinement (k_dcgrid_apply_vorticity); needs calc_vorticity first
+@compute @workgroup_size(64)
+fn apply_vorticity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  var grad = vec3f(
+    vorticityLength(neighbor(c, AA)) - vorticityLength(neighbor(c, -AA)),
+    vorticityLength(neighbor(c, AW)) - vorticityLength(neighbor(c, -AW)),
+    vorticityLength(neighbor(c, 1)) - vorticityLength(neighbor(c, -1)));
+  grad /= length(grad) + 1e-6;
+  let b = TEMP + 3u * c.cellIndex;
+  let w = vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);
+  setVelocity(c.cellIndex, velocityAt(c.cellIndex) + cross(grad, w) * params.vortConfinement * params.dt);
+}
+
 fn cellScore(cellIndex: u32) -> f32 {
   if (params.criterion == CRITERION_SMOKE) {
     if (isWeather()) {

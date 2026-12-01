@@ -415,9 +415,18 @@ void AdaptiveGrid::recordStep() {
     run("apply_sources", M_);
   }
   advectVelocity();
+  confineVorticity();
   adaptTopology();
   project();
   advectDensity();
+}
+
+void AdaptiveGrid::confineVorticity() {
+  if (!(desc_.vorticityConfinement > 0)) return;
+  ProfilePhase phase("vorticity confinement");
+  run("calc_vorticity", M_);
+  run("apply_vorticity", M_);
+  accumulate(std::nullopt);
 }
 
 /** Simulation::updateSimulation of the weather code (before smoke-only stripping). */
@@ -435,11 +444,7 @@ void AdaptiveGrid::weatherStep() {
   run("apply_emission", M);
   advectVelocity();
   run("apply_buoyancy", M);
-  if (desc_.weather.vorticityConfinement > 0) {
-    run("calc_vorticity", M);
-    run("apply_vorticity", M);
-    accumulate(std::nullopt);
-  }
+  confineVorticity();
   adaptTopology();
   project();
 

@@ -177,6 +177,53 @@ fn calc_divergence(@builtin(global_invocation_id) g: vec3u) {
      ff * vf.z + solidFlux(ff, x, y, z + 1, 1).z - fb * vb.z - solidFlux(fb, x, y, z - 1, 1).z);
 }
 
+// Neighbor indices of a cell (-x, +x, -y, +y, -z, +z), clamped to the domain
+fn neighbors(x: i32, y: i32, z: i32) -> array<u32, 6> {
+  let idx = idx3(x, y, z);
+  let sy = u32(params.gx);
+  let sz = u32(params.gx * params.gy);
+  return array<u32, 6>(select(idx, idx - 1u, x > 0), select(idx, idx + 1u, x < params.gx - 1),
+    select(idx, idx - sy, y > 0), select(idx, idx + sy, y < params.gy - 1),
+    select(idx, idx - sz, z > 0), select(idx, idx + sz, z < params.gz - 1));
+}
+
+fn tempVector(i: u32) -> vec3f { return vec3f(temp[3u * i], temp[3u * i + 1u], temp[3u * i + 2u]); }
+
+// Vorticity (curl of the fluid velocity) into the temporary buffer
+@compute @workgroup_size(8, 8, 4)
+fn calc_vorticity(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let n = neighbors(p.x, p.y, p.z);
+  let vl = fluidity[n[0]] * velocityAt(n[0]);
+  let vr = fluidity[n[1]] * velocityAt(n[1]);
+  let vd = fluidity[n[2]] * velocityAt(n[2]);
+  let vu = fluidity[n[3]] * velocityAt(n[3]);
+  let vb = fluidity[n[4]] * velocityAt(n[4]);
+  let vf = fluidity[n[5]] * velocityAt(n[5]);
+  let w = .5 * params.rdx * vec3f((vu.z - vd.z) - (vf.y - vb.y), (vf.x - vb.x) - (vr.z - vl.z), (vr.y - vl.y) - (vu.x - vd.x));
+  let idx = idx3(p.x, p.y, p.z);
+  temp[3u * idx] = w.x;
+  temp[3u * idx + 1u] = w.y;
+  temp[3u * idx + 2u] = w.z;
+}
+
+// Vorticity confinement; needs calc_vorticity first
+@compute @workgroup_size(8, 8, 4)
+fn apply_vorticity(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let n = neighbors(p.x, p.y, p.z);
+  var grad = vec3f(length(tempVector(n[1])) - length(tempVector(n[0])), length(tempVector(n[3])) - length(tempVector(n[2])),
+    length(tempVector(n[5])) - length(tempVector(n[4])));
+  grad /= length(grad) + 1e-6;
+  let idx = idx3(p.x, p.y, p.z);
+  let v = velocityAt(idx) + cross(grad, tempVector(idx)) * params.vortConfinement * params.dt;
+  velocity[3u * idx] = v.x;
+  velocity[3u * idx + 1u] = v.y;
+  velocity[3u * idx + 2u] = v.z;
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn restrict_divergence(@builtin(global_invocation_id) g: vec3u) {
   let level = args.a;

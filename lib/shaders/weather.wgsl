@@ -43,7 +43,6 @@ const RAIN_ALPHA_AUTOCONVERSION: f32 = .4;
 const RAIN_ALPHA_ACCRETION: f32 = .05;
 
 fn windVelocity() -> vec2f { return params.wind; }
-fn vortConfinement() -> f32 { return params.vortConfinement; }
 fn emitHeat() -> f32 { return params.emitHeat; }
 fn emitRelativeHumidity() -> f32 { return params.emitRelativeHumidity; }
 
@@ -141,26 +140,6 @@ fn apply_buoyancy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   var v = velocityAt(i);
   v.y += params.dt * calcBuoyancy(wGet(W_T, i), wGet(W_VAPOR, i), wGet(W_CLOUD, i), cellAltitude(c));
   setVelocity(i, v);
-}
-
-fn vorticityLength(i: u32) -> f32 {
-  let b = TEMP + 3u * i;
-  return length(vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]));
-}
-
-// k_dcgrid_apply_vorticity; needs calc_vorticity first
-@compute @workgroup_size(64)
-fn apply_vorticity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
-  let c = useCell(wid, nwg, lid);
-  if (!c.valid) { return; }
-  var grad = vec3f(
-    vorticityLength(neighbor(c, AA)) - vorticityLength(neighbor(c, -AA)),
-    vorticityLength(neighbor(c, AW)) - vorticityLength(neighbor(c, -AW)),
-    vorticityLength(neighbor(c, 1)) - vorticityLength(neighbor(c, -1)));
-  grad /= length(grad) + 1e-6;
-  let b = TEMP + 3u * c.cellIndex;
-  let w = vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);
-  setVelocity(c.cellIndex, velocityAt(c.cellIndex) + cross(grad, w) * vortConfinement() * params.dt);
 }
 
 fn quantityBndCond(q: f32, field: u32, p: vec3i, scale: i32) -> f32 {

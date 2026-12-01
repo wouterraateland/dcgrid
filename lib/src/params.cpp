@@ -33,6 +33,8 @@ void validateDesc(const DCGridDesc& d) {
       fail("Wind faces need the weather extension");
   }
   if (!(d.densityDissipation >= 0) || !std::isfinite(d.densityDissipation)) fail("Dissipation is zero or positive");
+  if (!(d.vorticityConfinement >= 0) || !std::isfinite(d.vorticityConfinement))
+    fail("Vorticity confinement is zero or positive");
   if (d.pressureSmoothing > 100 || d.pressureCoarseSmoothing > 100) fail("At most 100 pressure iterations per level");
   if (d.extensions & ~uint32_t(DCGRID_EXTENSION_WEATHER)) fail("Unknown extension");
   if ((d.extensions & DCGRID_EXTENSION_WEATHER) && d.grid != DCGRID_GRID_ADAPTIVE)
@@ -86,7 +88,7 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"criterion", uint32_t(d.criterion)},
       {"focus", std::array<float, 4>{d.focus[0], d.focus[1], d.focus[2], d.focus[3]}},
       {"wind", std::array<float, 2>{d.weather.wind[0], d.weather.wind[1]}},
-      {"vortConfinement", d.weather.vorticityConfinement},
+      {"vortConfinement", d.vorticityConfinement},
       {"emitHeat", d.weather.emitHeat},
       {"emitRelativeHumidity", d.weather.emitRelativeHumidity},
       {"sunColor", vec3(r.sunColor)},

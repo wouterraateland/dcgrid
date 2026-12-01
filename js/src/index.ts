@@ -45,7 +45,6 @@ export interface Weather {
   ignite: boolean;
   /** Wind through the sides in m/s (x, z). */
   wind: [number, number];
-  vorticityConfinement: number;
   emitHeat: number;
   emitRelativeHumidity: number;
 }
@@ -76,6 +75,11 @@ export interface SimulationDesc {
   pressureCoarseSmoothing?: number;
   /** Fraction of the density that fades per second (rate k: density decays as exp(-k t)). */
   densityDissipation?: number;
+  /**
+   * Vorticity confinement strength in m/s (0: off): adds back swirls that numerical diffusion
+   * smooths out, especially in coarse adaptive regions.
+   */
+  vorticityConfinement?: number;
 }
 
 /** Settings that may change between steps. */
@@ -87,12 +91,12 @@ export interface StepParams {
   faces: Record<FaceName, Required<Face>>;
   /** Weather extension only. */
   wind: [number, number];
-  vorticityConfinement: number;
   emitHeat: number;
   emitRelativeHumidity: number;
   pressureSmoothing: number;
   pressureCoarseSmoothing: number;
   densityDissipation: number;
+  vorticityConfinement: number;
 }
 
 /**

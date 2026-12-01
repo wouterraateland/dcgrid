@@ -702,6 +702,60 @@ void testDissipation(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+/** Mean vorticity magnitude (1/s per texel spacing) of a sampled velocity field of n³ texels. */
+double meanVorticity(const std::vector<float>& v, uint32_t n) {
+  auto at = [&](uint32_t x, uint32_t y, uint32_t z, int c) { return v[4 * ((size_t(z) * n + y) * n + x) + c]; };
+  double sum = 0;
+  for (uint32_t z = 1; z + 1 < n; z++)
+    for (uint32_t y = 1; y + 1 < n; y++)
+      for (uint32_t x = 1; x + 1 < n; x++) {
+        const double wx = (at(x, y + 1, z, 2) - at(x, y - 1, z, 2)) - (at(x, y, z + 1, 1) - at(x, y, z - 1, 1));
+        const double wy = (at(x, y, z + 1, 0) - at(x, y, z - 1, 0)) - (at(x + 1, y, z, 2) - at(x - 1, y, z, 2));
+        const double wz = (at(x + 1, y, z, 1) - at(x - 1, y, z, 1)) - (at(x, y + 1, z, 0) - at(x, y - 1, z, 0));
+        sum += .5 * std::sqrt(wx * wx + wy * wy + wz * wz);
+      }
+  return sum / std::pow(double(n - 2), 3);
+}
+
+void testVorticityConfinement(const Device& gpu, DCGridGrid grid) {
+  std::printf("Vorticity confinement (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  // Wind past a ball
+  DCGridSimulation* sim = smallSim(gpu, grid, 64, [](DCGridDesc& d) {
+    d.faces[DCGRID_FACE_NEGATIVE_X] = {DCGRID_FACE_INFLOW, {20, 0, 0}, 0};
+    d.faces[DCGRID_FACE_POSITIVE_X] = {DCGRID_FACE_OUTFLOW, {0, 0, 0}, 0};
+  });
+  const uint32_t sn = 16, n = 32;
+  std::vector<float> sdf(size_t(sn) * sn * sn);
+  for (uint32_t z = 0; z < sn; z++)
+    for (uint32_t y = 0; y < sn; y++)
+      for (uint32_t x = 0; x < sn; x++) {
+        const float dx = float(x) / (sn - 1) - .5f, dy = float(y) / (sn - 1) - .5f, dz = float(z) / (sn - 1) - .5f;
+        sdf[(size_t(z) * sn + y) * sn + x] = (std::sqrt(dx * dx + dy * dy + dz * dz) - .15f) * 6400;
+      }
+  DCGridHostVolume solid{{sn, sn, sn}, 1, sdf.data()};
+  check(dcgridSetSolids(sim, &solid));
+  Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
+  auto vorticityWith = [&](float strength) {
+    DCGridStepParams p;
+    dcgridGetStepParams(sim, &p);
+    p.vorticityConfinement = strength;
+    check(dcgridSetStepParams(sim, &p));
+    check(dcgridReset(sim));
+    waitReady(gpu, sim);
+    steps(gpu, sim, 15);
+    return meanVorticity(sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4), n);
+  };
+  const double off = vorticityWith(0), on = vorticityWith(20), again = vorticityWith(0);
+  expect(std::isfinite(on) && on > off * 1.1,
+         "confinement strengthens the swirls (" + std::to_string(off) + " without, " + std::to_string(on) + " with)");
+  expect(again == off, "strength 0 reproduces the run without confinement");
+  DCGridStepParams p;
+  dcgridGetStepParams(sim, &p);
+  p.vorticityConfinement = -1;
+  expect(dcgridSetStepParams(sim, &p) == DCGRID_ERROR_INVALID_ARGUMENT, "negative confinement is rejected");
+  dcgridDestroy(sim);
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -743,6 +797,8 @@ int runSelfTest() {
     testSolver(gpu, DCGRID_GRID_UNIFORM);
     testDissipation(gpu, DCGRID_GRID_ADAPTIVE);
     testDissipation(gpu, DCGRID_GRID_UNIFORM);
+    testVorticityConfinement(gpu, DCGRID_GRID_ADAPTIVE);
+    testVorticityConfinement(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
     testErrors(gpu);

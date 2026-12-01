@@ -50,10 +50,10 @@
       "terrain": "hill",
       "ignite": true,
       "wind": [2, 0],
-      "vorticityConfinement": 10,
       "emitHeat": 2,
       "emitRelativeHumidity": 0.1
     },
+    "vorticityConfinement": 10,
     "focus": [0.25, 0.15, 0.5, 0],
     "camera": { "yaw": 0.6, "pitch": 0.35, "zoom": 0.9 },
     "render": {
@@ -77,10 +77,10 @@
       "terrain": "mountain",
       "ignite": false,
       "wind": [5, 0],
-      "vorticityConfinement": 2,
       "emitHeat": 4,
       "emitRelativeHumidity": 0.7
     },
+    "vorticityConfinement": 2,
     "focus": [0.5, 0.2, 0.5, 0],
     "camera": { "yaw": 0.55, "pitch": 0.4, "zoom": 0.6 },
     "render": {

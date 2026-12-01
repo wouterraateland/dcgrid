@@ -46,6 +46,8 @@ class AdaptiveGrid : public FluidSimulation {
   void advectVelocity();
   void advectDensity();
   void project();
+  /** Vorticity confinement (when its strength is above zero). */
+  void confineVorticity();
   void weatherStep();
   void setTerrain(const DCGridTerrainMap* terrain) override;
   /** The initial surface buffer: the caller's terrain or the procedural one. */

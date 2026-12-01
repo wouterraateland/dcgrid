@@ -69,12 +69,12 @@ json descToJson(const DCGridDesc& d) {
             {"faces", facesToJson(d.faces)},
             {"pressureSmoothing", d.pressureSmoothing},
             {"pressureCoarseSmoothing", d.pressureCoarseSmoothing},
-            {"densityDissipation", d.densityDissipation}};
+            {"densityDissipation", d.densityDissipation},
+            {"vorticityConfinement", d.vorticityConfinement}};
   if (d.extensions & DCGRID_EXTENSION_WEATHER)
     j["weather"] = {{"terrain", d.weather.terrain == DCGRID_TERRAIN_HILL ? "hill" : "mountain"},
                     {"ignite", d.weather.ignite != 0},
                     {"wind", array(d.weather.wind)},
-                    {"vorticityConfinement", d.weather.vorticityConfinement},
                     {"emitHeat", d.weather.emitHeat},
                     {"emitRelativeHumidity", d.weather.emitRelativeHumidity}};
   return j;
@@ -96,13 +96,13 @@ DCGridDesc descFromJson(const json& j) {
   if (j.contains("pressureSmoothing")) d.pressureSmoothing = j["pressureSmoothing"];
   if (j.contains("pressureCoarseSmoothing")) d.pressureCoarseSmoothing = j["pressureCoarseSmoothing"];
   if (j.contains("densityDissipation")) d.densityDissipation = j["densityDissipation"];
+  if (j.contains("vorticityConfinement")) d.vorticityConfinement = j["vorticityConfinement"];
   if (j.contains("weather") && !j["weather"].is_null()) {
     const json& w = j["weather"];
     d.extensions |= DCGRID_EXTENSION_WEATHER;
     if (w.contains("terrain")) d.weather.terrain = w["terrain"] == "mountain" ? DCGRID_TERRAIN_MOUNTAIN : DCGRID_TERRAIN_HILL;
     if (w.contains("ignite")) d.weather.ignite = w["ignite"].get<bool>() ? 1 : 0;
     readArray(w, "wind", d.weather.wind);
-    if (w.contains("vorticityConfinement")) d.weather.vorticityConfinement = w["vorticityConfinement"];
     if (w.contains("emitHeat")) d.weather.emitHeat = w["emitHeat"];
     if (w.contains("emitRelativeHumidity")) d.weather.emitRelativeHumidity = w["emitRelativeHumidity"];
   }
