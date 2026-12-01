@@ -83,7 +83,7 @@
 inline __device__ uint32_t bitSpread3(uint32_t data) {
   uint32_t res = 0;
 
-  for (uint32_t mask = 0x00000001Ui32; mask; mask <<= 3, data <<= 2)
+  for (uint32_t mask = 0x00000001u; mask; mask <<= 3, data <<= 2)
     res |= data & mask;
 
   return res;
@@ -115,7 +115,7 @@ inline __device__ size_t insertBlock(DCGrid *grid, const int3 &position,
 
     if (prev == DCGrid::hashEmpty) {
       // Create new block
-      const size_t allocatedBlocks = atomicAdd(&grid->blockLoads[level], 1);
+      const size_t allocatedBlocks = atomicAdd64(&grid->blockLoads[level], size_t(1));
       // No space left
       if (allocatedBlocks >= grid->maxNumBlocksLevel[level]) {
         atomicSubSize_t(&grid->blockLoads[level], 1);

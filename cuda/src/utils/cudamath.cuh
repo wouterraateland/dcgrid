@@ -298,12 +298,26 @@ __device__ __forceinline__ float atomicMaxFloat(float *addr, float value) {
   return old;
 }
 
+// 64-bit atomics on size_t and uint64_t. CUDA only provides them for unsigned long long, which is
+// what size_t and uint64_t are on Windows but not on Linux (unsigned long).
+template <typename T>
+__device__ __forceinline__ T atomicCAS64(T *address, T compare, T val) {
+  static_assert(sizeof(T) == sizeof(unsigned long long), "64-bit type expected");
+  return (T)atomicCAS((unsigned long long *)address, (unsigned long long)compare, (unsigned long long)val);
+}
+
+template <typename T>
+__device__ __forceinline__ T atomicAdd64(T *address, T val) {
+  static_assert(sizeof(T) == sizeof(unsigned long long), "64-bit type expected");
+  return (T)atomicAdd((unsigned long long *)address, (unsigned long long)val);
+}
+
 // Polyfill atomic sub for other types
 __device__ __forceinline__ size_t atomicSubSize_t(size_t *address, size_t val) {
   size_t old = *address, assumed;
   do {
     assumed = old;
-    old = atomicCAS(address, assumed, assumed - val);
+    old = atomicCAS64(address, assumed, assumed - val);
   } while (assumed != old);
   return old;
 }
@@ -313,7 +327,7 @@ __device__ __forceinline__ uint64_t atomicSubUint64_t(uint64_t *address,
   uint64_t old = *address, assumed;
   do {
     assumed = old;
-    old = atomicCAS(address, assumed, assumed - val);
+    old = atomicCAS64(address, assumed, assumed - val);
   } while (assumed != old);
   return old;
 }
