@@ -55,7 +55,17 @@ struct GroupEntry {
   uint32_t binding;
   WGPUTextureView view = nullptr;
   WGPUSampler sampler = nullptr;
+  WGPUBuffer buffer = nullptr;
+  uint64_t size = 0;
 };
+
+/** A view of a 2D texture's layers as an array (also with a single layer). */
+TextureView arrayView(const Texture& t) {
+  WGPUTextureViewDescriptor d = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+  d.dimension = WGPUTextureViewDimension_2DArray;
+  d.arrayLayerCount = t.extent.depthOrArrayLayers;
+  return TextureView(wgpuTextureCreateView(t.texture, &d));
+}
 
 BindGroup createGroup(const GpuContext& ctx, WGPUBindGroupLayout layout, const std::vector<GroupEntry>& entries) {
   std::vector<WGPUBindGroupEntry> e;
@@ -64,6 +74,8 @@ BindGroup createGroup(const GpuContext& ctx, WGPUBindGroupLayout layout, const s
     b.binding = g.binding;
     b.textureView = g.view;
     b.sampler = g.sampler;
+    b.buffer = g.buffer;
+    b.size = g.buffer ? g.size : 0;
     e.push_back(b);
   }
   WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
@@ -902,28 +914,64 @@ Renderer::Renderer(FluidSimulation& sim) : sim_(sim) {
                                      sampledTexture(1, WGPUTextureViewDimension_3D), filteringSampler(2),
                                      storageTexture(7, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_2D),
                                      sampledTexture(8, WGPUTextureViewDimension_2D, WGPUTextureSampleType_Depth),
-                                     storageTexture(9, WGPUTextureFormat_R32Float, WGPUTextureViewDimension_2D)});
+                                     storageTexture(9, WGPUTextureFormat_R32Float, WGPUTextureViewDimension_2D),
+                                     storageTexture(10, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_2DArray)});
   const WGPUExtent3D one = {1, 1, 1};
   noImage_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, one, WGPUTextureUsage_StorageBinding);
   noHdr_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA16Float, one, WGPUTextureUsage_StorageBinding);
   noDepth_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_Depth32Float, one, WGPUTextureUsage_TextureBinding);
   noDepthOut_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_R32Float, one, WGPUTextureUsage_StorageBinding);
+  noSlabs_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA16Float, one,
+                     WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding);
+  noSlabsView_ = arrayView(noSlabs_);
   lightLayout_ = createLayout(ctx, {storageTexture(3, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_3D),
-                                    sampledTexture(5, WGPUTextureViewDimension_3D), filteringSampler(6)});
+                                    sampledTexture(5, WGPUTextureViewDimension_3D), filteringSampler(6),
+                                    sampledTexture(16, WGPUTextureViewDimension_3D, WGPUTextureSampleType_UnfilterableFloat)});
+  // light_foreign reads other domains' density volumes, so it does without the scene (group 2) to
+  // stay within the sampled textures per stage
+  foreignLayout_ = createLayout(ctx, {storageTexture(11, WGPUTextureFormat_R32Float, WGPUTextureViewDimension_3D),
+                                      sampledTexture(12, WGPUTextureViewDimension_3D), sampledTexture(13, WGPUTextureViewDimension_3D),
+                                      sampledTexture(14, WGPUTextureViewDimension_3D), filteringSampler(15)});
+  emptyLayout_ = createLayout(ctx, {});
+  emptyGroup_ = createGroup(ctx, emptyLayout_, {});
+  foreignPipelineLayout_ = createPipelineLayout(ctx, {sim.groupLayout_, sim.runner_.argsLayout(), emptyLayout_, foreignLayout_});
+  {
+    std::vector<WGPUBindGroupLayoutEntry> entries;
+    WGPUBindGroupLayoutEntry u = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    u.binding = 0;
+    u.visibility = WGPUShaderStage_Compute;
+    u.buffer.type = WGPUBufferBindingType_Uniform;
+    entries.push_back(u);
+    for (uint32_t i = 1; i <= DCGRID_MAX_RENDER_LAYERS; i++)
+      entries.push_back(sampledTexture(i, WGPUTextureViewDimension_2DArray, WGPUTextureSampleType_UnfilterableFloat));
+    entries.push_back(storageTexture(5, WGPUTextureFormat_RGBA8Unorm, WGPUTextureViewDimension_2D));
+    entries.push_back(storageTexture(6, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_2D));
+    compositeLayout_ = createLayout(ctx, entries);
+  }
+  compositePipelineLayout_ = createPipelineLayout(ctx, {compositeLayout_, sim.runner_.argsLayout()});
+  compositeParams_ = Buffer(ctx, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, "composite");
+  {
+    WGPUPipelineLayout composite = compositePipelineLayout_;
+    compositeBuild_ = createComputePipelines(ctx, embeddedFile("composite.wgsl"), "composite",
+                                             [composite](const std::string&) { return composite; });
+  }
   densityLayout_ =
       createLayout(ctx, {storageTexture(4, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_3D)});
   WGPUPipelineLayout render = sim.layoutWithGroup3(renderLayout_);
   WGPUPipelineLayout light = sim.layoutWithGroup3(lightLayout_);
   WGPUPipelineLayout density = sim.layoutWithGroup3(densityLayout_);
+  WGPUPipelineLayout foreign = foreignPipelineLayout_;
   build_ = createComputePipelines(
       ctx, sim.gridSource() + embeddedFile("raymarch.wgsl"), "render",
       [=](const std::string& entry) -> WGPUPipelineLayout {
         if (entry == "light_volume") return light;
         if (entry == "light_density") return density;
+        if (entry == "light_foreign") return foreign;
         return render;
       },
       [](const std::string& entry) {
-        return entry == "render" || entry == "render_hdr" || entry == "light_volume" || entry == "light_density";
+        return entry == "render" || entry == "render_hdr" || entry == "render_slabs" || entry == "light_volume" ||
+               entry == "light_density" || entry == "light_foreign";
       });
 
   WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
@@ -951,14 +999,21 @@ void Renderer::resizeLight(uint32_t voxels) {
   const WGPUTextureUsage usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding;
   lightTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
   densityTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
-  lightGroup_ = createGroup(ctx, lightLayout_, {{3, lightTexture_.view}, {5, densityTexture_.view}, {6, nullptr, sampler_}});
+  foreignTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_R32Float, size, usage);
+  lightGroup_ = createGroup(ctx, lightLayout_,
+                            {{3, lightTexture_.view}, {5, densityTexture_.view}, {6, nullptr, sampler_}, {16, foreignTexture_.view}});
   densityGroup_ = createGroup(ctx, densityLayout_, {{4, densityTexture_.view}});
   invalidate();
 }
 
-bool Renderer::ready() const { return build_->done() && !build_->failed(); }
+bool Renderer::ready() const {
+  return build_->done() && !build_->failed() && compositeBuild_->done() && !compositeBuild_->failed();
+}
 
-std::string Renderer::error() const { return build_->done() ? build_->message() : std::string(); }
+std::string Renderer::error() const {
+  if (build_->done() && build_->failed()) return build_->message();
+  return compositeBuild_->done() ? compositeBuild_->message() : std::string();
+}
 
 bool Renderer::busy() { return !sim_.runner_.done(lastRender_); }
 
@@ -1033,6 +1088,39 @@ DCGridCamera domainCamera(const DCGridCamera& world, const DCGridRenderSettings&
 }
 }  // namespace
 
+void Renderer::prepare(const DCGridRenderSettings& settings) {
+  if (settings.lightResolution > 1024) throw std::invalid_argument("The light volume has at most 1024 voxels per axis");
+  const uint32_t voxels = settings.lightResolution ? settings.lightResolution : 128;
+  if (voxels != lightVoxels_) resizeLight(voxels);
+  if (settings.lightCount > DCGRID_MAX_LIGHTS) throw std::invalid_argument("At most 4 lights besides the sun");
+  for (uint32_t i = 0; i < settings.lightCount; i++)
+    if (settings.lights[i].type > DCGRID_LIGHT_SPOT) throw std::invalid_argument("Unknown light type");
+  if (settings.emissionField > 1 + sim_.desc_.scalarCount)
+    throw std::invalid_argument("The emission field is 0 (none), 1 (density) or 2 + an extra scalar field");
+  if (settings.smokeRampCount > 4 || settings.emissionRampCount > 4) throw std::invalid_argument("Ramps have at most 4 stops");
+}
+
+void Renderer::recordLightDensity() {
+  {
+    ProfilePhase phase("empty space");
+    sim_.prepareEmptySpace();
+  }
+  ProfilePhase phase("light volume");
+  auto [x, y, z] = lightSize_;
+  const std::array<uint32_t, 3> wg = {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4};
+  sim_.runner_.dispatch(build_->pipelines.at("light_density"), sim_.group_, wg, {x, y, z, lightFactor_},
+                        {sim_.sceneGroup_, densityGroup_}, "light_density");
+}
+
+void Renderer::recordLightVolume(bool foreign) {
+  ProfilePhase phase("light volume");
+  (void)foreign;
+  auto [x, y, z] = lightSize_;
+  const std::array<uint32_t, 3> wg = {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4};
+  sim_.runner_.dispatch(build_->pipelines.at("light_volume"), sim_.group_, wg, {x, y, z, lightFactor_},
+                        {sim_.sceneGroup_, lightGroup_}, "light_volume");
+}
+
 void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSettings& settings,
                       const DCGridRenderTargets& targets) {
   const DCGridCamera camera = domainCamera(worldCamera, settings);
@@ -1061,42 +1149,27 @@ void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSetting
     if (wgpuTextureGetWidth(targets.depthOut) != w || wgpuTextureGetHeight(targets.depthOut) != h)
       throw std::invalid_argument("The depth output needs the color target's size");
   }
-  if (settings.lightResolution > 1024) throw std::invalid_argument("The light volume has at most 1024 voxels per axis");
-  const uint32_t voxels = settings.lightResolution ? settings.lightResolution : 128;
-  if (voxels != lightVoxels_) resizeLight(voxels);
-  if (settings.lightCount > DCGRID_MAX_LIGHTS) throw std::invalid_argument("At most 4 lights besides the sun");
-  for (uint32_t i = 0; i < settings.lightCount; i++)
-    if (settings.lights[i].type > DCGRID_LIGHT_SPOT) throw std::invalid_argument("Unknown light type");
-  if (settings.emissionField > 1 + sim_.desc_.scalarCount)
-    throw std::invalid_argument("The emission field is 0 (none), 1 (density) or 2 + an extra scalar field");
-  if (settings.smokeRampCount > 4 || settings.emissionRampCount > 4) throw std::invalid_argument("Ramps have at most 4 stops");
+  prepare(settings);
   ViewState& view = sim_.view_;
   view.camera = camera;
   view.settings = domainLights(settings);
   view.hostDepth = targets.depth != nullptr;
   view.depthOutput = targets.depthOut != nullptr;
   view.resolution = {w, h};
+  view.slabCount = view.boxCount = view.foreignCount = 0;
   sim_.writeParams();
   auto& pipelines = build_->pipelines;
   Runner& runner = sim_.runner_;
   // The light volume depends on the simulation state, the sun and the render settings
   const bool sunMoved = std::memcmp(lightSun_.data(), camera.sunDirection, sizeof lightSun_) != 0;
   const bool settingsChanged = std::memcmp(&lightSettings_, &settings, sizeof settings) != 0;
-  if (lightVersion_ != sim_.version_ || sunMoved || settingsChanged) {
-    {
-      ProfilePhase phase("empty space");
-      sim_.prepareEmptySpace();
-    }
-    ProfilePhase phase("light volume");
+  if (lightVersion_ != sim_.version_ || sunMoved || settingsChanged || !multiKey_.empty()) {
+    multiKey_.clear();
     lightVersion_ = sim_.version_;
     std::memcpy(lightSun_.data(), camera.sunDirection, sizeof lightSun_);
     lightSettings_ = settings;
-    auto [x, y, z] = lightSize_;
-    const std::array<uint32_t, 3> wg = {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4};
-    runner.dispatch(pipelines.at("light_density"), sim_.group_, wg, {x, y, z, lightFactor_},
-                    {sim_.sceneGroup_, densityGroup_}, "light_density");
-    runner.dispatch(pipelines.at("light_volume"), sim_.group_, wg, {x, y, z, lightFactor_},
-                    {sim_.sceneGroup_, lightGroup_}, "light_volume");
+    recordLightDensity();
+    recordLightVolume(false);
   }
   // Created per render: cheap, and never refers to a texture the caller has since replaced
   TextureView out(wgpuTextureCreateView(target, nullptr));
@@ -1113,9 +1186,185 @@ void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSetting
                                  {2, nullptr, sampler_},
                                  {7, hdr ? out.get() : noHdr_.view},
                                  {8, targets.depth ? depthIn.get() : noDepth_.view},
-                                 {9, targets.depthOut ? depthOut.get() : noDepthOut_.view}});
+                                 {9, targets.depthOut ? depthOut.get() : noDepthOut_.view},
+                                 {10, noSlabsView_.get()}});
   ProfilePhase phase("raymarch");
   const char* entry = hdr ? "render_hdr" : "render";
   runner.dispatch(pipelines.at(entry), sim_.group_, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {sim_.sceneGroup_, group}, entry);
   lastRender_ = runner.submit();
+}
+
+// ------------------------------------------------------------------ several simulations in one image
+
+namespace {
+/** Where a domain lies: world = R (cells × dx) + position. */
+struct DomainFrame {
+  double R[3][3];
+  double p[3];
+  double dx;
+  double g[3];
+};
+
+DomainFrame domainFrame(const DCGridDesc& d, const DCGridRenderSettings& s) {
+  DomainFrame f{};
+  if (!domainRotation(s, f.R))
+    for (int i = 0; i < 3; i++) f.R[i][i] = 1;
+  for (int i = 0; i < 3; i++) f.p[i] = s.domainPosition[i], f.g[i] = d.size[i];
+  f.dx = d.cellSize;
+  return f;
+}
+
+/** Rows mapping domain a's cells to domain b's unit cube: u = (Rbᵀ (Ra c dxa + pa - pb) / dxb) / gb. */
+void domainRows(const DomainFrame& a, const DomainFrame& b, float* rows) {
+  for (int r = 0; r < 3; r++) {
+    const double scale = 1 / (b.dx * b.g[r]);
+    for (int c = 0; c < 3; c++) {
+      double v = 0;
+      for (int k = 0; k < 3; k++) v += b.R[k][r] * a.R[k][c];
+      rows[4 * r + c] = float(v * a.dx * scale);
+    }
+    double o = 0;
+    for (int k = 0; k < 3; k++) o += b.R[k][r] * (a.p[k] - b.p[k]);
+    rows[4 * r + 3] = float(o * scale);
+  }
+}
+
+template <typename T>
+void appendBytes(std::vector<uint8_t>& out, const T& value) {
+  const auto* b = reinterpret_cast<const uint8_t*>(&value);
+  out.insert(out.end(), b, b + sizeof value);
+}
+}  // namespace
+
+void Renderer::renderMulti(const std::vector<Layer>& layers, const DCGridCamera& worldCamera,
+                           const DCGridRenderTargets& targets, uint32_t slabs) {
+  const size_t n = layers.size();
+  if (n < 1 || n > DCGRID_MAX_RENDER_LAYERS)
+    throw std::invalid_argument("A multi render draws 1 to " + std::to_string(DCGRID_MAX_RENDER_LAYERS) + " simulations");
+  if (slabs > 32) throw std::invalid_argument("A multi render has at most 32 slabs");
+  if (slabs == 0) slabs = 16;
+  Renderer& first = *layers[0].renderer;
+  for (size_t i = 0; i < n; i++) {
+    const Renderer& r = *layers[i].renderer;
+    if (r.sim_.ctx_.device != first.sim_.ctx_.device)
+      throw std::invalid_argument("The simulations of a multi render share a device");
+    for (size_t j = 0; j < i; j++)
+      if (&layers[j].renderer->sim_ == &r.sim_) throw std::invalid_argument("A simulation appears twice in a multi render");
+    if (layers[i].settings->channel != DCGRID_RENDER_FLUID) throw std::invalid_argument("Multi renders draw the fluid channel");
+  }
+  const WGPUTexture target = targets.color;
+  const WGPUTextureFormat format = wgpuTextureGetFormat(target);
+  if (format != WGPUTextureFormat_RGBA8Unorm && format != WGPUTextureFormat_RGBA16Float)
+    throw std::invalid_argument("Render targets must be rgba8unorm or rgba16float");
+  if (!(wgpuTextureGetUsage(target) & WGPUTextureUsage_StorageBinding))
+    throw std::invalid_argument("Render targets need the storage binding usage");
+  if (targets.depthOut) throw std::invalid_argument("Multi renders have no depth output");
+  if (targets.depth && !worldCamera.useMatrix)
+    throw std::invalid_argument("A depth input needs a matrix camera (the projection that wrote it)");
+  const bool hdr = format == WGPUTextureFormat_RGBA16Float;
+  const uint32_t w = wgpuTextureGetWidth(target), h = wgpuTextureGetHeight(target);
+
+  std::vector<DomainFrame> frames;
+  for (const Layer& l : layers) frames.push_back(domainFrame(l.renderer->sim_.desc_, *l.settings));
+  // The light volumes depend on every simulation, every placement and the sun
+  std::vector<uint8_t> key;
+  for (const Layer& l : layers) {
+    appendBytes(key, l.renderer->sim_.version_);
+    appendBytes(key, *l.settings);
+  }
+  appendBytes(key, worldCamera.sunDirection);
+  bool dirty = false;
+  for (const Layer& l : layers) dirty |= l.renderer->multiKey_ != key;
+
+  // Phase 1: parameters and each domain's density volume
+  for (size_t i = 0; i < n; i++) {
+    Renderer& r = *layers[i].renderer;
+    const DCGridRenderSettings& settings = *layers[i].settings;
+    r.prepare(settings);
+    ViewState& view = r.sim_.view_;
+    view.camera = domainCamera(worldCamera, settings);
+    view.settings = domainLights(settings);
+    view.hostDepth = targets.depth != nullptr;
+    view.depthOutput = false;
+    view.resolution = {w, h};
+    view.slabCount = slabs;
+    view.boxCount = uint32_t(n);
+    view.foreignCount = uint32_t(n - 1);
+    view.boxXform.fill(0);
+    view.foreignXform.fill(0);
+    for (size_t j = 0, k = 0; j < n; j++) {
+      domainRows(frames[i], frames[j], &view.boxXform[12 * j]);
+      if (j != i) domainRows(frames[i], frames[j], &view.foreignXform[12 * k++]);
+    }
+    r.sim_.writeParams();
+    if (dirty) r.recordLightDensity();
+    r.sim_.runner_.submit();
+  }
+
+  // Phase 2: shadows through the other domains, light volumes, each domain's slabs
+  TextureView depthIn;
+  if (targets.depth) {
+    WGPUTextureViewDescriptor d = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    d.aspect = WGPUTextureAspect_DepthOnly;
+    depthIn = TextureView(wgpuTextureCreateView(targets.depth, &d));
+  }
+  for (size_t i = 0; i < n; i++) {
+    Renderer& r = *layers[i].renderer;
+    const GpuContext& ctx = r.sim_.ctx_;
+    Runner& runner = r.sim_.runner_;
+    auto& pipelines = r.build_->pipelines;
+    if (dirty) {
+      auto [x, y, z] = r.lightSize_;
+      const std::array<uint32_t, 3> wg = {(x + 3) / 4, (y + 3) / 4, (z + 3) / 4};
+      if (n > 1) {
+        std::vector<GroupEntry> entries = {{11, r.foreignTexture_.view}, {15, nullptr, r.sampler_}};
+        for (uint32_t j = 0, k = 0; k < 3; j++) {
+          if (j == i) continue;
+          entries.push_back({12 + k, j < n ? layers[j].renderer->densityTexture_.view : r.densityTexture_.view});
+          k++;
+        }
+        BindGroup foreign = createGroup(ctx, r.foreignLayout_, entries);
+        ProfilePhase phase("light volume");
+        runner.dispatch(pipelines.at("light_foreign"), r.sim_.group_, wg, {x, y, z, r.lightFactor_},
+                        {r.emptyGroup_, foreign}, "light_foreign");
+      }
+      r.recordLightVolume(n > 1);
+      r.multiKey_ = key;
+      r.lightVersion_ = ~0ull;  // single renders recompute it
+    }
+    if (!r.slabs_.texture || r.slabs_.extent.width != w || r.slabs_.extent.height != h ||
+        r.slabs_.extent.depthOrArrayLayers != slabs) {
+      if (runner.recording()) runner.submit();
+      r.slabs_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA16Float, {w, h, slabs},
+                         WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding);
+      r.slabsView_ = arrayView(r.slabs_);
+    }
+    BindGroup group = createGroup(ctx, r.renderLayout_,
+                                  {{0, r.noImage_.view},
+                                   {1, r.lightTexture_.view},
+                                   {2, nullptr, r.sampler_},
+                                   {7, r.noHdr_.view},
+                                   {8, targets.depth ? depthIn.get() : r.noDepth_.view},
+                                   {9, r.noDepthOut_.view},
+                                   {10, r.slabsView_.get()}});
+    ProfilePhase phase("raymarch");
+    runner.dispatch(pipelines.at("render_slabs"), r.sim_.group_, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {r.sim_.sceneGroup_, group},
+                    "render_slabs");
+    r.lastRender_ = runner.submit();
+  }
+
+  // Phase 3: the slabs front to back into the target, on the first simulation's queue submissions
+  const uint32_t params[4] = {uint32_t(n), slabs, layers[0].settings->premultiplied != 0, hdr};
+  Runner& runner = first.sim_.runner_;
+  runner.write(first.compositeParams_, 0, params, sizeof params);
+  TextureView out(wgpuTextureCreateView(target, nullptr));
+  std::vector<GroupEntry> entries = {{0, nullptr, nullptr, first.compositeParams_.buffer, 16},
+                                     {5, hdr ? first.noImage_.view : out.get()},
+                                     {6, hdr ? out.get() : first.noHdr_.view}};
+  for (uint32_t i = 0; i < DCGRID_MAX_RENDER_LAYERS; i++)
+    entries.push_back({1 + i, i < n ? layers[i].renderer->slabsView_.get() : first.noSlabsView_.get()});
+  BindGroup group = createGroup(first.sim_.ctx_, first.compositeLayout_, entries);
+  ProfilePhase phase("composite");
+  runner.dispatch(first.compositeBuild_->pipelines.at("composite"), group, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {}, "composite");
+  first.lastRender_ = runner.submit();
 }

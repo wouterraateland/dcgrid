@@ -26,11 +26,28 @@ class Renderer {
   /** Records and submits a render into the targets (dcgridRenderTargets). */
   void render(const DCGridCamera& camera, const DCGridRenderSettings& settings, const DCGridRenderTargets& targets);
   bool busy();
-  void invalidate() { lightVersion_ = ~0ull; }
+  void invalidate() {
+    lightVersion_ = ~0ull;
+    multiKey_.clear();
+  }
+
+  /** A simulation of a multi render: its renderer and settings. */
+  struct Layer {
+    Renderer* renderer;
+    const DCGridRenderSettings* settings;
+  };
+  /** Several simulations into one image (dcgridRenderMulti; the API layer checks readiness). */
+  static void renderMulti(const std::vector<Layer>& layers, const DCGridCamera& camera,
+                          const DCGridRenderTargets& targets, uint32_t slabs);
 
  private:
   /** (Re)creates the light volume with at most `voxels` voxels along the longest axis. */
   void resizeLight(uint32_t voxels);
+  /** Checks render settings and sizes the light volume for them. */
+  void prepare(const DCGridRenderSettings& settings);
+  /** Records light_density, and light_foreign and light_volume (multi renders, in two phases). */
+  void recordLightDensity();
+  void recordLightVolume(bool foreign);
 
   FluidSimulation& sim_;
   std::shared_ptr<PipelineBuild> build_;
@@ -44,6 +61,17 @@ class Renderer {
   Texture lightTexture_, densityTexture_;
   /** Bound where a render has no such target: an 8-bit and an HDR image, a depth input and output. */
   Texture noImage_, noHdr_, noDepth_, noDepthOut_;
+  // Multi renders: the slabs this simulation renders into (and a placeholder), the sun's
+  // transmittance through the other domains, the composite pass
+  Texture noSlabs_, slabs_, foreignTexture_;
+  TextureView noSlabsView_, slabsView_;
+  BindGroupLayout foreignLayout_, emptyLayout_, compositeLayout_;
+  BindGroup emptyGroup_;
+  PipelineLayout foreignPipelineLayout_, compositePipelineLayout_;
+  std::shared_ptr<PipelineBuild> compositeBuild_;
+  Buffer compositeParams_;
+  /** What the light volume of the last multi render was computed for. */
+  std::vector<uint8_t> multiKey_;
   std::array<uint32_t, 3> lightSize_{};
   uint32_t lightFactor_ = 1, lightVoxels_ = 0;
   /** Simulation version and sun direction the light volume was computed for. */

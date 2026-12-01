@@ -262,6 +262,27 @@ DCGridResult dcgridRenderTargets(DCGridRenderer* renderer, const DCGridCamera* c
   });
 }
 
+DCGridResult dcgridRenderMulti(const DCGridRenderLayer* layers, uint32_t layerCount, const DCGridCamera* camera,
+                               const DCGridRenderTargets* targets, uint32_t slabs) {
+  return guard([&] {
+    if (!layers || !camera || !targets || !targets->color)
+      throw std::invalid_argument("dcgridRenderMulti needs layers, a camera and a color target");
+    std::vector<Renderer::Layer> list;
+    for (uint32_t i = 0; i < layerCount; i++) {
+      const DCGridRenderLayer& l = layers[i];
+      if (!l.renderer || !l.settings) throw std::invalid_argument("Each layer needs a renderer and settings");
+      findChained(l.settings->nextInChain, DCGRID_STYPE_WEATHER_DESC, {}, "DCGridRenderSettings");
+      Renderer& r = *l.renderer->renderer;
+      if (!r.error().empty()) throw std::runtime_error("Render shader: " + r.error());
+      FluidSimulation& sim = webgpu(l.renderer->owner).sim();
+      if (!sim.error().empty()) throw std::runtime_error(sim.error());
+      if (!r.ready() || !sim.ready()) throw NotReady("A simulation or its render pipelines are not ready");
+      list.push_back({&r, l.settings});
+    }
+    Renderer::renderMulti(list, *camera, *targets, slabs);
+  });
+}
+
 void dcgridRendererInvalidate(DCGridRenderer* renderer) {
   if (renderer) renderer->renderer->invalidate();
 }

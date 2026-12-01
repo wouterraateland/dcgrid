@@ -393,6 +393,15 @@ export interface RenderSettings {
 }
 
 /** Render options (Renderer.render). */
+/** One simulation of DCGrid.renderMulti: its renderer and settings (placed with domainPosition and domainRotation). */
+export interface RenderLayer {
+  renderer: Renderer;
+  settings: Partial<RenderSettings>;
+}
+
+/** Simulations one render can draw together (DCGrid.renderMulti). */
+export const MAX_RENDER_LAYERS = 4;
+
 export interface RenderOptions {
   /** Canvas targets: the raymarched resolution as a fraction of the canvas (default 1). */
   scale?: number;
@@ -587,6 +596,34 @@ export class DCGrid {
    * The levels a description's size gets and the largest grid `device` allows (its storage buffer
    * limits), to pick sizes and maxBlocks before creating a simulation.
    */
+  /**
+   * Renders up to MAX_RENDER_LAYERS simulations on one device into one texture (rgba8unorm or
+   * rgba16float with STORAGE_BINDING), each placed with its settings' domainPosition and
+   * domainRotation. Each raymarches into `slabs` depth slabs (default 16) shared by all, composited
+   * front to back, and the domains shadow each other from the sun. The first layer's `premultiplied`
+   * applies; draw the floor in one layer only. `depth` works as in Renderer.render.
+   */
+  renderMulti(layers: RenderLayer[], camera: Camera, target: GPUTexture, options: { slabs?: number; depth?: GPUTexture } = {}): void {
+    if (layers.length === 0) throw new DCGridError("renderMulti needs a layer", "invalid_argument");
+    const device = layers[0].renderer.simulation.device;
+    const ptrs = this.m._malloc(4 * layers.length);
+    try {
+      new Uint32Array(this.m.HEAPU8.buffer, ptrs, layers.length).set(layers.map((l) => l.renderer.handle));
+      const settings = JSON.stringify(layers.map((l) => l.settings));
+      const code = this.withFloats(cameraFloats(camera), (cam) =>
+        this.withString(settings, (s) =>
+          this.withTexture(target, device, (t) => {
+            const render = (d: number) => this.m._dcgridJsRenderMulti(ptrs, layers.length, s, cam, t, d, options.slabs ?? 0);
+            return options.depth ? this.withTexture(options.depth, device, render) : render(0);
+          }),
+        ),
+      );
+      this.check(code);
+    } finally {
+      this.m._free(ptrs);
+    }
+  }
+
   queryLimits(device: GPUDevice, desc: SimulationDesc): Limits {
     const devicePtr = this.importDevice(device);
     const ptr = this.withString(JSON.stringify(desc), (s) => this.m._dcgridJsQueryLimits(devicePtr, s));
@@ -1037,6 +1074,21 @@ export class Simulation {
   }
 }
 
+/** A camera as the 34 floats the shim reads. */
+function cameraFloats(camera: Camera): Float32Array {
+  const c = new Float32Array(34);
+  if ("near" in camera && camera.near) c[33] = camera.near;
+  if ("inverseViewProjection" in camera) {
+    if (camera.inverseViewProjection.length !== 16) throw new DCGridError("inverseViewProjection needs 16 numbers", "invalid_argument");
+    c.set(camera.sunDirection, 13);
+    c.set(Array.from(camera.inverseViewProjection), 16);
+    c[32] = 1;
+  } else {
+    c.set([...camera.eye, ...camera.right, ...camera.up, ...camera.forward, camera.fovScale, ...camera.sunDirection]);
+  }
+  return c;
+}
+
 /** Size and channels of a volume (zeros for null); throws if its data does not match. */
 function volumeShape(v: Volume | null): number[] {
   if (!v) return [0, 0, 0, 0];
@@ -1095,16 +1147,7 @@ export class Renderer {
       this.renderToCanvas(camera, settings, target, options.scale ?? 1);
       return;
     }
-    const c = new Float32Array(34);
-    if ("near" in camera && camera.near) c[33] = camera.near;
-    if ("inverseViewProjection" in camera) {
-      if (camera.inverseViewProjection.length !== 16) throw new DCGridError("inverseViewProjection needs 16 numbers", "invalid_argument");
-      c.set(camera.sunDirection, 13);
-      c.set(Array.from(camera.inverseViewProjection), 16);
-      c[32] = 1;
-    } else {
-      c.set([...camera.eye, ...camera.right, ...camera.up, ...camera.forward, camera.fovScale, ...camera.sunDirection]);
-    }
+    const c = cameraFloats(camera);
     const device = this.sim.device;
     const optional = <T>(texture: GPUTexture | undefined, f: (ptr: number) => T) =>
       texture ? this.dcgrid.withTexture(texture, device, f) : f(0);
@@ -1116,6 +1159,16 @@ export class Renderer {
       ),
     );
     this.dcgrid.check(code);
+  }
+
+  /** @internal The shim's renderer (DCGrid.renderMulti). */
+  get handle(): number {
+    return this.ptr;
+  }
+
+  /** @internal */
+  get simulation(): Simulation {
+    return this.sim;
   }
 
   /** The last submitted render is still running on the GPU. */

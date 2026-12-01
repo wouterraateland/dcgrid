@@ -26,6 +26,13 @@ struct ViewState {
   std::array<uint32_t, 2> resolution{1, 1};
   /** The render has a depth input and output (DCGridRenderTargets). */
   bool hostDepth = false, depthOutput = false;
+  /**
+   * Several simulations in one image: depth slabs, and per domain (this one too) rows mapping this
+   * domain's cells to its unit cube; the other domains (rows to their density volumes) for the sun.
+   */
+  uint32_t slabCount = 0, boxCount = 0, foreignCount = 0;
+  std::array<float, 48> boxXform{};
+  std::array<float, 36> foreignXform{};
 };
 
 /** Scene inputs as the uniform sees them (Params.solidMask and the fields after it). */

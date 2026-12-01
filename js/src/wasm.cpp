@@ -569,19 +569,42 @@ EMSCRIPTEN_KEEPALIVE DCGridRenderer* dcgridJsCreateRenderer(DCGridSimulation* si
   return r;
 }
 
+/** A camera from the 34 floats of Renderer.render. */
+DCGridCamera cameraFromFloats(const float* camera) {
+  DCGridCamera c{};
+  std::memcpy(c.eye, camera, 12);
+  std::memcpy(c.right, camera + 3, 12);
+  std::memcpy(c.up, camera + 6, 12);
+  std::memcpy(c.forward, camera + 9, 12);
+  c.fovScale = camera[12];
+  std::memcpy(c.sunDirection, camera + 13, 12);
+  std::memcpy(c.inverseViewProjection, camera + 16, 64);
+  c.useMatrix = camera[32] != 0;
+  c.nearDistance = camera[33];
+  return c;
+}
+
+/** Several simulations into one image: renderer pointers, a JSON array of their settings. */
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRenderMulti(DCGridRenderer* const* renderers, uint32_t count, const char* settings,
+                                                      const float* camera, WGPUTexture target, WGPUTexture depth,
+                                                      uint32_t slabs) {
+  return guarded([&] {
+    const json list = json::parse(settings);
+    if (!list.is_array() || list.size() != count) throw std::invalid_argument("One settings object per renderer");
+    std::vector<DCGridRenderSettings> s;
+    for (const json& j : list) s.push_back(settingsFromJson(j));
+    std::vector<DCGridRenderLayer> layers;
+    for (uint32_t i = 0; i < count; i++) layers.push_back({renderers[i], &s[i]});
+    const DCGridCamera c = cameraFromFloats(camera);
+    const DCGridRenderTargets targets{target, depth, nullptr};
+    return dcgridRenderMulti(layers.data(), count, &c, &targets, slabs);
+  });
+}
+
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRender(DCGridRenderer* renderer, const float* camera, const char* settings,
                                                  WGPUTexture target, WGPUTexture depth, WGPUTexture depthOut) {
   return guarded([&] {
-    DCGridCamera c;
-    std::memcpy(c.eye, camera, 12);
-    std::memcpy(c.right, camera + 3, 12);
-    std::memcpy(c.up, camera + 6, 12);
-    std::memcpy(c.forward, camera + 9, 12);
-    c.fovScale = camera[12];
-    std::memcpy(c.sunDirection, camera + 13, 12);
-    std::memcpy(c.inverseViewProjection, camera + 16, 64);
-    c.useMatrix = camera[32] != 0;
-    c.nearDistance = camera[33];
+    const DCGridCamera c = cameraFromFloats(camera);
     const DCGridRenderSettings s = settingsFromJson(json::parse(settings));
     const DCGridRenderTargets targets{target, depth, depthOut};
     return dcgridRenderTargets(renderer, &c, &s, &targets);

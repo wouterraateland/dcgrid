@@ -30,6 +30,14 @@ struct Params {
   sliceAxis: u32,
   slicePosition: f32,
   sliceRange: vec2f,
+  // Several simulations in one image (render_slabs): depth slabs, and per domain (this one too) three
+  // rows mapping this domain's cells to the domain's unit cube; the other domains' density volumes
+  // shade the sun (light_foreign), rows mapping this domain's cells to their texture coordinates
+  slabCount: u32,
+  boxCount: u32,
+  boxXform: array<vec4f, 12>,
+  foreignCount: u32,
+  foreignXform: array<vec4f, 9>,
   // Grid tables (DCGrid only)
   maxNumBlocks: u32, levels: u32, sparseLevels: u32,
   levelOffsets: array<vec4u, 2>,

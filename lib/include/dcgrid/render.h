@@ -25,6 +25,9 @@ typedef enum DCGridRenderChannel {
   DCGRID_RENDER_CELL_SIZE = 4,
 } DCGridRenderChannel;
 
+/** Simulations one render can draw together (dcgridRenderMulti). */
+#define DCGRID_MAX_RENDER_LAYERS 4
+
 /** Lights besides the sun (DCGridRenderSettings.lights). */
 #define DCGRID_MAX_LIGHTS 4
 
@@ -198,6 +201,26 @@ typedef struct DCGridRenderTargets {
 /** dcgridRender with a depth input or output, or an HDR target. */
 DCGridResult dcgridRenderTargets(DCGridRenderer* renderer, const DCGridCamera* camera,
                                  const DCGridRenderSettings* settings, const DCGridRenderTargets* targets);
+
+/** One simulation of a multi render: its renderer and settings (dcgridRenderMulti). */
+typedef struct DCGridRenderLayer {
+  DCGridRenderer* renderer;
+  const DCGridRenderSettings* settings;
+} DCGridRenderLayer;
+
+/**
+ * Renders up to DCGRID_MAX_RENDER_LAYERS simulations (on one device) into one image, each placed
+ * with its settings' domainPosition and domainRotation, from one camera. Each simulation raymarches
+ * its domain into `slabs` depth slabs (0: 16) shared by all, equal parts of where each pixel's ray
+ * runs through any domain; the slabs are composited front to back, and within a slab the domains'
+ * smoke mixes. Each sun transmittance volume also marches through the other domains' smoke, so the
+ * domains shadow each other (the sun only; surfaces take shadows from their own domain). The target
+ * takes the first layer's premultiplied setting; floors and backgrounds are drawn per layer as their
+ * settings say (turn the floor off on all but one). A depth input works as in dcgridRenderTargets;
+ * there is no depth output. Settings must use the fluid channel.
+ */
+DCGridResult dcgridRenderMulti(const DCGridRenderLayer* layers, uint32_t layerCount, const DCGridCamera* camera,
+                               const DCGridRenderTargets* targets, uint32_t slabs);
 
 /** Recomputes the sun transmittance volume at the next render (otherwise it is reused until a step,
  * a sun move or a settings change). */

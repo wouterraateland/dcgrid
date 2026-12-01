@@ -876,6 +876,51 @@ test("composites with a host's depth, in HDR and premultiplied", async () => {
   sim.destroy();
 });
 
+test("renders two simulations into one image, nearest in front", async () => {
+  const n = 17, ball = new Float32Array(n ** 3);
+  for (let z = 0; z < n; z++)
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) ball[(z * n + y) * n + x] = Math.hypot(x / (n - 1) - 0.5, y / (n - 1) - 0.5, z / (n - 1) - 0.5) < 0.3 ? 1 : 0;
+  const make = async () => {
+    const sim = dcgrid.create(device, { size: [32, 32, 32], cellSize: 1, grid: "uniform", dt: 0.1 });
+    await sim.whenReady();
+    await sim.setFields({ density: { size: [n, n, n], data: ball } });
+    const renderer = sim.createRenderer();
+    await renderer.whenReady();
+    return { sim, renderer };
+  };
+  const a = await make(), b = await make();
+  const W = 32, H = 32;
+  const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+  const camera = { eye: [16, 16, -60], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1], fovScale: 0.3, sunDirection: [0, 1, 0] };
+  const base = { solids: false, ambient: 1 };
+  const center = async (bz) => {
+    dcgrid.renderMulti(
+      [
+        { renderer: a.renderer, settings: { ...base, smokeColor: [1, 0, 0] } },
+        { renderer: b.renderer, settings: { ...base, smokeColor: [0, 0, 1], domainPosition: [0, 0, bz] } },
+      ],
+      camera,
+      target,
+    );
+    const buffer = device.createBuffer({ size: 256 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 256 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(buffer.getMappedRange()).slice((H / 2) * 256 + 4 * (W / 2), (H / 2) * 256 + 4 * (W / 2) + 4);
+    return px;
+  };
+  const front = await center(20), back = await center(-20);
+  assert.ok(front[0] > front[2], `red in front (${front})`);
+  assert.ok(back[2] > back[0], `blue in front (${back})`);
+  assert.throws(() => dcgrid.renderMulti([{ renderer: a.renderer, settings: { channel: "density" } }], camera, target), (e) => e.code === "invalid_argument");
+  for (const x of [a, b]) {
+    x.renderer.destroy();
+    x.sim.destroy();
+  }
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

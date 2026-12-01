@@ -1097,6 +1097,124 @@ void testLimits(const Device& gpu) {
   expect(dcgridQueryLimitsWebGPU(gpu.device, &desc, &l) == DCGRID_ERROR_INVALID_ARGUMENT, "too small a size is rejected");
 }
 
+/** Two domains in one image: the nearer smoke in front, and each shadowing the other from the sun. */
+void testRenderMulti(const Device& gpu) {
+  std::printf("Several simulations in one image\n");
+  // Two 32 m cubes, each holding a ball of smoke at rest
+  auto create = [&](float smoke) {
+    DCGridDesc desc;
+    dcgridDescDefaults(&desc);
+    desc.grid = DCGRID_GRID_UNIFORM;
+    desc.size[0] = desc.size[1] = desc.size[2] = 32;
+    desc.cellSize = 1;
+    desc.dt = .1f;
+    DCGridSimulation* sim = nullptr;
+    check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+    waitReady(gpu, sim);
+    const uint32_t m = 33;
+    std::vector<float> rho = ball(m, .3f, smoke, 0);
+    const DCGridHostVolume density{{m, m, m}, 1, rho.data()};
+    check(dcgridSetFields(sim, &density, nullptr));
+    waitReady(gpu, sim);
+    DCGridRenderer* renderer = nullptr;
+    check(dcgridRendererCreate(sim, &renderer));
+    waitUntil(gpu.ctx, [&] {
+      dcgridPoll(sim);
+      return dcgridRendererIsReady(renderer) != 0;
+    });
+    return std::make_pair(sim, renderer);
+  };
+  auto [a, ra] = create(1);
+  auto [b, rb] = create(1);
+  const uint32_t W = 64, H = 64;
+  Texture target(gpu.ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, {W, H, 1},
+                 WGPUTextureUsage_StorageBinding | WGPUTextureUsage_CopySrc);
+  DCGridRenderSettings sa, sb;
+  dcgridRenderSettingsDefaults(&sa);
+  sa.solids = 0;
+  sa.ambient = 1;
+  sa.smokeColor[0] = 1, sa.smokeColor[1] = sa.smokeColor[2] = 0;
+  sb = sa;
+  sb.smokeColor[0] = 0, sb.smokeColor[2] = 1;
+  // Looking along +z at the domains' centers; B overlaps A and lies 20 m further back
+  DCGridCamera camera{};
+  const float eye[3] = {16, 16, -60}, right[3] = {1, 0, 0}, up[3] = {0, 1, 0}, forward[3] = {0, 0, 1}, sun[3] = {0, 1, 0};
+  std::copy(eye, eye + 3, camera.eye);
+  std::copy(right, right + 3, camera.right);
+  std::copy(up, up + 3, camera.up);
+  std::copy(forward, forward + 3, camera.forward);
+  std::copy(sun, sun + 3, camera.sunDirection);
+  camera.fovScale = .3f;
+  auto center = [&](float bz) {
+    sb.domainPosition[2] = bz;
+    sa.domainPosition[2] = 0;
+    const DCGridRenderLayer layers[2] = {{ra, &sa}, {rb, &sb}};
+    DCGridRenderTargets targets{};
+    targets.color = target.texture;
+    check(dcgridRenderMulti(layers, 2, &camera, &targets, 0));
+    dcgridFlush(a);
+    const std::vector<uint8_t> px = readTexture(gpu.ctx, target);
+    const size_t i = 4 * (size_t(H / 2) * W + W / 2);
+    return std::array<int, 4>{px[i], px[i + 1], px[i + 2], px[i + 3]};
+  };
+  const auto front = center(20), behind = center(-20);
+  expect(front[0] > front[2] && front[3] > 200,
+         "the nearer domain's smoke is in front (rgba " + std::to_string(front[0]) + ", " + std::to_string(front[2]) + ", " +
+             std::to_string(front[3]) + ")");
+  expect(behind[2] > behind[0], "and the other way around (" + std::to_string(behind[0]) + ", " + std::to_string(behind[2]) + ")");
+
+  // Shadows: with no ambient light, B straight above A darkens A's smoke (thin, so that A is lit)
+  auto [thinA, rta] = create(.03f);
+  auto [thinB, rtb] = create(.03f);
+  sa.ambient = sb.ambient = 0;
+  sa.smokeColor[0] = sa.smokeColor[1] = sa.smokeColor[2] = 1;
+  sb.smokeColor[0] = sb.smokeColor[1] = sb.smokeColor[2] = 1;
+  sa.lightResolution = sb.lightResolution = 32;
+  auto litA = [&](float bx) {
+    sb.domainPosition[0] = bx;
+    sb.domainPosition[1] = 32;
+    sb.domainPosition[2] = 0;
+    const DCGridRenderLayer layers[2] = {{rta, &sa}, {rtb, &sb}};
+    DCGridRenderTargets targets{};
+    targets.color = target.texture;
+    check(dcgridRenderMulti(layers, 2, &camera, &targets, 0));
+    dcgridFlush(thinA);
+    const std::vector<uint8_t> px = readTexture(gpu.ctx, target);
+    // A's ball sits at the image center; B is right above it, or above and far to the side
+    const size_t i = 4 * (size_t(H / 2) * W + W / 2);
+    return int(px[i]);
+  };
+  const int open = litA(500), shaded = litA(0);
+  expect(shaded < open * 3 / 4, "the domain above shadows the one below (" + std::to_string(open) + " to " + std::to_string(shaded) + ")");
+
+  // One layer matches a plain render
+  sa.ambient = .3f;
+  sa.domainPosition[2] = 0;
+  const DCGridRenderLayer one[1] = {{ra, &sa}};
+  DCGridRenderTargets targets{};
+  targets.color = target.texture;
+  check(dcgridRenderMulti(one, 1, &camera, &targets, 4));
+  dcgridFlush(a);
+  const std::vector<uint8_t> multi = readTexture(gpu.ctx, target);
+  check(dcgridRender(ra, &camera, &sa, target.texture));
+  dcgridFlush(a);
+  const std::vector<uint8_t> plain = readTexture(gpu.ctx, target);
+  double diff = 0;
+  for (size_t i = 0; i < multi.size(); i++) diff += std::abs(int(multi[i]) - int(plain[i]));
+  diff /= multi.size();
+  expect(diff < 2, "one layer renders as a plain render does (mean difference " + std::to_string(diff) + "/255)");
+  const DCGridRenderLayer twice[2] = {{ra, &sa}, {ra, &sa}};
+  expect(dcgridRenderMulti(twice, 2, &camera, &targets, 0) == DCGRID_ERROR_INVALID_ARGUMENT, "a simulation twice is rejected");
+  dcgridRendererDestroy(rta);
+  dcgridRendererDestroy(rtb);
+  dcgridDestroy(thinA);
+  dcgridDestroy(thinB);
+  dcgridRendererDestroy(ra);
+  dcgridRendererDestroy(rb);
+  dcgridDestroy(a);
+  dcgridDestroy(b);
+}
+
 /** A run restored from a checkpoint continues as the uninterrupted run; initial fields. */
 void testCheckpoint(const Device& gpu, DCGridGrid grid) {
   std::printf("Checkpoints and initial fields (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
@@ -1362,6 +1480,7 @@ int runSelfTest() {
     testReadField(gpu, DCGRID_GRID_UNIFORM);
     testCheckpoint(gpu, DCGRID_GRID_ADAPTIVE);
     testCheckpoint(gpu, DCGRID_GRID_UNIFORM);
+    testRenderMulti(gpu);
     testErrors(gpu);
     testDefaultLimits();
   } catch (const std::exception& e) {
