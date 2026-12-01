@@ -123,6 +123,10 @@ endif()
 
 add_executable(dcgrid_tool src/main.cpp src/device.cpp src/camera.cpp src/session.cpp src/benchmark.cpp src/selftest.cpp src/golden.cpp src/stb.cpp)
 set_target_properties(dcgrid_tool PROPERTIES OUTPUT_NAME dcgrid)
+if(WIN32)
+  # windows.h (through GLFW's native header) would otherwise define min and max macros
+  target_compile_definitions(dcgrid_tool PRIVATE NOMINMAX)
+endif()
 # The tool also uses the library's internals (profiling, the Params layout check)
 target_include_directories(dcgrid_tool PRIVATE src ../lib/src ${stb_SOURCE_DIR})
 target_link_libraries(dcgrid_tool PRIVATE dcgrid imgui glfw webgpu nlohmann_json::nlohmann_json)

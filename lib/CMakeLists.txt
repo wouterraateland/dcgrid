@@ -15,12 +15,11 @@ project(dcgrid VERSION 0.2.0 LANGUAGES CXX)
 option(DCGRID_WGPU_NATIVE "The webgpu target is wgpu-native" OFF)
 option(DCGRID_INSTALL "Install the libraries, headers and CMake package" ${PROJECT_IS_TOP_LEVEL})
 
+# nlohmann/json 3.11.3, vendored (third_party/nlohmann, MIT) so the library builds without network
 if(NOT TARGET nlohmann_json::nlohmann_json)
-  include(FetchContent)
-  FetchContent_Declare(json
-    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  FetchContent_MakeAvailable(json)
+  add_library(nlohmann_json INTERFACE)
+  add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
+  target_include_directories(nlohmann_json INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party>)
 endif()
 
 # Embedded WGSL sources and shared data (scenes, DCGrid buffer layout)
