@@ -20,7 +20,8 @@ const dcgrid = await DCGrid.load();
 const W = 320, H = 200;
 /** Steps before the picture, per preset (the default is 150). */
 const PRESET_STEPS: Record<string, number> = { "wildfire": 400, "clouds-over-mountains": 400 };
-const SHOWCASE_FRAMES = 240;
+/** Frames before the picture, per showcase scene (the default is 240). */
+const SHOWCASE_FRAMES: Record<string, number> = { "smoke-through-a-knot": 700, "spinning-propeller": 1400, "smoke-ring": 90 };
 
 const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
@@ -74,12 +75,15 @@ for (const entry of catalog(dcgrid.scenes)) {
   if (entry.showcase) {
     const running = await entry.showcase.start(dcgrid, device);
     let layers: RenderLayer[] = [];
-    for (let i = 0; i < SHOWCASE_FRAMES; i++) {
+    const frames = SHOWCASE_FRAMES[entry.slug] ?? 240;
+    for (let i = 0; i < frames; i++) {
       layers = running.frame(i / 60, true);
+      // One step per frame, as a browser at 60 frames a second would keep up with
+      await Promise.all(layers.map((l) => l.renderer.simulation.idle()));
       await tick();
     }
     for (const l of layers) await l.renderer.simulation.idle();
-    rgb = await draw(running.frame(SHOWCASE_FRAMES / 60, false), orbitCamera(running.orbit, { fov: running.fov, sunDirection: running.sun }));
+    rgb = await draw(running.frame(frames / 60, false), orbitCamera(running.orbit, { fov: running.fov, sunDirection: running.sun }));
     running.destroy();
   } else {
     // As the demo shows it, at a smaller finest level

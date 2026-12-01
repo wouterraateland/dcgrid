@@ -236,7 +236,7 @@ const ring: ShowcaseScene = {
       faces: { "+y": { type: "outflow" } },
       densityDissipation: 0.02,
     });
-    const fields = vortexRing(65, box, [box / 2, box * 0.25, box / 2], 0.8, 0.22, 1.6);
+    const fields = vortexRing(65, box, [box / 2, box * 0.18, box / 2], 0.8, 0.22, 0.6);
     const start = async () => {
       await p.sim.reset();
       await p.sim.setFields(fields);
@@ -248,7 +248,8 @@ const ring: ShowcaseScene = {
       orbit: { target: [box / 2, box * 0.55, box / 2], distance: 5.5, yaw: 0.3, pitch: 0.5 },
       fov: 60,
       frame(_, step) {
-        if (p.sim.ready && steps > 420) {
+        // Start over once the ring has risen through the domain
+        if (p.sim.ready && steps > 270) {
           steps = 0;
           void start();
         }
@@ -351,4 +352,181 @@ const branching: ShowcaseScene = {
   },
 };
 
-export const SHOWCASE: ShowcaseScene[] = [campfire, domains, ring, branching];
+// ------------------------------------------------------------------ solids from signed distances
+
+/**
+ * A signed distance volume in meters (negative inside) of n³ voxels over a cube of `side` meters
+ * centered at the origin, from a distance function of a point in that cube.
+ */
+function sdfVolume(n: number, side: number, distance: (x: number, y: number, z: number) => number): Volume {
+  const data = new Float32Array(n ** 3);
+  for (let k = 0; k < n; k++)
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++)
+        data[(k * n + j) * n + i] = distance((i / (n - 1) - 0.5) * side, (j / (n - 1) - 0.5) * side, (k / (n - 1) - 0.5) * side);
+  return { size: [n, n, n], data };
+}
+
+/** Points along a trefoil knot of about `scale` meters radius, in the xy plane (z its depth). */
+function trefoil(samples: number, scale: number): Vec3[] {
+  const points: Vec3[] = [];
+  for (let i = 0; i < samples; i++) {
+    const t = (2 * Math.PI * i) / samples;
+    points.push([
+      (scale / 3) * (Math.sin(t) + 2 * Math.sin(2 * t)),
+      (scale / 3) * (Math.cos(t) - 2 * Math.cos(2 * t)),
+      (scale / 3) * -Math.sin(3 * t),
+    ]);
+  }
+  return points;
+}
+
+// ------------------------------------------------------------------ knot
+
+const knot: ShowcaseScene = {
+  id: "knot",
+  title: "Smoke through a knot",
+  text:
+    "A trefoil knot, a signed distance volume computed in the page and placed as a solid, stands in a rising " +
+    "stream. Smoke from a line of sources below wraps around the tube and sheds vortices off its loops.",
+  async start(dcgrid, device) {
+    const cell = 0.05;
+    const size: Vec3 = [80, 112, 80];
+    const w = size[0] * cell;
+    const outflow = { type: "outflow" as const };
+    const p = await part(dcgrid, device, {
+      size,
+      cellSize: cell,
+      grid: "uniform",
+      dt: 1 / 60,
+      advection: "maccormack",
+      vorticityConfinement: 0.3,
+      densityDissipation: 0.15,
+      faces: { "-y": { type: "inflow", velocity: [0, 1.2, 0] }, "+y": outflow, "-x": outflow, "+x": outflow, "-z": outflow, "+z": outflow },
+    });
+    // The knot's tube: the distance to the closest point of the curve, less its radius
+    const curve = trefoil(360, 0.8);
+    const tube = 0.13;
+    const side = 2.2;
+    const sdf = sdfVolume(72, side, (x, y, z) => {
+      let d2 = Infinity;
+      for (const c of curve) d2 = Math.min(d2, (x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2);
+      return Math.sqrt(d2) - tube;
+    });
+    const center: Vec3 = [w / 2, 2.6, w / 2];
+    // Tipped back a little, so the stream meets the loops at different angles
+    const tilt = -0.35;
+    p.sim.setSolid(0, sdf, { center, size: [side, side, side], rotation: [Math.sin(tilt / 2), 0, 0, Math.cos(tilt / 2)] });
+    // Smoke from four sources in a row under the knot
+    const puff = ball(7, 0.5, 25);
+    for (let i = 0; i < 4; i++) p.sim.setSource(i, puff, { center: [w / 2 + (i - 1.5) * 0.4, 0.5, w / 2], size: [0.3, 0.3, 0.3] }, "density");
+    const settings: Partial<RenderSettings> = {
+      solidColor: [0.85, 0.62, 0.25],
+      solidColorTop: [0.95, 0.8, 0.45],
+      solidColorHeight: 1,
+      smokeColor: [0.8, 0.84, 0.9],
+      floorPattern: "plain",
+      floorColor: [0.35, 0.36, 0.38],
+      ambient: 0.45,
+    };
+    return {
+      orbit: { target: [w / 2, 2.6, w / 2], distance: 6.5, yaw: 0.5, pitch: 0.15 },
+      sun: [0.4, 0.8, 0.45],
+      fov: 60,
+      frame(_, step) {
+        stepAll([p], step);
+        return [{ renderer: p.renderer, settings }];
+      },
+      destroy: () => destroyAll([p]),
+    };
+  },
+};
+
+// ------------------------------------------------------------------ propeller
+
+/** A box's signed distance at p (half extents h), all in its own frame. */
+function boxDistance(p: Vec3, h: Vec3) {
+  const q = p.map((v, i) => Math.abs(v) - h[i]);
+  return Math.hypot(...q.map((v) => Math.max(v, 0))) + Math.min(Math.max(q[0], q[1], q[2]), 0);
+}
+
+const propeller: ShowcaseScene = {
+  id: "propeller",
+  title: "Spinning propeller",
+  text:
+    "A three-bladed propeller turns about its axis: a moving solid whose angular velocity the simulation " +
+    "pushes the air with, re-placed every step. Its pitched blades draw smoke in and blow it out downstream in a twisting jet.",
+  async start(dcgrid, device) {
+    const cell = 0.05;
+    const size: Vec3 = [112, 64, 64];
+    const dims = size.map((s) => s * cell) as Vec3;
+    const outflow = { type: "outflow" as const };
+    const dt = 1 / 90;
+    const p = await part(dcgrid, device, {
+      size,
+      cellSize: cell,
+      grid: "uniform",
+      dt,
+      advection: "maccormack",
+      vorticityConfinement: 0.2,
+      densityDissipation: 0.2,
+      faces: { "+y": outflow, "-x": outflow, "+x": outflow, "-z": outflow, "+z": outflow },
+    });
+    // Blades along the radius (y), pitched 30° about it, around a hub; the axis is x
+    const radius = 0.75;
+    const pitch = Math.PI / 6;
+    const side = 2 * radius + 0.1;
+    const sdf = sdfVolume(72, side, (x, y, z) => {
+      let d = Math.hypot(y, z) - 0.12;
+      d = Math.max(d, Math.abs(x) - 0.14);
+      for (let b = 0; b < 3; b++) {
+        // Into the blade's frame: turn about x to the blade, then undo its pitch about the radius
+        const a = (2 * Math.PI * b) / 3;
+        const ry = Math.cos(a) * y + Math.sin(a) * z;
+        const rz = -Math.sin(a) * y + Math.cos(a) * z;
+        const bx = Math.cos(pitch) * x - Math.sin(pitch) * rz;
+        const bz = Math.sin(pitch) * x + Math.cos(pitch) * rz;
+        d = Math.min(d, boxDistance([bx, ry - radius / 2 - 0.05, bz], [0.025, radius / 2, 0.11]) - 0.01);
+      }
+      return d;
+    });
+    const center: Vec3 = [1.4, dims[1] / 2, dims[2] / 2];
+    const spin = 7; // rad/s about +x
+    let angle = 0;
+    const place = () =>
+      p.sim.placeSolid(0, {
+        center,
+        size: [side, side, side],
+        rotation: [Math.sin(angle / 2), 0, 0, Math.cos(angle / 2)],
+        angularVelocity: [spin, 0, 0],
+      });
+    p.sim.setSolid(0, sdf, { center, size: [side, side, side], angularVelocity: [spin, 0, 0] });
+    // Smoke upstream of the propeller, which draws it in and blows it out the other side
+    const puff = ball(9, 0.5, 20);
+    p.sim.setSource(0, puff, { center: [0.45, center[1], center[2]], size: [0.25, 1.1, 1.1] }, "density");
+    const settings: Partial<RenderSettings> = {
+      solidColor: [0.75, 0.2, 0.18],
+      smokeColor: [0.85, 0.87, 0.9],
+      floorPattern: "checkerboard",
+      ambient: 0.4,
+    };
+    return {
+      orbit: { target: [dims[0] / 2, dims[1] / 2, dims[2] / 2], distance: 6, yaw: 0.9, pitch: 0.2 },
+      sun: [0.4, 0.8, 0.45],
+      fov: 60,
+      frame(_, step) {
+        p.sim.poll();
+        if (step && p.sim.ready && p.sim.stepsInFlight < 2) {
+          // The solid turns with the simulation's time
+          angle = (angle + spin * dt) % (2 * Math.PI);
+          place();
+          p.sim.step();
+        }
+        return [{ renderer: p.renderer, settings }];
+      },
+      destroy: () => destroyAll([p]),
+    };
+  },
+};
+
+export const SHOWCASE: ShowcaseScene[] = [campfire, knot, propeller, domains, ring, branching];
