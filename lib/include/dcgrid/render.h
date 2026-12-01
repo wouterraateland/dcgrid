@@ -58,6 +58,12 @@ typedef struct DCGridRenderSettings {
    * 1 per unit). 0 leaves a field unseen, such as a temperature.
    */
   float scalarColors[DCGRID_MAX_SCALARS][4];
+  /**
+   * Voxels along the longest axis of the sun transmittance volume that shades the smoke (0: 128).
+   * More give sharper shadows on large or finely refined domains, at more memory and time per step;
+   * it never exceeds the finest cells.
+   */
+  uint32_t lightResolution;
 } DCGridRenderSettings;
 
 void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);

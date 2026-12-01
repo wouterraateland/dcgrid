@@ -25,6 +25,9 @@ class Renderer {
   void invalidate() { lightVersion_ = ~0ull; }
 
  private:
+  /** (Re)creates the light volume with at most `voxels` voxels along the longest axis. */
+  void resizeLight(uint32_t voxels);
+
   FluidSimulation& sim_;
   std::shared_ptr<PipelineBuild> build_;
   BindGroupLayout renderLayout_, lightLayout_, densityLayout_;
@@ -36,7 +39,7 @@ class Renderer {
   // towards the sun through that texture.
   Texture lightTexture_, densityTexture_;
   std::array<uint32_t, 3> lightSize_{};
-  uint32_t lightFactor_ = 1;
+  uint32_t lightFactor_ = 1, lightVoxels_ = 0;
   /** Simulation version and sun direction the light volume was computed for. */
   uint64_t lightVersion_ = ~0ull;
   Vec3 lightSun_{};

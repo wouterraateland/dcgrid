@@ -353,6 +353,7 @@ async function main() {
   rendering.addBinding(render, "precise", { label: "Trilinear" });
   rendering.addBinding(render, "antialiasing", { label: "AA", min: 1, max: 8, step: 1, format: (v: number) => `${v}×${v}` });
   rendering.addBinding(render, "shadowSamples", { label: "Shadow samples", min: 4, max: 100, step: 1 });
+  rendering.addBinding(render, "lightResolution", { label: "Light volume", options: { "64³": 64, "128³": 0, "256³": 256, "512³": 512 } });
   rendering
     .addBinding(settings, "renderScale", { label: "Render scale", min: 0.25, max: 1, step: 0.05, format: (v: number) => `${Math.round(v * 100)}%` });
 

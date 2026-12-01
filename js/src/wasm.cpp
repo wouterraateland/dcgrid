@@ -185,7 +185,8 @@ json settingsToJson(const DCGridRenderSettings& s) {
           {"domainPosition", array(s.domainPosition)},
           {"domainRotation", array(s.domainRotation)},
           {"scalarColors", {array(s.scalarColors[0]), array(s.scalarColors[1]), array(s.scalarColors[2]),
-                            array(s.scalarColors[3])}}};
+                            array(s.scalarColors[3])}},
+          {"lightResolution", s.lightResolution}};
 }
 
 DCGridRenderSettings settingsFromJson(const json& j) {
@@ -208,6 +209,7 @@ DCGridRenderSettings settingsFromJson(const json& j) {
   readArray(j, "ambientColor", s.ambientColor);
   readArray(j, "domainPosition", s.domainPosition);
   readArray(j, "domainRotation", s.domainRotation);
+  if (j.contains("lightResolution")) s.lightResolution = j["lightResolution"];
   if (j.contains("scalarColors"))
     for (size_t i = 0; i < DCGRID_MAX_SCALARS && i < j["scalarColors"].size(); i++)
       readArray(j["scalarColors"][i], s.scalarColors[i]);

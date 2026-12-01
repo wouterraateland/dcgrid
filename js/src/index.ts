@@ -300,6 +300,11 @@ export interface RenderSettings {
    * (like the density's 1 per unit). Opacity 0 leaves a field unseen, such as a temperature.
    */
   scalarColors: [number, number, number, number][];
+  /**
+   * Voxels along the longest axis of the sun transmittance volume that shades the smoke (0: 128).
+   * More give sharper shadows on large or finely refined domains, at more memory and time per step.
+   */
+  lightResolution: number;
 }
 
 export interface SceneInfo {

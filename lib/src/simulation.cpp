@@ -648,20 +648,34 @@ Renderer::Renderer(FluidSimulation& sim) : sim_(sim) {
       },
       [](const std::string& entry) { return entry == "render" || entry == "light_volume" || entry == "light_density"; });
 
-  // Light volume of at most 128 voxels along each axis
-  const uint32_t* grid = sim.desc_.size;
-  lightFactor_ = std::max(1u, uint32_t(std::ceil(*std::max_element(grid, grid + 3) / 128.0)));
+  WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
+  s.magFilter = WGPUFilterMode_Linear;
+  s.minFilter = WGPUFilterMode_Linear;
+  sampler_ = Sampler(wgpuDeviceCreateSampler(ctx.device, &s));
+  resizeLight(128);
+}
+
+void Renderer::resizeLight(uint32_t voxels) {
+  const GpuContext& ctx = sim_.ctx_;
+  const uint32_t* grid = sim_.desc_.size;
+  // A whole number of finest cells per voxel
+  const uint32_t factor = std::max(1u, uint32_t(std::ceil(*std::max_element(grid, grid + 3) / double(voxels))));
+  if (factor == lightFactor_ && lightTexture_.texture) {
+    lightVoxels_ = voxels;
+    return;
+  }
+  // Recorded work may still use the old textures
+  if (sim_.runner_.recording()) sim_.runner_.submit();
+  lightVoxels_ = voxels;
+  lightFactor_ = factor;
   for (int i = 0; i < 3; i++) lightSize_[i] = std::max(1u, uint32_t(std::ceil(grid[i] / double(lightFactor_))));
   const WGPUExtent3D size = {lightSize_[0], lightSize_[1], lightSize_[2]};
   const WGPUTextureUsage usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding;
   lightTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
   densityTexture_ = Texture(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA16Float, size, usage);
-  WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
-  s.magFilter = WGPUFilterMode_Linear;
-  s.minFilter = WGPUFilterMode_Linear;
-  sampler_ = Sampler(wgpuDeviceCreateSampler(ctx.device, &s));
   lightGroup_ = createGroup(ctx, lightLayout_, {{3, lightTexture_.view}, {5, densityTexture_.view}, {6, nullptr, sampler_}});
   densityGroup_ = createGroup(ctx, densityLayout_, {{4, densityTexture_.view}});
+  invalidate();
 }
 
 bool Renderer::ready() const { return build_->done() && !build_->failed(); }
@@ -710,6 +724,9 @@ void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSetting
   if (!(wgpuTextureGetUsage(target) & WGPUTextureUsage_StorageBinding))
     throw std::invalid_argument("Render targets need the storage binding usage");
   const uint32_t w = wgpuTextureGetWidth(target), h = wgpuTextureGetHeight(target);
+  if (settings.lightResolution > 1024) throw std::invalid_argument("The light volume has at most 1024 voxels per axis");
+  const uint32_t voxels = settings.lightResolution ? settings.lightResolution : 128;
+  if (voxels != lightVoxels_) resizeLight(voxels);
   ViewState& view = sim_.view_;
   view.camera = camera;
   view.settings = settings;
