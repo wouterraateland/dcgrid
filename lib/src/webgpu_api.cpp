@@ -62,6 +62,8 @@ class WebGPUSimulation : public DCGridSimulation {
   void placeSolid(uint32_t i, const DCGridSolid& s) override { sim_->placeSolid(i, s); }
   void setSource(uint32_t i, const DCGridHostVolume* v, const DCGridPlacement* p) override { sim_->setSource(i, v, p); }
   void placeSource(uint32_t i, const DCGridPlacement& p) override { sim_->placeSource(i, p); }
+  void updateSolid(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSolid(i, o, r); }
+  void updateSource(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSource(i, o, r); }
   void setInflowMap(uint32_t face, const float* values) override { sim_->setInflowMap(face, values); }
   void stats(DCGridStats& s) const override {
     sim_->stats(s);
@@ -109,6 +111,23 @@ DCGridResult dcgridSampleFieldWebGPU(DCGridSimulation* sim, DCGridField field, W
   return guard([&] {
     if (!target || field > DCGRID_FIELD_CELL_SIZE) throw std::invalid_argument("dcgridSampleFieldWebGPU needs a field and a texture");
     if (!webgpu(sim).sim().sampleField(field, target)) throw NotReady("The field pipelines are compiling");
+  });
+}
+
+DCGridResult dcgridSetSolidTextureWebGPU(DCGridSimulation* sim, uint32_t index, WGPUTexture sdf, const DCGridSolid* solid) {
+  return guard([&] {
+    if (index >= DCGRID_MAX_SOLIDS) throw std::invalid_argument("Solids are numbered 0 to " + std::to_string(DCGRID_MAX_SOLIDS - 1));
+    if (solid) validateSolid(*solid);
+    webgpu(sim).sim().setSolidTexture(index, sdf, solid);
+  });
+}
+
+DCGridResult dcgridSetSourceTextureWebGPU(DCGridSimulation* sim, uint32_t index, WGPUTexture volume,
+                                          const DCGridPlacement* placement) {
+  return guard([&] {
+    if (index >= DCGRID_MAX_SOURCES) throw std::invalid_argument("Sources are numbered 0 to " + std::to_string(DCGRID_MAX_SOURCES - 1));
+    if (placement) validatePlacement(*placement);
+    webgpu(sim).sim().setSourceTexture(index, volume, placement);
   });
 }
 

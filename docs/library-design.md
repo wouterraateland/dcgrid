@@ -92,6 +92,6 @@ The C API is in [lib/include/dcgrid/dcgrid.h](../lib/include/dcgrid/dcgrid.h) an
 - **Platforms not run.** Linux and Windows builds are only checked by CI; the CUDA backend has not run on a GPU; the browser demo was checked in Chrome only.
 - **Deployment.** GitHub Actions builds the demo (including the WebAssembly) and deploys it to Vercel prebuilt; Vercel's own builds are off.
 - **Publishing.** Releases publish from GitHub Actions with npm's trusted publishing on a `js-v*` tag (release.yml, `npm` environment), without a stored token. The registry also holds a deprecated placeholder version `0.0.0-stage` from npm's staged publishing; `0.2.0` and `0.2.1` have the same code.
-- **Volume input cost.** Volumes are uploaded whole. Sparse or GPU-side updates (`WGPUTexture` input) would help scenes with moving solids.
+- **Volume input cost.** Host volumes are converted to half floats on the CPU. Region updates (`dcgridUpdateSolid`) and caller-owned textures (`dcgridSetSolidTextureWebGPU`) avoid re-uploading whole volumes, but a texture-backed solid still recomputes the fluidity of every cell when it changes.
 - **CUDA and threads.** All CUDA simulations share one `__constant__` parameter block, so two CUDA simulations must not record from different threads at once.
 - **Golden-image tolerance.** The thresholds (mean 0.5/255, 0.2% of pixels off by more than 16) are a guess for other GPUs; the references come from an Apple M1.

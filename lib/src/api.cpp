@@ -168,6 +168,24 @@ DCGridResult dcgridPlaceSource(DCGridSimulation* sim, uint32_t index, const DCGr
   });
 }
 
+DCGridResult dcgridUpdateSolid(DCGridSimulation* sim, uint32_t index, const uint32_t offset[3],
+                               const DCGridHostVolume* region) {
+  return guard([&] {
+    if (!sim || !offset || !region) throw std::invalid_argument("dcgridUpdateSolid needs a simulation, an offset and a region");
+    if (index >= DCGRID_MAX_SOLIDS) throw std::invalid_argument("Solids are numbered 0 to " + std::to_string(DCGRID_MAX_SOLIDS - 1));
+    sim->updateSolid(index, offset, *region);
+  });
+}
+
+DCGridResult dcgridUpdateSource(DCGridSimulation* sim, uint32_t index, const uint32_t offset[3],
+                                const DCGridHostVolume* region) {
+  return guard([&] {
+    if (!sim || !offset || !region) throw std::invalid_argument("dcgridUpdateSource needs a simulation, an offset and a region");
+    if (index >= DCGRID_MAX_SOURCES) throw std::invalid_argument("Sources are numbered 0 to " + std::to_string(DCGRID_MAX_SOURCES - 1));
+    sim->updateSource(index, offset, *region);
+  });
+}
+
 DCGridResult dcgridSetSolids(DCGridSimulation* sim, const DCGridHostVolume* sdf) {
   return guard([&] {
     if (!sim) throw std::invalid_argument("No simulation");

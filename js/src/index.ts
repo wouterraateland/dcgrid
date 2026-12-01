@@ -524,9 +524,18 @@ export class Simulation {
   /**
    * Solid `index` (below MAX_SOLIDS): a signed distance volume in meters (negative inside) filling
    * `placement` (by default the whole domain); null removes it. Solids combine as their union.
+   *
+   * A 3D GPUTexture of yours (r16float, or r32float with the float32-filterable feature; TEXTURE_BINDING)
+   * is referenced instead of copied: write into it with your own passes, then call `placeSolid` so
+   * the cells' fluidity follows. Do not destroy it while it is set.
    */
-  setSolid(index: number, sdf: Volume | null, placement?: Placement): void {
+  setSolid(index: number, sdf: Volume | GPUTexture | null, placement?: Placement): void {
     this.setSlot(1, index, sdf, placement);
+  }
+
+  /** Overwrites part of a solid set from a Volume: `region` at voxel `offset`. */
+  updateSolid(index: number, offset: Vec3, region: Volume): void {
+    this.updateSlot(1, index, offset, region);
   }
 
   /** Moves a solid that is set, without uploading its volume again. */
@@ -537,9 +546,16 @@ export class Simulation {
   /**
    * Source `index` (below MAX_SOURCES), added every step: density per second (scalar volume) or
    * velocity in m/s² (vector volume) filling `placement` (by default the whole domain); null removes it.
+   * A 3D GPUTexture of yours is referenced instead: r16float or r32float for density, rgba16float or
+   * rgba32float for velocity (32-bit formats need the float32-filterable feature).
    */
-  setSource(index: number, volume: Volume | null, placement?: Placement): void {
+  setSource(index: number, volume: Volume | GPUTexture | null, placement?: Placement): void {
     this.setSlot(0, index, volume, placement);
+  }
+
+  /** Overwrites part of a source set from a Volume: `region` at voxel `offset`. */
+  updateSource(index: number, offset: Vec3, region: Volume): void {
+    this.updateSlot(0, index, offset, region);
   }
 
   /** Moves a source that is set, without uploading its volume again. */
@@ -601,12 +617,28 @@ export class Simulation {
     this.m._dcgridDestroy(this.ptr);
   }
 
-  private setSlot(solid: number, index: number, volume: Volume | null, placement: Placement | undefined) {
+  private setSlot(solid: number, index: number, volume: Volume | GPUTexture | null, placement: Placement | undefined) {
+    if (volume && "createView" in volume) {
+      const texture = volume;
+      const code = this.dcgrid.withString(JSON.stringify(placement ?? null), (s) =>
+        this.dcgrid.withTexture(texture, this.device, (t) => this.m._dcgridJsSetSlotTexture(this.ptr, solid, index, t, s)),
+      );
+      this.dcgrid.check(code);
+      return;
+    }
     const [nx, ny, nz, channels] = volumeShape(volume);
     const code = this.dcgrid.withFloats(volume?.data ?? null, (p) =>
       this.dcgrid.withString(JSON.stringify(placement ?? null), (s) =>
         this.m._dcgridJsSetSlot(this.ptr, solid, index, nx, ny, nz, channels, p, s),
       ),
+    );
+    this.dcgrid.check(code);
+  }
+
+  private updateSlot(solid: number, index: number, offset: Vec3, region: Volume) {
+    const [nx, ny, nz, channels] = volumeShape(region);
+    const code = this.dcgrid.withFloats(region.data, (p) =>
+      this.m._dcgridJsUpdateSlot(this.ptr, solid, index, ...offset, nx, ny, nz, channels, p),
     );
     this.dcgrid.check(code);
   }

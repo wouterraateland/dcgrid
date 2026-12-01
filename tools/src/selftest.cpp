@@ -297,6 +297,115 @@ void testSlots(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+/** IEEE half of a float in the normal range (test data only). */
+uint16_t toHalf(float f) {
+  uint32_t x;
+  std::memcpy(&x, &f, 4);
+  const uint32_t sign = (x >> 16) & 0x8000u;
+  const int32_t exponent = int32_t((x >> 23) & 0xff) - 112;
+  if (exponent <= 0) return uint16_t(sign);
+  return uint16_t(sign | (uint32_t(exponent) << 10) | ((x >> 13) & 0x3ffu));
+}
+
+/** A half-float 3D texture of the caller's, written from floats (1 or 4 channels). */
+Texture halfTexture(const GpuContext& ctx, uint32_t n, uint32_t channels, const std::vector<float>& values) {
+  Texture t(ctx, WGPUTextureDimension_3D, channels == 1 ? WGPUTextureFormat_R16Float : WGPUTextureFormat_RGBA16Float,
+            {n, n, n}, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc);
+  std::vector<uint16_t> half(values.size());
+  for (size_t i = 0; i < values.size(); i++) half[i] = toHalf(values[i]);
+  WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  dst.texture = t.texture;
+  WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+  layout.bytesPerRow = 2 * channels * n;
+  layout.rowsPerImage = n;
+  const WGPUExtent3D size = {n, n, n};
+  wgpuQueueWriteTexture(ctx.queue, &dst, half.data(), half.size() * 2, &layout, &size);
+  return t;
+}
+
+/** Volumes from textures the caller owns, and region updates of host volumes. */
+void testTextures(const Device& gpu, DCGridGrid grid) {
+  std::printf("%s grid: volume textures and region updates\n", grid == DCGRID_GRID_ADAPTIVE ? "Adaptive" : "Uniform");
+  const GpuContext& ctx = gpu.ctx;
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.grid = grid;
+  desc.size[0] = desc.size[1] = desc.size[2] = 64;
+  desc.cellSize = 100;
+  desc.maxBlocks = 4096 + 512 + 64 + 8 + 1;
+  desc.dt = 1;
+  desc.criterion = DCGRID_CRITERION_STATIC;
+  DCGridSimulation* sim = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  waitReady(gpu, sim);
+  const uint32_t n = 32;
+  Texture scalar = fieldTexture(ctx, n, WGPUTextureFormat_R32Float);
+  Texture vector = fieldTexture(ctx, n, WGPUTextureFormat_RGBA32Float);
+  const size_t center = (size_t(n / 2) * n + n / 2) * n + n / 2;
+
+  // A ball written by the caller into a texture; then cleared, with dcgridPlaceSolid to refresh
+  const uint32_t sn = 16;
+  const std::vector<float> ball = sdfVolume(sn, 6400, [](float x, float y, float z) {
+    return std::sqrt((x - .5f) * (x - .5f) + (y - .5f) * (y - .5f) + (z - .5f) * (z - .5f)) - .25f;
+  });
+  Texture sdf = halfTexture(ctx, sn, 1, ball);
+  DCGridSolid whole{};
+  check(dcgridSetSolidTextureWebGPU(sim, 2, sdf.texture, &whole));
+  steps(gpu, sim, 1);
+  auto fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(fluid[center] < .01f && fluid[0] > .99f, "a solid from a texture of the caller's");
+  Texture empty = halfTexture(ctx, sn, 1, std::vector<float>(size_t(sn) * sn * sn, 1000));
+  WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(ctx.device, nullptr);
+  WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  from.texture = empty.texture;
+  to.texture = sdf.texture;
+  const WGPUExtent3D extent = {sn, sn, sn};
+  wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
+  WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, nullptr);
+  wgpuQueueSubmit(ctx.queue, 1, &commands);
+  wgpuCommandBufferRelease(commands);
+  wgpuCommandEncoderRelease(encoder);
+  check(dcgridPlaceSolid(sim, 2, &whole));
+  steps(gpu, sim, 1);
+  fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(fluid[center] > .99f, "the solid follows the texture's new contents");
+
+  // A velocity source from an rgba16float texture: 10 m/s² along +x
+  std::vector<float> push(size_t(4) * sn * sn * sn, 0);
+  for (size_t i = 0; i < push.size(); i += 4) push[i] = 10;
+  Texture pushTexture = halfTexture(ctx, sn, 4, push);
+  check(dcgridSetSourceTextureWebGPU(sim, 1, pushTexture.texture, nullptr));
+  steps(gpu, sim, 1);
+  const auto vel = sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4);
+  expect(vel[4 * center] > 5, "a velocity source from a texture (v.x " + std::to_string(vel[4 * center]) + ")");
+
+  Texture flat(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_R16Float, {sn, sn, 1}, WGPUTextureUsage_TextureBinding);
+  expect(dcgridSetSolidTextureWebGPU(sim, 0, flat.texture, nullptr) == DCGRID_ERROR_INVALID_ARGUMENT, "2D textures are rejected");
+  expect(dcgridSetSolidTextureWebGPU(sim, 0, pushTexture.texture, nullptr) == DCGRID_ERROR_INVALID_ARGUMENT,
+         "vector textures are rejected for solids");
+  Texture bytes(ctx, WGPUTextureDimension_3D, WGPUTextureFormat_RGBA8Unorm, {sn, sn, sn}, WGPUTextureUsage_TextureBinding);
+  expect(dcgridSetSourceTextureWebGPU(sim, 0, bytes.texture, nullptr) == DCGRID_ERROR_INVALID_ARGUMENT,
+         "unfiltered formats are rejected");
+
+  // Region updates: an empty host volume, then a solid block written into its middle
+  check(dcgridSetSourceTextureWebGPU(sim, 1, pushTexture.texture, nullptr));
+  check(dcgridSetSource(sim, 1, nullptr, nullptr));
+  const std::vector<float> clear(size_t(sn) * sn * sn, 1000), block(64, -1000);
+  DCGridHostVolume clearVolume{{sn, sn, sn}, 1, clear.data()}, blockVolume{{4, 4, 4}, 1, block.data()};
+  check(dcgridSetSolid(sim, 2, &clearVolume, nullptr));
+  const uint32_t middle[3] = {6, 6, 6};
+  check(dcgridUpdateSolid(sim, 2, middle, &blockVolume));
+  steps(gpu, sim, 1);
+  fluid = sample(gpu, sim, DCGRID_FIELD_FLUIDITY, scalar, 1);
+  expect(fluid[center] < .01f && fluid[0] > .99f, "a region written into a solid");
+  const uint32_t past[3] = {14, 0, 0};
+  expect(dcgridUpdateSolid(sim, 2, past, &blockVolume) == DCGRID_ERROR_INVALID_ARGUMENT, "regions past the volume are rejected");
+  expect(dcgridUpdateSource(sim, 0, middle, &blockVolume) == DCGRID_ERROR_INVALID_ARGUMENT, "updating an unset source");
+  check(dcgridSetSolidTextureWebGPU(sim, 3, sdf.texture, nullptr));
+  expect(dcgridUpdateSolid(sim, 3, middle, &blockVolume) == DCGRID_ERROR_INVALID_ARGUMENT, "updating a texture of the caller's");
+  dcgridDestroy(sim);
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -330,6 +439,8 @@ int runSelfTest() {
     testGrid(gpu, DCGRID_GRID_UNIFORM);
     testSlots(gpu, DCGRID_GRID_ADAPTIVE);
     testSlots(gpu, DCGRID_GRID_UNIFORM);
+    testTextures(gpu, DCGRID_GRID_ADAPTIVE);
+    testTextures(gpu, DCGRID_GRID_UNIFORM);
     testErrors(gpu);
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());

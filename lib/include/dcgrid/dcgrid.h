@@ -220,6 +220,16 @@ DCGridResult dcgridSetSource(DCGridSimulation* sim, uint32_t index, const DCGrid
 /** Moves a source that is set, without uploading its volume again. */
 DCGridResult dcgridPlaceSource(DCGridSimulation* sim, uint32_t index, const DCGridPlacement* placement);
 
+/**
+ * Overwrites part of a solid set from host memory: `region` (its size and data; 1 channel) at voxel
+ * `offset` of the solid's volume. Cheaper than setting the whole volume again.
+ */
+DCGridResult dcgridUpdateSolid(DCGridSimulation* sim, uint32_t index, const uint32_t offset[3],
+                               const DCGridHostVolume* region);
+/** Overwrites part of a source set from host memory (region with the source's channels). */
+DCGridResult dcgridUpdateSource(DCGridSimulation* sim, uint32_t index, const uint32_t offset[3],
+                                const DCGridHostVolume* region);
+
 /** Removes every solid and sets solid 0 to `sdf` over the whole domain (NULL: no solids). */
 DCGridResult dcgridSetSolids(DCGridSimulation* sim, const DCGridHostVolume* sdf);
 /**

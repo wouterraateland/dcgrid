@@ -27,6 +27,23 @@ DCGridResult dcgridCreateWebGPU(WGPUInstance instance, WGPUDevice device, const 
  */
 DCGridResult dcgridSampleFieldWebGPU(DCGridSimulation* sim, DCGridField field, WGPUTexture target);
 
+/**
+ * Solid `index` from a 3D texture the caller owns (r16float, or r32float on a device with the
+ * float32-filterable feature; texture binding usage), filling `solid`'s placement (NULL: the whole
+ * domain). The simulation keeps a reference and samples the texture when it steps and renders, so a
+ * compute pass of the caller's can write it. After writing new distances, call dcgridPlaceSolid
+ * (or this again) so the cells' fluidity follows. Do not destroy the texture while it is set.
+ */
+DCGridResult dcgridSetSolidTextureWebGPU(DCGridSimulation* sim, uint32_t index, WGPUTexture sdf,
+                                         const DCGridSolid* solid);
+/**
+ * Source `index` from a 3D texture the caller owns: density per second (r16float or r32float) or
+ * velocity in m/s² (xyz of rgba16float or rgba32float), filling `placement` (NULL: the whole
+ * domain). 32-bit formats need the float32-filterable feature. Read at every step.
+ */
+DCGridResult dcgridSetSourceTextureWebGPU(DCGridSimulation* sim, uint32_t index, WGPUTexture volume,
+                                          const DCGridPlacement* placement);
+
 /** Submits recorded work (field samples) now. */
 void dcgridFlush(DCGridSimulation* sim);
 

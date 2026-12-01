@@ -185,6 +185,47 @@ test("places solids and sources", async () => {
   sim.destroy();
 });
 
+test("takes volumes from GPU textures and updates regions", async () => {
+  const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
+  await sim.whenReady();
+  const n = 16;
+  const scalar = volumeTexture(32, "r32float");
+  const fluidAtCenter = async () => {
+    sim.step();
+    await sim.idle();
+    await sim.sampleField("fluidity", scalar);
+    return (await readVolume(scalar, 1))[(16 * 32 + 16) * 32 + 16];
+  };
+  // A ball of radius 1600 m in an r16float texture of ours, then rewritten as empty
+  const ball = new Float32Array(n ** 3);
+  for (let z = 0; z < n; z++)
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++)
+        ball[(z * n + y) * n + x] = (Math.hypot(x / (n - 1) - 0.5, y / (n - 1) - 0.5, z / (n - 1) - 0.5) - 0.25) * 6400;
+  const half = (f) => {
+    const b = new DataView(new ArrayBuffer(4));
+    b.setFloat32(0, f);
+    const x = b.getUint32(0), e = ((x >> 23) & 0xff) - 112;
+    return e <= 0 ? (x >> 16) & 0x8000 : ((x >> 16) & 0x8000) | (e << 10) | ((x >> 13) & 0x3ff);
+  };
+  const sdf = device.createTexture({ size: [n, n, n], dimension: "3d", format: "r16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  device.queue.writeTexture({ texture: sdf }, Uint16Array.from(ball, half), { bytesPerRow: 2 * n, rowsPerImage: n }, [n, n, n]);
+  sim.setSolid(0, sdf);
+  assert.ok((await fluidAtCenter()) < 0.01, "a solid from a texture");
+  device.queue.writeTexture({ texture: sdf }, new Uint16Array(n ** 3).fill(half(1000)), { bytesPerRow: 2 * n, rowsPerImage: n }, [n, n, n]);
+  sim.placeSolid(0, {});
+  assert.ok((await fluidAtCenter()) > 0.99, "the solid follows the texture");
+  const bytes = device.createTexture({ size: [n, n, n], dimension: "3d", format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING });
+  assert.throws(() => sim.setSource(0, bytes), (e) => e.code === "invalid_argument");
+
+  sim.setSolid(0, { size: [n, n, n], data: new Float32Array(n ** 3).fill(1000) });
+  sim.updateSolid(0, [6, 6, 6], { size: [4, 4, 4], data: new Float32Array(64).fill(-1000) });
+  assert.ok((await fluidAtCenter()) < 0.01, "a region written into a solid");
+  assert.throws(() => sim.updateSolid(0, [14, 0, 0], { size: [4, 4, 4], data: new Float32Array(64) }), (e) => e.code === "invalid_argument");
+  sim.destroy();
+  sdf.destroy();
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

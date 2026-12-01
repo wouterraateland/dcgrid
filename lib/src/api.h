@@ -48,6 +48,12 @@ struct DCGridSimulation {
   virtual void placeSource(uint32_t, const DCGridPlacement&) {
     throw Unsupported("This backend has whole-domain sources only (dcgridSetSources)");
   }
+  virtual void updateSolid(uint32_t, const uint32_t*, const DCGridHostVolume&) {
+    throw Unsupported("This backend cannot update part of a solid");
+  }
+  virtual void updateSource(uint32_t, const uint32_t*, const DCGridHostVolume&) {
+    throw Unsupported("This backend cannot update part of a source");
+  }
   virtual void setInflowMap(uint32_t face, const float* values) = 0;
   virtual void stats(DCGridStats& stats) const = 0;
 

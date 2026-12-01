@@ -77,6 +77,12 @@ class FluidSimulation {
   void placeSolid(uint32_t index, const DCGridSolid& solid);
   void setSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement);
   void placeSource(uint32_t index, const DCGridPlacement& placement);
+  /** Slots from textures the caller owns (referenced, not copied). */
+  void setSolidTexture(uint32_t index, WGPUTexture sdf, const DCGridSolid* solid);
+  void setSourceTexture(uint32_t index, WGPUTexture volume, const DCGridPlacement* placement);
+  /** Overwrites part of a slot set from host memory. */
+  void updateSolid(uint32_t index, const uint32_t* offset, const DCGridHostVolume& region);
+  void updateSource(uint32_t index, const uint32_t* offset, const DCGridHostVolume& region);
   void setInflowMap(uint32_t face, const float* values);
 
   /** Records a field resample into a 3D texture; false while the field pipelines compile. */
@@ -135,10 +141,18 @@ class FluidSimulation {
   BindGroup group_, sceneGroup_;
 
  private:
-  /** A solid or source slot: its volume texture, if set. */
+  /** A solid or source slot: a volume uploaded from host memory, or a texture of the caller's. */
   struct SceneVolume {
-    Texture texture;
-    bool set() const { return texture.texture != nullptr; }
+    Texture owned;
+    GpuHandle<WGPUTexture, wgpuTextureRelease> external;
+    TextureView externalView;
+    bool set() const { return owned.texture || external; }
+    WGPUTextureView view() const { return owned.texture ? owned.view : externalView.get(); }
+    void clear() {
+      owned = Texture();
+      externalView.reset();
+      external.reset();
+    }
   };
 
   void rebuildSceneGroup();
@@ -150,6 +164,10 @@ class FluidSimulation {
   void storeSource(uint32_t index, const DCGridHostVolume* volume, const DCGridPlacement* placement);
   void placeSolidRows(uint32_t index, const DCGridPlacement& placement);
   void placeSourceRows(uint32_t index, const DCGridPlacement& placement);
+  /** Checks and references a caller's texture for a slot; returns whether it holds vectors. */
+  bool referenceTexture(SceneVolume& slot, WGPUTexture texture, bool solid);
+  void updateSlot(SceneVolume& slot, const char* what, uint32_t index, const uint32_t* offset,
+                  const DCGridHostVolume& region);
 
   State state_ = State::Building;
   bool resetRequested_ = true;

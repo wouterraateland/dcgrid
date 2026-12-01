@@ -297,6 +297,26 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetSlot(DCGridSimulation* sim, int sol
   });
 }
 
+/** A solid or source slot from a texture of the caller's and a placement (JSON or null). */
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetSlotTexture(DCGridSimulation* sim, int solid, uint32_t index,
+                                                         WGPUTexture texture, const char* placement) {
+  return guarded([&] {
+    const json j = json::parse(placement);
+    DCGridSolid s{placementFromJson(j)};
+    if (solid) return dcgridSetSolidTextureWebGPU(sim, index, texture, j.is_null() ? nullptr : &s);
+    return dcgridSetSourceTextureWebGPU(sim, index, texture, j.is_null() ? nullptr : &s.placement);
+  });
+}
+
+/** Overwrites part of a solid or source slot set from host memory. */
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsUpdateSlot(DCGridSimulation* sim, int solid, uint32_t index, uint32_t ox,
+                                                     uint32_t oy, uint32_t oz, uint32_t nx, uint32_t ny, uint32_t nz,
+                                                     uint32_t channels, const float* data) {
+  const uint32_t offset[3] = {ox, oy, oz};
+  DCGridHostVolume v{{nx, ny, nz}, channels, data};
+  return solid ? dcgridUpdateSolid(sim, index, offset, &v) : dcgridUpdateSource(sim, index, offset, &v);
+}
+
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsPlaceSlot(DCGridSimulation* sim, int solid, uint32_t index, const char* placement) {
   return guarded([&] {
     const json j = json::parse(placement);
