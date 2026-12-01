@@ -46,7 +46,7 @@ tests/golden/  reference renders for dcgrid --golden
 
 - **One host.** The C++ core runs natively and, compiled to WebAssembly, in the browser. A JS `GPUDevice` crosses into wasm with emdawnwebgpu's `importJsDevice`, so a page keeps its own device and the library records into it.
 - **Native** builds run on Dawn's prebuilt releases (or wgpu-native with `-DDCGRID_WEBGPU=wgpu`). Dawn uses the browser's shader compiler (Tint), so native renders match the browser.
-- **Packaging.** `cmake --install` installs `dcgrid_core`, `dcgrid`, the headers and a CMake package (`find_package(dcgrid)`); consumers link their own WebGPU implementation. `js/` builds the npm package (not published yet).
+- **Packaging.** `cmake --install` installs `dcgrid_core`, `dcgrid`, the headers and a CMake package (`find_package(dcgrid)`); consumers link their own WebGPU implementation. `js/` builds the npm package, published as [`dcgrid`](https://www.npmjs.com/package/dcgrid) (0.2.1).
 
 The C API is in [lib/include/dcgrid/dcgrid.h](../lib/include/dcgrid/dcgrid.h) and its backend headers.
 
@@ -82,14 +82,15 @@ The C API is in [lib/include/dcgrid/dcgrid.h](../lib/include/dcgrid/dcgrid.h) an
 
 ## Phase 5 results: packaging and CI
 
-- CMake install and package config (tested with a separate project linking `dcgrid::dcgrid` and Dawn), the npm package in `js/` (not published).
+- CMake install and package config (tested with a separate project linking `dcgrid::dcgrid` and Dawn), and the npm package, published as `dcgrid` 0.2.1. It ships the project licence and the notices of the third-party code compiled into the WebAssembly (nlohmann/json, Emscripten). Installed from the registry, it passes the API tests and bundles with Vite.
 - CI builds the native tool on Linux, macOS and Windows (and on wgpu-native), the WebAssembly package and the demo, and the CUDA backend in `nvidia/cuda`. GitHub's runners have no GPU, so the GPU checks run locally: `dcgrid --selftest`, `dcgrid --golden tests/golden` (7 preset renders, identical run to run on M1) and `npm test` in `js/`.
 - Embedded shaders are byte arrays now: MSVC limits string literals to about 16 KB and `dcgrid.wgsl` is twice that.
 
 ## Risks and open questions
 
 - **Platforms not run.** Linux and Windows builds are only checked by CI; the CUDA backend has not run on a GPU; the browser demo was checked in Chrome only.
-- **Deployment.** The demo's build now compiles WebAssembly. `js/scripts/build-wasm.sh` installs Emscripten (and CMake with pip) when missing, which should work on Vercel but has not been tried; alternatively deploy a prebuilt `web/dist` or depend on a published npm package.
+- **Deployment.** GitHub Actions builds the demo (including the WebAssembly) and deploys it to Vercel prebuilt; Vercel's own builds are off.
+- **Publishing.** The npm account requires two-factor codes, so releases are published by hand. npm's trusted publishing (from GitHub Actions, no stored token) could take over; it is configured on the package's settings page. The registry also holds a placeholder version `0.0.0-stage` from npm's staged publishing; `0.2.0` and `0.2.1` have the same code.
 - **Volume input cost.** Volumes are uploaded whole. Sparse or GPU-side updates (`WGPUTexture` input) would help scenes with moving solids.
 - **CUDA and threads.** All CUDA simulations share one `__constant__` parameter block, so two CUDA simulations must not record from different threads at once.
 - **Golden-image tolerance.** The thresholds (mean 0.5/255, 0.2% of pixels off by more than 16) are a guess for other GPUs; the references come from an Apple M1.

@@ -3,7 +3,7 @@
 DCGrid is an adaptive grid structure for memory-constrained fluid simulation on the GPU. This repository turns it into one library for the browser and native code:
 
 - `lib/`: **libdcgrid**, a C API ([include/dcgrid/dcgrid.h](lib/include/dcgrid/dcgrid.h)) with a WebGPU backend in C++ on `webgpu.h`, and an optional render module. It takes a device from the caller and never blocks. The WGSL shaders, the preset scenes and the buffer layout live here too.
-- `js/`: the **`dcgrid` npm package**, the library compiled to WebAssembly with a TypeScript wrapper that takes a `GPUDevice`.
+- `js/`: the **[`dcgrid` npm package](https://www.npmjs.com/package/dcgrid)**, the library compiled to WebAssembly with a TypeScript wrapper that takes a `GPUDevice`.
 - `web/`: the browser demo, on the npm package.
 - `tools/`: `dcgrid`, a native developer tool on the library (window, benchmark, profiler, offline rendering, self-test, golden images).
 - `cuda/`: the original CUDA implementation from the paper, now a second backend behind the same C API (the core smoke solver), with its own viewer and headless mode.
@@ -14,7 +14,12 @@ DCGrid is an adaptive grid structure for memory-constrained fluid simulation on 
 
 A simulation is a domain of cells, six boundary faces and three optional volumes: solids as a signed distance in meters, and density and velocity sources. Volumes span the domain at any resolution with voxels on its corners. The adaptive grid refines where vorticity or density is highest, or towards a fixed focus.
 
-In JavaScript (`npm install dcgrid`, once published; for now build `js/`):
+In JavaScript:
+
+```sh
+npm install dcgrid
+```
+
 
 ```ts
 import { DCGrid } from "dcgrid";
@@ -57,7 +62,7 @@ Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failure
 
 **Live demo: [dcgrid.vercel.app](https://dcgrid.vercel.app)** (needs a browser with WebGPU).
 
-The demo in `web/` runs the npm package from `js/`. Building it compiles the library to WebAssembly, which needs CMake and [Emscripten](https://emscripten.org) 4.0.10 or later; without `emcc` on the PATH, the build installs the Emscripten SDK into `.emsdk/` first.
+The demo in `web/` runs the npm package from `js/` (the source, not the published version, so it always matches `lib/`). Building it compiles the library to WebAssembly, which needs CMake and [Emscripten](https://emscripten.org) 4.0.10 or later; without `emcc` on the PATH, the build installs the Emscripten SDK into `.emsdk/` first.
 
 ```sh
 cd web
