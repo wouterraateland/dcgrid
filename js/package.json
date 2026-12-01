@@ -1,7 +1,25 @@
 {
   "name": "dcgrid",
   "version": "0.2.0",
-  "description": "Adaptive-grid smoke simulation on WebGPU (DCGrid), compiled to WebAssembly",
+  "description": "Adaptive-grid smoke simulation (DCGrid) on WebGPU, compiled to WebAssembly",
+  "keywords": [
+    "webgpu",
+    "fluid",
+    "smoke",
+    "simulation",
+    "adaptive-grid",
+    "wasm",
+    "dcgrid"
+  ],
+  "homepage": "https://dcgrid.vercel.app",
+  "bugs": {
+    "url": "https://github.com/wouterraateland/dcgrid/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wouterraateland/dcgrid.git",
+    "directory": "js"
+  },
   "license": "GPL-3.0-only",
   "type": "module",
   "main": "./dist/index.js",
@@ -14,14 +32,17 @@
     "./dcgrid.wasm": "./dist/dcgrid.wasm"
   },
   "files": [
-    "dist"
+    "dist",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE.md"
   ],
   "sideEffects": false,
   "scripts": {
     "build:wasm": "sh scripts/build-wasm.sh",
-    "build:ts": "tsc -p tsconfig.json && cp build/dcgrid.mjs build/dcgrid.wasm src/dcgrid.d.mts dist/",
+    "build:ts": "tsc -p tsconfig.json && cp build/dcgrid.mjs build/dcgrid.wasm src/dcgrid.d.mts dist/ && cp ../LICENCE.md LICENSE.md",
     "build": "npm run build:wasm && npm run build:ts",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "prepublishOnly": "npm run build"
   },
   "devDependencies": {
     "@webgpu/types": "0.1.64",
