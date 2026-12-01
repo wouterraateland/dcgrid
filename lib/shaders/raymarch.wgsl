@@ -22,13 +22,27 @@ const R_DEBUG: u32 = 3u;
 
 // What the raymarch sees at pos: the grid's sample, with the extra scalar fields drawn in color added
 // to the smoke's opacity and color
+// Smoke color at a density (smokeRamp, or smokeColor without stops)
+fn smokeColorAt(density: f32) -> vec3f {
+  let n = params.smokeRampCount;
+  if (n == 0u) { return params.smokeColor.rgb; }
+  var c = params.smokeRamp[0].rgb;
+  for (var i = 1u; i < n; i++) {
+    let a = params.smokeRamp[i - 1u];
+    let b = params.smokeRamp[i];
+    if (density > a.w) { c = mix(a.rgb, b.rgb, clamp((density - a.w) / max(b.w - a.w, 1e-12), 0.0, 1.0)); }
+  }
+  return c;
+}
+
 fn renderSample(pos: vec3f) -> Aux {
   var aux = sampleGrid(pos);
-  aux.tint = params.smokeColor.rgb;
+  let smoke = smokeColorAt(select(max(aux.density, 0.0), aux.smoke, isWeather()));
+  aux.tint = smoke;
   if (params.renderScalars == 0u) { return aux; }
   let base = select(max(aux.density, 0.0), aux.smoke, isWeather());
   var opacity = 0.0;
-  var color = base * params.smokeColor.rgb;
+  var color = base * smoke;
   for (var k = 0u; k < params.scalarCount; k++) {
     if (((params.renderScalars >> k) & 1u) == 0u) { continue; }
     let e = params.scalarColors[k].w * max(interpScalar(aux, k), 0.0);
@@ -118,7 +132,10 @@ fn hg(a: f32, g: f32) -> f32 {
   return (1.0 - g2) / (4.0 * 3.1415 * f * sqrt(f));
 }
 
-fn phase(a: f32) -> f32 { return .8 + (hg(a, .83) * .5 + hg(a, -.3) * .5) * .15; }
+fn phase(a: f32) -> f32 {
+  let p = params.phase;
+  return params.phaseBase + (hg(a, p.x) * p.z + hg(a, p.y) * (1.0 - p.z)) * p.w;
+}
 
 fn shadeWeather(aux: Aux, pos: vec3f, dir: vec3f, sunDir: vec3f, stepSize: f32, color: ptr<function, vec4f>) {
   let d = aux.weather;
@@ -126,10 +143,10 @@ fn shadeWeather(aux: Aux, pos: vec3f, dir: vec3f, sunDir: vec3f, stepSize: f32, 
   var illumination = params.sunColor.rgb * phase(dot(dir, sunDir));
   if (params.renderShadows != 0u) { illumination *= cachedSunLight(pos); }
   illumination = params.ambientColor.rgb + (1.0 - params.ambient) * illumination;
-  mixColor(vec3f(4.0, 2.24, .6), densityToAlpha(d.z, stepSize), color);
-  mixColor(illumination, densityToAlpha(d.x, stepSize), color);
-  mixColor(illumination * .2, densityToAlpha(d.y, stepSize), color);
-  mixColor(illumination * vec3f(.2, .3, .45), densityToAlpha(d.w, stepSize), color);
+  mixColor(params.fireColor.rgb, densityToAlpha(d.z, stepSize), color);
+  mixColor(illumination * params.cloudColor.rgb, densityToAlpha(d.x, stepSize), color);
+  mixColor(illumination * params.ashColor.rgb, densityToAlpha(d.y, stepSize), color);
+  mixColor(illumination * params.rainColor.rgb, densityToAlpha(d.w, stepSize), color);
   mixColor(illumination * aux.tint, densityToAlpha(aux.smoke, stepSize), color);
 }
 
@@ -158,7 +175,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   }
 
   // Floor
-  if (params.renderSolids != 0u && (0.0 - origin.y) * dir.y > 0.0) {
+  if (params.renderSolids != 0u && params.renderFloor != 0u && (0.0 - origin.y) * dir.y > 0.0) {
     let dFloor = (0.0 - origin.y) / dir.y;
     if (dFloor < dSolid) {
       dSolid = dFloor;
@@ -217,6 +234,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
         } else if (aux.density > 1e-6) {
           let sampleAlpha = densityToAlpha(aux.density, length(pos - prevPos));
           illumination = 1.0;
+          if (params.smokePhase != 0u) { illumination = phase(dot(dir, sunDir)); }
           if (params.renderShadows != 0u) {
             illumination *= cachedSunLight(mid);
           }
@@ -259,7 +277,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
     illumination = params.ambient + illumination * ambientInv;
     // Checkerboard pattern
     let gx = f32(params.gx);
-    illumination *= 1.0 + .1 * (abs(floor(pos.x / gx) + floor(pos.z / gx)) % 2.0);
+    if (params.floorPattern == 1u) { illumination *= 1.0 + .1 * (abs(floor(pos.x / gx) + floor(pos.z / gx)) % 2.0); }
     mixColor(illumination * params.floorColor.rgb, 1.0 - backgroundAlpha, &color);
   }
 

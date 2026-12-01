@@ -64,6 +64,24 @@ typedef struct DCGridRenderSettings {
    * it never exceeds the finest cells.
    */
   uint32_t lightResolution;
+  /**
+   * Scattering phase function: phaseBase + phaseStrength × (phaseBlend × HG(g₀) + (1 - phaseBlend) ×
+   * HG(g₁)), Henyey-Greenstein lobes with anisotropies g = phaseAnisotropy. Weather scenes always use
+   * it; smoke only with smokePhase (otherwise it scatters evenly).
+   */
+  float phaseAnisotropy[2];
+  float phaseBlend, phaseStrength, phaseBase;
+  uint32_t smokePhase;
+  /**
+   * Smoke color by density: up to 4 stops of a color (rgb) at a density (w, ascending), interpolated
+   * linearly and held beyond the ends. 0 stops: smokeColor.
+   */
+  uint32_t smokeRampCount;
+  float smokeRamp[4][4];
+  /** The floor at y = 0 (with solids on), plain (floorPattern 0) or a checkerboard (1). */
+  uint32_t floor, floorPattern;
+  /** Weather extension: colors of fire (emitted), ash, rain and clouds (lit). */
+  float fireColor[3], ashColor[3], rainColor[3], cloudColor[3];
 } DCGridRenderSettings;
 
 void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);

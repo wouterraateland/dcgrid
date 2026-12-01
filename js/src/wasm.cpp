@@ -186,7 +186,23 @@ json settingsToJson(const DCGridRenderSettings& s) {
           {"domainRotation", array(s.domainRotation)},
           {"scalarColors", {array(s.scalarColors[0]), array(s.scalarColors[1]), array(s.scalarColors[2]),
                             array(s.scalarColors[3])}},
-          {"lightResolution", s.lightResolution}};
+          {"lightResolution", s.lightResolution},
+          {"phaseAnisotropy", array(s.phaseAnisotropy)},
+          {"phaseBlend", s.phaseBlend},
+          {"phaseStrength", s.phaseStrength},
+          {"phaseBase", s.phaseBase},
+          {"smokePhase", s.smokePhase != 0},
+          {"smokeRamp", [&] {
+             json r = json::array();
+             for (uint32_t i = 0; i < s.smokeRampCount && i < 4; i++) r.push_back(array(s.smokeRamp[i]));
+             return r;
+           }()},
+          {"floor", s.floor != 0},
+          {"floorPattern", s.floorPattern ? "checkerboard" : "plain"},
+          {"fireColor", array(s.fireColor)},
+          {"ashColor", array(s.ashColor)},
+          {"rainColor", array(s.rainColor)},
+          {"cloudColor", array(s.cloudColor)}};
 }
 
 DCGridRenderSettings settingsFromJson(const json& j) {
@@ -210,6 +226,23 @@ DCGridRenderSettings settingsFromJson(const json& j) {
   readArray(j, "domainPosition", s.domainPosition);
   readArray(j, "domainRotation", s.domainRotation);
   if (j.contains("lightResolution")) s.lightResolution = j["lightResolution"];
+  readArray(j, "phaseAnisotropy", s.phaseAnisotropy);
+  if (j.contains("phaseBlend")) s.phaseBlend = j["phaseBlend"];
+  if (j.contains("phaseStrength")) s.phaseStrength = j["phaseStrength"];
+  if (j.contains("phaseBase")) s.phaseBase = j["phaseBase"];
+  if (j.contains("smokePhase")) s.smokePhase = j["smokePhase"].get<bool>();
+  if (j.contains("smokeRamp")) {
+    const json& r = j["smokeRamp"];
+    if (r.size() > 4) throw std::invalid_argument("A smoke ramp has at most 4 stops");
+    s.smokeRampCount = uint32_t(r.size());
+    for (size_t i = 0; i < r.size(); i++) readArray(r[i], s.smokeRamp[i]);
+  }
+  if (j.contains("floor")) s.floor = j["floor"].get<bool>();
+  if (j.contains("floorPattern")) s.floorPattern = j["floorPattern"] == "checkerboard" ? 1 : 0;
+  readArray(j, "fireColor", s.fireColor);
+  readArray(j, "ashColor", s.ashColor);
+  readArray(j, "rainColor", s.rainColor);
+  readArray(j, "cloudColor", s.cloudColor);
   if (j.contains("scalarColors"))
     for (size_t i = 0; i < DCGRID_MAX_SCALARS && i < j["scalarColors"].size(); i++)
       readArray(j["scalarColors"][i], s.scalarColors[i]);

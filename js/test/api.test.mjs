@@ -524,6 +524,42 @@ test("sharpens shadows with a finer light volume", async () => {
   sim.destroy();
 });
 
+test("takes shading settings", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene("Open plume");
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 15; i++) sim.step();
+  await sim.idle();
+  const W = 160, H = 90;
+  const shot = async (settings) => {
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+    renderer.render(orbitCamera(sceneOrbit(scene.view)), { ...scene.render, ...settings }, target);
+    const buffer = device.createBuffer({ size: 768 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    return new Uint8Array(buffer.getMappedRange()).slice();
+  };
+  const diff = (a, b) => a.reduce((n, x, i) => n + (x !== b[i] ? 1 : 0), 0);
+  const d = dcgrid.defaults().render;
+  assert.deepEqual([d.phaseAnisotropy.map((g) => Math.round(g * 100)), d.floor, d.floorPattern, d.smokeRamp], [[83, -30], true, "checkerboard", []]);
+  const base = await shot({});
+  const same = { phaseAnisotropy: d.phaseAnisotropy, floor: true, floorPattern: "checkerboard", smokeRamp: [] };
+  assert.equal(diff(base, await shot(same)), 0, "the defaults change nothing");
+  for (const [name, settings] of Object.entries({
+    ramp: { smokeRamp: [[1, 0, 0, 0], [0, 0, 1, 0.001]] },
+    phase: { smokePhase: true, phaseAnisotropy: [0.9, -0.5] },
+    floor: { floor: false },
+    pattern: { floorPattern: "plain" },
+  }))
+    assert.ok(diff(base, await shot(settings)) > 100, `${name} changes the image`);
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

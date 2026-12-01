@@ -53,6 +53,18 @@ struct Params {
   wind: vec2f, vortConfinement: f32, emitHeat: f32,
   emitRelativeHumidity: f32,
   sunColor: vec4f,
+  // Phase function: Henyey-Greenstein anisotropies (x, y), blend (z) and strength (w); base; applied
+  // to smoke (smokePhase) or only to weather
+  phase: vec4f,
+  phaseBase: f32,
+  smokePhase: u32,
+  // Floor on/off, plain (0) or checkerboard (1); smoke color stops (rgb at density w)
+  renderFloor: u32,
+  floorPattern: u32,
+  smokeRampCount: u32,
+  smokeRamp: array<vec4f, 4>,
+  // Weather colors
+  fireColor: vec4f, ashColor: vec4f, rainColor: vec4f, cloudColor: vec4f,
   ambientColor: vec4f,
   // Scene volumes: a bit per slot that is set (sources: and per velocity source). Per slot, three
   // rows map a point in finest cells to the volume box's [0, 1]³ (local = (dot(row.xyz, p) + row.w));

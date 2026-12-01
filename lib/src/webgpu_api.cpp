@@ -175,6 +175,16 @@ void dcgridRenderSettingsDefaults(DCGridRenderSettings* s) {
   set(s->sunColor, 1, 1, 1);
   set(s->ambientColor, .3f, .3f, .3f);
   // domainPosition and domainRotation stay zero: the domain at the world's origin, unrotated
+  s->phaseAnisotropy[0] = .83f;
+  s->phaseAnisotropy[1] = -.3f;
+  s->phaseBlend = .5f;
+  s->phaseStrength = .15f;
+  s->phaseBase = .8f;
+  s->floor = s->floorPattern = 1;
+  set(s->fireColor, 4, 2.24f, .6f);
+  set(s->ashColor, .2f, .2f, .2f);
+  set(s->rainColor, .2f, .3f, .45f);
+  set(s->cloudColor, 1, 1, 1);
 }
 
 void dcgridSceneRenderSettings(uint32_t scene, DCGridRenderSettings* settings) {

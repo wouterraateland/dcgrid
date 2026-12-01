@@ -305,6 +305,26 @@ export interface RenderSettings {
    * More give sharper shadows on large or finely refined domains, at more memory and time per step.
    */
   lightResolution: number;
+  /**
+   * Scattering phase function: phaseBase + phaseStrength × (phaseBlend × HG(g₀) + (1 - phaseBlend) ×
+   * HG(g₁)), Henyey-Greenstein lobes with anisotropies phaseAnisotropy = [g₀, g₁]. Weather scenes
+   * always use it; smoke only with smokePhase.
+   */
+  phaseAnisotropy: [number, number];
+  phaseBlend: number;
+  phaseStrength: number;
+  phaseBase: number;
+  smokePhase: boolean;
+  /** Smoke color by density: up to 4 stops [r, g, b, density] (ascending); empty: smokeColor. */
+  smokeRamp: [number, number, number, number][];
+  /** The floor at y = 0 (with solids on), plain or a checkerboard. */
+  floor: boolean;
+  floorPattern: "plain" | "checkerboard";
+  /** Weather extension: colors of fire (emitted), ash, rain and clouds (lit). */
+  fireColor: Vec3;
+  ashColor: Vec3;
+  rainColor: Vec3;
+  cloudColor: Vec3;
 }
 
 export interface SceneInfo {

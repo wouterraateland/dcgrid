@@ -68,6 +68,8 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
     for (int i = 0; i < DCGRID_MAX_SCALARS; i++) faceScalars[4 * f + i] = d.faces[f].scalars[i];
   }
   std::array<float, 4> scalarDecay{}, scalarBuoyancy{};
+  std::array<float, 16> smokeRamp{};
+  for (int i = 0; i < 16; i++) smokeRamp[i] = r.smokeRamp[i / 4][i % 4];
   std::array<float, 4 * DCGRID_MAX_SCALARS> scalarColors{};
   uint32_t renderScalars = 0, scoreSourceMask = 0;
   for (uint32_t i = 0; i < DCGRID_MAX_SOURCES; i++)
@@ -137,6 +139,17 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"emitHeat", d.weather.emitHeat},
       {"emitRelativeHumidity", d.weather.emitRelativeHumidity},
       {"sunColor", vec3(r.sunColor)},
+      {"phase", std::array<float, 4>{r.phaseAnisotropy[0], r.phaseAnisotropy[1], r.phaseBlend, r.phaseStrength}},
+      {"phaseBase", r.phaseBase},
+      {"smokePhase", r.smokePhase != 0},
+      {"renderFloor", r.floor != 0},
+      {"floorPattern", r.floorPattern},
+      {"smokeRampCount", std::min(r.smokeRampCount, 4u)},
+      {"smokeRamp", smokeRamp},
+      {"fireColor", vec3(r.fireColor)},
+      {"ashColor", vec3(r.ashColor)},
+      {"rainColor", vec3(r.rainColor)},
+      {"cloudColor", vec3(r.cloudColor)},
       {"ambientColor", vec3(r.ambientColor)},
       {"solidMask", scene.solidMask},
       {"sourceMask", scene.sourceMask},
