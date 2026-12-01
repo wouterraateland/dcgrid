@@ -1,10 +1,10 @@
 :root {
   color-scheme: dark;
-  --panel-bg: rgb(18 20 24 / 0.86);
+  /* Matches Tweakpane's default theme */
+  --panel-bg: #28292e;
   --border: rgb(255 255 255 / 0.1);
-  --text: #e6e8eb;
-  --muted: #9aa3ad;
-  --accent: #6ba3cc;
+  --text: #bbbcc4;
+  --muted: #78797f;
 }
 
 * {
@@ -18,7 +18,7 @@ body {
   overflow: hidden;
   background: #000;
   color: var(--text);
-  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 11px/1.4 "Roboto Mono", ui-monospace, Menlo, monospace;
 }
 
 canvas {
@@ -37,116 +37,42 @@ canvas:active {
 
 #panel {
   position: fixed;
-  top: 12px;
-  right: 12px;
-  width: 300px;
-  max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 24px);
+  top: 8px;
+  right: 8px;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
   overflow-y: auto;
-  background: var(--panel-bg);
-  backdrop-filter: blur(8px);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px 14px;
-}
-
-header h1 {
-  margin: 0;
-  font-size: 16px;
-}
-
-header p {
-  margin: 2px 0 10px;
-  color: var(--muted);
-}
-
-section,
-details {
-  border-top: 1px solid var(--border);
-  padding: 8px 0;
-}
-
-summary {
-  cursor: pointer;
-  font-weight: 600;
-  padding: 2px 0 6px;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 0;
-}
-
-.row > input[type="range"] {
-  flex: 1;
-  min-width: 0;
-}
-
-.row select {
-  flex: 1;
-  min-width: 0;
-}
-
-output {
-  min-width: 44px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-}
-
-.buttons button {
-  flex: 1;
-}
-
-button,
-select {
-  background: rgb(255 255 255 / 0.08);
-  color: var(--text);
-  border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 5px 8px;
-  font: inherit;
+  /* Tweakpane's value columns are narrow at its default width; widen them for the stats */
+  --tp-blade-value-width: 180px;
 }
 
-button:hover {
-  background: rgb(255 255 255 / 0.14);
+#help {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--panel-bg);
 }
 
-button:disabled {
-  opacity: 0.5;
+#help summary {
+  cursor: pointer;
+  padding: 2px 0;
 }
 
-.channels {
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-
-.stats {
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--muted);
-  white-space: pre-wrap;
-}
-
-.hint {
-  color: var(--muted);
-  margin: 4px 0 0;
-}
-
-.keys td {
+#help td {
   padding: 2px 8px 2px 0;
   vertical-align: top;
 }
 
 kbd {
   display: inline-block;
-  min-width: 18px;
-  padding: 0 4px;
+  min-width: 16px;
+  padding: 0 3px;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 3px;
   text-align: center;
-  font: 11px/16px ui-monospace, Menlo, monospace;
+  font: inherit;
   background: rgb(255 255 255 / 0.06);
 }
 
@@ -157,9 +83,9 @@ kbd {
   place-items: center;
   padding: 24px;
   white-space: pre-wrap;
-  font-family: ui-monospace, Menlo, monospace;
   color: #ff8a80;
   text-align: center;
+  pointer-events: none;
 }
 
 #error[hidden] {
@@ -169,7 +95,7 @@ kbd {
 @media (max-width: 600px) {
   #panel {
     top: auto;
-    bottom: 12px;
-    max-height: 45vh;
+    bottom: 8px;
+    max-height: 50dvh;
   }
 }

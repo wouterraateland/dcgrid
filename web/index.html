@@ -4,112 +4,26 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>DCGrid</title>
+    <meta name="description" content="Adaptive grid smoke simulation on the GPU (WebGPU, WebAssembly)" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <canvas id="canvas"></canvas>
-    <div id="error" hidden></div>
+    <canvas id="canvas" aria-label="Smoke simulation. Drag to orbit, right-drag or shift-drag to pan, wheel or pinch to zoom."></canvas>
+    <div id="error" role="alert" hidden></div>
     <aside id="panel">
-      <header>
-        <h1>DCGrid</h1>
-        <p>Adaptive grid smoke simulation on the GPU (WebGPU, WebAssembly)</p>
-      </header>
-
-      <section>
-        <div class="row buttons">
-          <button id="play">Pause</button>
-          <button id="step">Step</button>
-          <button id="reset">Reset</button>
-        </div>
-        <label class="row">Scene
-          <select id="scene"></select>
-        </label>
-        <label class="row">Grid
-          <select id="gridType">
-            <option value="adaptive">DCGrid (adaptive)</option>
-            <option value="uniform">Uniform</option>
-          </select>
-        </label>
-        <label class="row">Adaptivity
-          <select id="criterion">
-            <option value="vorticity">Vorticity</option>
-            <option value="density">Smoke density</option>
-            <option value="static">Static (distance to focus)</option>
-          </select>
-        </label>
-        <div id="stats" class="stats"></div>
-      </section>
-
-      <details open>
-        <summary>General</summary>
-        <label class="row check"><input type="checkbox" id="solids" /> Solids</label>
-        <label class="row">Timestep <input type="range" id="dt" min="1" max="60" step="1" /><output id="dtOut"></output></label>
-        <label class="row">Wind <input type="range" id="wind" min="0" max="20" step="1" /><output id="windOut"></output></label>
-        <label class="row">Emission velocity <input type="range" id="emission" min="0" max="500" step="1" /><output id="emissionOut"></output></label>
-      </details>
-
-      <details>
-        <summary>Grid size</summary>
-        <label class="row">Uniform resolution
-          <select id="uniformRes">
-            <option value="64">64 × 128 × 64</option>
-            <option value="128">128 × 256 × 128</option>
-            <option value="192">192 × 384 × 192</option>
-          </select>
-        </label>
-        <label class="row">DCGrid finest resolution
-          <select id="dcgridRes">
-            <option value="128">128 × 256 × 128</option>
-            <option value="256">256 × 512 × 256</option>
-            <option value="512">512 × 1024 × 512</option>
-          </select>
-        </label>
-        <label class="row">DCGrid block budget
-          <select id="dcgridBlocks">
-            <option value="20000">20,000 (1.3M cells)</option>
-            <option value="40000">40,000 (2.6M cells)</option>
-            <option value="80000">80,000 (5.1M cells)</option>
-          </select>
-        </label>
-        <p class="hint">Changing these rebuilds the simulation.</p>
-      </details>
-
-      <details open>
-        <summary>Rendering</summary>
-        <div class="row channels" id="channels">
-          <label><input type="radio" name="channel" value="fluid" /> Default</label>
-          <label><input type="radio" name="channel" value="density" /> Density</label>
-          <label><input type="radio" name="channel" value="velocity" /> Velocity</label>
-          <label><input type="radio" name="channel" value="cell_size" /> Resolution</label>
-          <label><input type="radio" name="channel" value="fluidity" /> Fluidity</label>
-        </div>
-        <label class="row check"><input type="checkbox" id="renderSolids" /> Render solids</label>
-        <label class="row check"><input type="checkbox" id="renderShadows" /> Render shadows</label>
-        <label class="row check"><input type="checkbox" id="renderPrecise" /> Render precise</label>
-        <label class="row">AA <input type="range" id="aa" min="1" max="8" step="1" /><output id="aaOut"></output></label>
-        <label class="row">Shadow samples <input type="range" id="shadowSamples" min="4" max="100" step="1" /><output id="shadowSamplesOut"></output></label>
-        <label class="row">Render scale <input type="range" id="renderScale" min="0.25" max="1" step="0.05" /><output id="renderScaleOut"></output></label>
-      </details>
-
-      <details>
-        <summary>Colors</summary>
-        <label class="row">Background <input type="color" id="backgroundColor" /></label>
-        <label class="row">Smoke <input type="color" id="smokeColor" /></label>
-        <label class="row">Solids <input type="color" id="solidColor" /></label>
-        <label class="row">Floor <input type="color" id="floorColor" /></label>
-      </details>
-
-      <details>
-        <summary>Controls</summary>
-        <table class="keys">
+      <div id="pane"></div>
+      <details id="help">
+        <summary>Keyboard and mouse</summary>
+        <table>
           <tr><td><kbd>Space</kbd></td><td>Pause / run</td></tr>
-          <tr><td><kbd>H</kbd></td><td>Reset simulation</td></tr>
+          <tr><td><kbd>R</kbd> or <kbd>H</kbd></td><td>Reset simulation</td></tr>
           <tr><td><kbd>N</kbd></td><td>Switch uniform / adaptive</td></tr>
-          <tr><td><kbd>T</kbd></td><td>Toggle solids</td></tr>
-          <tr><td><kbd>1</kbd>–<kbd>5</kbd></td><td>Normal, density, velocity, fluidity, resolution</td></tr>
+          <tr><td><kbd>T</kbd></td><td>Toggle rendering solids</td></tr>
+          <tr><td><kbd>1</kbd>–<kbd>5</kbd></td><td>Default, density, velocity, fluidity, resolution view</td></tr>
           <tr><td><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></td><td>Move camera</td></tr>
           <tr><td>Drag</td><td>Orbit camera</td></tr>
-          <tr><td>Wheel</td><td>Move camera back and forth</td></tr>
+          <tr><td>Right- or shift-drag</td><td>Pan camera (two fingers on touch)</td></tr>
+          <tr><td>Wheel, pinch</td><td>Zoom</td></tr>
         </table>
       </details>
     </aside>

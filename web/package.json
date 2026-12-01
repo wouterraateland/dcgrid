@@ -10,11 +10,14 @@
     "preview": "vite preview"
   },
   "devDependencies": {
+    "@tweakpane/core": "2.0.5",
     "@webgpu/types": "0.1.64",
     "typescript": "5.9.3",
     "vite": "6.4.1"
   },
   "dependencies": {
-    "dcgrid": "file:../js"
+    "@tweakpane/plugin-essentials": "0.2.1",
+    "dcgrid": "file:../js",
+    "tweakpane": "4.0.5"
   }
 }

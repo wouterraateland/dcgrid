@@ -1,4 +1,7 @@
 // The browser demo on the dcgrid package (js/): camera, input, the settings panel and the frame loop.
+import { Pane, type BladeApi } from "tweakpane";
+import * as EssentialsPlugin from "@tweakpane/plugin-essentials";
+import type { ButtonGridApi } from "@tweakpane/plugin-essentials";
 import { DCGrid, type Camera, type Criterion, type RenderChannel, type RenderSettings, type Renderer, type SceneInfo, type Simulation, type Vec3 } from "dcgrid";
 import blitCode from "../../lib/shaders/blit.wgsl?raw";
 
@@ -198,32 +201,170 @@ async function main() {
     dirty = true;
   }
 
-  // ---------------------------------------------------------------- UI
+  // ---------------------------------------------------------------- panel
 
-  const playButton = $<HTMLButtonElement>("play");
-  const setPaused = (p: boolean) => {
-    paused = p;
-    playButton.textContent = paused ? "Run" : "Pause";
-  };
-  playButton.onclick = () => setPaused(!paused);
-  $<HTMLButtonElement>("step").onclick = () => {
-    setPaused(true);
-    if (sim?.ready && submitted === 0) {
-      sim.step();
-      submitted++;
+  let hasInflow = false;
+  const pane = new Pane({ container: $("pane"), title: "DCGrid", expanded: !matchMedia("(max-width: 600px)").matches });
+  pane.registerPlugin(EssentialsPlugin);
+  // Anything changed in the panel needs a new render; changes that rebuild the simulation also set it
+  pane.on("change", () => (dirty = true));
+
+  /** Set while the panel is refreshed from code, so refreshed values are not handled as edits. */
+  let syncing = false;
+  const syncPanel = () => {
+    syncing = true;
+    try {
+      pane.refresh();
+      syncVisibility();
+    } finally {
+      syncing = false;
     }
   };
-  $<HTMLButtonElement>("reset").onclick = () => resetSimulation();
+  /** Wraps a change handler so it only runs for edits made in the panel. */
+  const onEdit =
+    <T>(handler: (value: T) => void) =>
+    (ev: { value: T }) => {
+      if (!syncing) handler(ev.value);
+    };
 
-  const sceneSelect = $<HTMLSelectElement>("scene");
-  sceneSelect.innerHTML = dcgrid.scenes.map((name, i) => `<option value="${i}">${name}</option>`).join("");
-  const selectScene = (id: number) => {
+  const transport = pane.addBlade({
+    view: "buttongrid",
+    size: [3, 1],
+    cells: (x: number) => ({ title: ["Pause", "Step", "Reset"][x] }),
+  }) as ButtonGridApi;
+  const setPaused = (p: boolean) => {
+    paused = p;
+    transport.cell(0, 0)!.title = paused ? "Run" : "Pause";
+  };
+  transport.on("click", (ev) => {
+    const [x] = ev.index;
+    if (x === 0) setPaused(!paused);
+    else if (x === 1) {
+      setPaused(true);
+      if (sim?.ready && submitted === 0) {
+        sim.step();
+        submitted++;
+      }
+    } else resetSimulation();
+  });
+
+  const sceneBinding = pane.addBinding(settings, "scene", {
+    label: "Scene",
+    options: Object.fromEntries(dcgrid.scenes.map((name, i) => [name, i])),
+  });
+  sceneBinding.on("change", onEdit((id: number) => selectScene(id)));
+
+  const gridBinding = pane.addBinding(settings, "grid", {
+    label: "Grid",
+    options: { "DCGrid (adaptive)": "adaptive", Uniform: "uniform" },
+  });
+  gridBinding.on("change", onEdit(() => buildSimulation()));
+
+  const criterionBinding = pane.addBinding(settings, "criterion", {
+    label: "Adaptivity",
+    options: { Vorticity: "vorticity", "Smoke density": "density", "Static (distance to focus)": "static" },
+  });
+  criterionBinding.on("change", onEdit(() => applyStepSettings()));
+
+  // Stats, read by Tweakpane's monitors a few times per second
+  const stats = { iteration: 0, stepsPerSecond: 0, rendersPerSecond: 0, info: "" };
+  const statsFolder = pane.addFolder({ title: "Stats" });
+  statsFolder.addBinding(stats, "iteration", { label: "Iteration", readonly: true, format: (v: number) => v.toFixed(0) });
+  statsFolder.addBinding(stats, "stepsPerSecond", { label: "Steps/s", readonly: true, view: "graph", min: 0, max: 60 });
+  statsFolder.addBinding(stats, "rendersPerSecond", { label: "Renders/s", readonly: true, format: (v: number) => v.toFixed(0) });
+  // A multiline monitor has a fixed row count, so it is recreated when the number of lines changes
+  let infoMonitor: BladeApi | null = null;
+  let infoRows = 0;
+  const setInfo = (lines: string[]) => {
+    stats.info = lines.join("\n");
+    if (lines.length === infoRows) return;
+    infoMonitor?.dispose();
+    infoRows = lines.length;
+    infoMonitor = statsFolder.addBinding(stats, "info", { label: "Grid", readonly: true, multiline: true, rows: infoRows });
+  };
+
+  const general = pane.addFolder({ title: "General" });
+  general.addBinding(settings, "solids", { label: "Solids" }).on("change", onEdit(() => applyScene()));
+  const stepSetting = <K extends "dt" | "wind" | "emission">(key: K, label: string, max: number, unit: string, min = 0) => {
+    const binding = general.addBinding(settings, key, { label, min, max, step: 1, format: (v: number) => `${v.toFixed(0)} ${unit}` });
+    binding.on("change", onEdit(() => applyStepSettings()));
+    return binding;
+  };
+  stepSetting("dt", "Timestep", 60, "s", 1);
+  stepSetting("wind", "Wind", 20, "m/s");
+  const emissionBinding = stepSetting("emission", "Emission", 500, "m/s");
+
+  const gridSize = pane.addFolder({ title: "Grid size (rebuilds)", expanded: false });
+  const sizeSetting = (key: "uniformRes" | "dcgridRes" | "dcgridBlocks", label: string, options: Record<string, number>) => {
+    const binding = gridSize.addBinding(settings, key, { label, options });
+    binding.on("change", onEdit(() => buildSimulation()));
+    return binding;
+  };
+  const uniformResBinding = sizeSetting("uniformRes", "Resolution", { "64 × 128 × 64": 64, "128 × 256 × 128": 128, "192 × 384 × 192": 192 });
+  const dcgridResBinding = sizeSetting("dcgridRes", "Finest level", { "128 × 256 × 128": 128, "256 × 512 × 256": 256, "512 × 1024 × 512": 512 });
+  const blocksBinding = sizeSetting("dcgridBlocks", "Block budget", { "20,000 (1.3M cells)": 20000, "40,000 (2.6M cells)": 40000, "80,000 (5.1M cells)": 80000 });
+
+  const rendering = pane.addFolder({ title: "Rendering" });
+  // Same order as the 1–5 keys
+  const CHANNELS: [RenderChannel, string][] = [
+    ["fluid", "Default"],
+    ["density", "Density"],
+    ["velocity", "Velocity"],
+    ["fluidity", "Fluidity"],
+    ["cell_size", "Resolution"],
+  ];
+  /** Shadows only make sense on the default view, so switching views turns them on or off (as in the native app). */
+  const setChannel = (channel: RenderChannel) => {
+    render.channel = channel;
+    render.shadows = channel === "fluid";
+    syncPanel();
+  };
+  rendering
+    .addBinding(render, "channel", {
+      label: "View",
+      options: Object.fromEntries(CHANNELS.map(([value, label], i) => [`${label} (${i + 1})`, value])),
+    })
+    .on("change", onEdit((c: RenderChannel) => setChannel(c)));
+  rendering.addBinding(render, "solids", { label: "Solids" });
+  rendering.addBinding(render, "shadows", { label: "Shadows" });
+  rendering.addBinding(render, "precise", { label: "Trilinear" });
+  rendering.addBinding(render, "antialiasing", { label: "AA", min: 1, max: 8, step: 1, format: (v: number) => `${v}×${v}` });
+  rendering.addBinding(render, "shadowSamples", { label: "Shadow samples", min: 4, max: 100, step: 1 });
+  rendering
+    .addBinding(settings, "renderScale", { label: "Render scale", min: 0.25, max: 1, step: 0.05, format: (v: number) => `${Math.round(v * 100)}%` })
+    .on("change", () => resize());
+
+  // Tweakpane edits {r, g, b} objects in place; these read and write the render settings' arrays
+  const colors = pane.addFolder({ title: "Colors", expanded: false });
+  const COLORS = { backgroundColor: "Background", smokeColor: "Smoke", solidColor: "Solids", floorColor: "Floor" } as const;
+  for (const [key, label] of Object.entries(COLORS) as [keyof typeof COLORS, string][]) {
+    const channel = (i: number) => ({
+      get: () => render[key][i],
+      set: (v: number) => (render[key][i] = v),
+      enumerable: true,
+    });
+    const rgb = Object.defineProperties({} as { r: number; g: number; b: number }, { r: channel(0), g: channel(1), b: channel(2) });
+    colors.addBinding({ rgb }, "rgb", { label, color: { type: "float" } });
+  }
+
+  function syncVisibility() {
+    const uniform = settings.grid === "uniform";
+    // Weather scenes need DCGrid's terrain surface buffer
+    gridBinding.disabled = isWeather(settings.scene);
+    criterionBinding.hidden = uniform;
+    uniformResBinding.hidden = !uniform;
+    dcgridResBinding.hidden = blocksBinding.hidden = uniform;
+    emissionBinding.hidden = !hasInflow;
+  }
+
+  function selectScene(id: number) {
     settings.scene = id;
-    sceneSelect.value = String(id);
     const scene = dcgrid.describeScene(id, 64);
+    if (scene.desc.weather) settings.grid = "adaptive";
     settings.dt = scene.desc.dt;
     settings.wind = scene.desc.weather?.wind[0] ?? 0;
     const inflow = Object.values(scene.desc.faces).find((f) => f?.type === "inflow");
+    hasInflow = !!inflow?.velocity;
     settings.emission = inflow?.velocity ? Math.hypot(...inflow.velocity) : 0;
     Object.assign(render, {
       solidColor: scene.render.solidColor,
@@ -232,188 +373,139 @@ async function main() {
       sunColor: scene.render.sunColor,
       ambientColor: scene.render.ambientColor,
     });
-    syncGridType();
-    syncEmission();
-    syncDt();
-    syncWind();
-    syncColors();
+    syncPanel();
     frameScene(scene.view);
     buildSimulation();
-  };
-  sceneSelect.onchange = () => selectScene(Number(sceneSelect.value));
+  }
 
-  const criterionSelect = $<HTMLSelectElement>("criterion");
-  criterionSelect.value = settings.criterion;
-  criterionSelect.onchange = () => {
-    settings.criterion = criterionSelect.value as Criterion;
-    applyStepSettings();
-  };
+  // ---------------------------------------------------------------- keyboard
 
-  const gridType = $<HTMLSelectElement>("gridType");
-  // Weather scenes need DCGrid's terrain surface buffer
-  const syncGridType = () => {
-    const weather = isWeather(settings.scene);
-    if (weather) settings.grid = "adaptive";
-    gridType.value = settings.grid;
-    (gridType.querySelector('option[value="uniform"]') as HTMLOptionElement).disabled = weather;
-  };
-  gridType.onchange = () => {
-    settings.grid = gridType.value as GridType;
-    buildSimulation();
-  };
-
-  const bindSelect = (id: string, key: "uniformRes" | "dcgridRes" | "dcgridBlocks", rebuildFor: GridType) => {
-    const el = $<HTMLSelectElement>(id);
-    el.value = String(settings[key]);
-    el.onchange = () => {
-      settings[key] = Number(el.value);
-      if (settings.grid === rebuildFor) buildSimulation();
-    };
-  };
-  bindSelect("uniformRes", "uniformRes", "uniform");
-  bindSelect("dcgridRes", "dcgridRes", "adaptive");
-  bindSelect("dcgridBlocks", "dcgridBlocks", "adaptive");
-
-  const bindCheck = (id: string, get: () => boolean, set: (v: boolean) => void) => {
-    const el = $<HTMLInputElement>(id);
-    el.checked = get();
-    el.onchange = () => set(el.checked);
-    return () => (el.checked = get());
-  };
-  bindCheck(
-    "solids",
-    () => settings.solids,
-    (v) => {
-      settings.solids = v;
-      applyScene();
-    },
-  );
-  const syncRenderSolids = bindCheck("renderSolids", () => render.solids, (v) => (render.solids = v));
-  const syncShadows = bindCheck("renderShadows", () => render.shadows, (v) => (render.shadows = v));
-  bindCheck("renderPrecise", () => render.precise, (v) => (render.precise = v));
-
-  const bindRange = (id: string, get: () => number, set: (v: number) => void, fmt: (v: number) => string) => {
-    const el = $<HTMLInputElement>(id);
-    const out = $<HTMLOutputElement>(`${id}Out`);
-    el.value = String(get());
-    out.textContent = fmt(get());
-    el.oninput = () => {
-      set(Number(el.value));
-      out.textContent = fmt(get());
-    };
-    return () => {
-      el.value = String(get());
-      out.textContent = fmt(get());
-    };
-  };
-  const step = (set: (v: number) => void) => (v: number) => {
-    set(v);
-    applyStepSettings();
-  };
-  const syncDt = bindRange("dt", () => settings.dt, step((v) => (settings.dt = Math.max(0.1, v))), (v) => `${v.toFixed(0)}s`);
-  const syncWind = bindRange("wind", () => settings.wind, step((v) => (settings.wind = v)), (v) => `${v.toFixed(0)} m/s`);
-  const syncEmission = bindRange("emission", () => settings.emission, step((v) => (settings.emission = v)), (v) => `${v.toFixed(0)} m/s`);
-  bindRange("aa", () => render.antialiasing, (v) => (render.antialiasing = v), (v) => `${v}×${v}`);
-  bindRange("shadowSamples", () => render.shadowSamples, (v) => (render.shadowSamples = v), (v) => `${v}`);
-  bindRange(
-    "renderScale",
-    () => settings.renderScale,
-    (v) => {
-      settings.renderScale = v;
-      resize();
-    },
-    (v) => `${Math.round(v * 100)}%`,
-  );
-
-  const channelInputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="channel"]'));
-  const syncChannel = () => channelInputs.forEach((el) => (el.checked = el.value === render.channel));
-  channelInputs.forEach((el) => (el.onchange = () => (render.channel = el.value as RenderChannel)));
-  syncChannel();
-
-  const toHex = (c: Vec3) => "#" + c.map((x) => Math.round(Math.min(1, x) * 255).toString(16).padStart(2, "0")).join("");
-  const fromHex = (h: string): Vec3 => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as Vec3;
-  const colorKeys = ["backgroundColor", "smokeColor", "solidColor", "floorColor"] as const;
-  const syncColors = () => colorKeys.forEach((key) => ($<HTMLInputElement>(key).value = toHex(render[key])));
-  for (const key of colorKeys) $<HTMLInputElement>(key).oninput = (e) => (render[key] = fromHex((e.target as HTMLInputElement).value));
-
-  // Keyboard
+  const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
+  /** Physical keys held down (KeyboardEvent.code, so WASD keeps its position on other layouts). */
   const keys = new Set<string>();
-  const setChannel = (c: RenderChannel, shadows: boolean) => {
-    render.channel = c;
-    render.shadows = shadows;
-    syncChannel();
-    syncShadows();
-  };
+  const isTyping = (t: EventTarget | null) =>
+    t instanceof Element && !!t.closest('input:not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable]');
+
   window.addEventListener("keydown", (e) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-    const k = e.key.toLowerCase();
-    keys.add(k);
-    if (k === " ") {
+    // Leave browser shortcuts (⌘1, Ctrl+R, …) and typing in panel fields alone
+    if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target)) return;
+    if (MOVE_KEYS.has(e.code)) {
+      keys.add(e.code);
+      return;
+    }
+    if (e.repeat) return;
+    // Space and Enter on a focused button or summary already activate it
+    if ((e.code === "Space" || e.code === "Enter") && e.target instanceof Element && e.target.closest("button, summary")) return;
+    const digit = /^Digit([1-5])$/.exec(e.code);
+    if (e.code === "Space") {
       e.preventDefault();
       setPaused(!paused);
-    } else if (k === "h") resetSimulation();
-    else if (k === "n" && !isWeather(settings.scene)) {
+    } else if (e.code === "KeyR" || e.code === "KeyH") resetSimulation();
+    else if (e.code === "KeyN" && !isWeather(settings.scene)) {
       settings.grid = settings.grid === "adaptive" ? "uniform" : "adaptive";
-      gridType.value = settings.grid;
+      syncPanel();
       buildSimulation();
-    } else if (k === "t") {
+    } else if (e.code === "KeyT") {
       render.solids = !render.solids;
-      syncRenderSolids();
-    } else if (k === "1") setChannel("fluid", true);
-    else if (k === "2") setChannel("density", false);
-    else if (k === "3") setChannel("velocity", false);
-    else if (k === "4") setChannel("fluidity", false);
-    else if (k === "5") setChannel("cell_size", false);
+      syncPanel();
+      dirty = true;
+    } else if (digit) {
+      setChannel(CHANNELS[Number(digit[1]) - 1][0]);
+      dirty = true;
+    }
   });
-  window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+  window.addEventListener("keyup", (e) => keys.delete(e.code));
   window.addEventListener("blur", () => keys.clear());
 
-  // Mouse orbit and zoom
-  let drag: { x: number; y: number } | null = null;
+  /** Moves the camera with the held WASD keys; returns whether it moved. */
+  function moveCamera(dtSec: number) {
+    if (keys.size === 0) return false;
+    const cam = cameraState();
+    const speed = camera.distance * 0.6 * dtSec;
+    const flat = normalize([cam.forward[0], 0, cam.forward[2]]);
+    if (keys.has("KeyW")) moveTarget(flat, speed);
+    if (keys.has("KeyS")) moveTarget(flat, -speed);
+    if (keys.has("KeyD")) moveTarget(cam.right, speed);
+    if (keys.has("KeyA")) moveTarget(cam.right, -speed);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- pointer
+
+  const moveTarget = (dir: Vec3, s: number) => dir.forEach((c, i) => (camera.target[i] += c * s));
+  const zoom = (factor: number) => {
+    camera.distance = Math.max(1000, Math.min(200000, camera.distance * factor));
+    dirty = true;
+  };
+  /** Moves the target with the image, so the point under the cursor stays under it. */
+  const pan = (dx: number, dy: number) => {
+    const cam = cameraState();
+    const metersPerPixel = (2 * camera.distance * cam.fovScale) / Math.max(canvas.clientWidth, canvas.clientHeight);
+    moveTarget(cam.right, -dx * metersPerPixel);
+    moveTarget(cam.up, dy * metersPerPixel);
+    dirty = true;
+  };
+  const orbit = (dx: number, dy: number) => {
+    camera.yaw -= dx * 0.005;
+    camera.pitch = Math.max(-1.5, Math.min(1.5, camera.pitch + dy * 0.005));
+    dirty = true;
+  };
+
+  /** Active pointers on the canvas: one orbits (or pans with the right button or Shift), two pinch and pan. */
+  const pointers = new Map<number, { x: number; y: number }>();
+  const pinchState = () => {
+    const [a, b] = [...pointers.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+  };
   canvas.addEventListener("pointerdown", (e) => {
-    drag = { x: e.clientX, y: e.clientY };
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
-    if (!drag) return;
-    camera.yaw -= (e.clientX - drag.x) * 0.005;
-    camera.pitch = Math.max(-1.5, Math.min(1.5, camera.pitch + (e.clientY - drag.y) * 0.005));
-    drag = { x: e.clientX, y: e.clientY };
+    const last = pointers.get(e.pointerId);
+    if (!last) return;
+    if (pointers.size === 2) {
+      const before = pinchState();
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const after = pinchState();
+      if (after.d > 0) zoom(before.d / after.d);
+      pan(after.x - before.x, after.y - before.y);
+      return;
+    }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size !== 1) return;
+    const dx = e.clientX - last.x;
+    const dy = e.clientY - last.y;
+    if (e.buttons & 2 || e.shiftKey) pan(dx, dy);
+    else orbit(dx, dy);
   });
-  canvas.addEventListener("pointerup", () => (drag = null));
+  const release = (e: PointerEvent) => pointers.delete(e.pointerId);
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("lostpointercapture", release);
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   canvas.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
-      camera.distance = Math.max(1000, Math.min(200000, camera.distance * Math.exp(e.deltaY * 0.001)));
+      // Firefox reports mouse wheels in lines
+      const pixels = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? canvas.clientHeight : 1);
+      zoom(Math.exp(pixels * 0.001));
     },
     { passive: false },
   );
 
-  function moveCamera(dtSec: number) {
-    const cam = cameraState();
-    const speed = camera.distance * 0.6 * dtSec;
-    const move = (dir: Vec3, s: number) => dir.forEach((c, i) => (camera.target[i] += c * s));
-    const flat = normalize([cam.forward[0], 0, cam.forward[2]]);
-    if (keys.has("w")) move(flat, speed);
-    if (keys.has("s")) move(flat, -speed);
-    if (keys.has("d")) move(cam.right, speed);
-    if (keys.has("a")) move(cam.right, -speed);
-  }
-
   // ---------------------------------------------------------------- loop
 
-  const statsEl = $("stats");
   let renderFps = 0;
   let lastRender = 0;
   let lastFrame = performance.now();
-  let lastKey = "";
   let debugSuspended = false;
 
   function frame(now: number) {
     const dtSec = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
-    moveCamera(dtSec);
+    if (moveCamera(dtSec)) dirty = true;
     resize();
 
     try {
@@ -436,11 +528,6 @@ async function main() {
         if (!paused && submitted < 2) {
           sim.step();
           submitted++;
-        }
-        const key = JSON.stringify([camera, render, outTexture!.width, outTexture!.height]);
-        if (key !== lastKey) {
-          lastKey = key;
-          dirty = true;
         }
         // Only raymarch when something changed, and keep at most one raymarch in flight so the queue
         // never backs up behind rendering
@@ -475,26 +562,25 @@ async function main() {
 
   function updateStats() {
     if (!sim || !sim.ready || !renderer?.ready) {
-      statsEl.textContent = sim ? "Building simulation…" : "";
+      setInfo([sim ? "Building simulation…" : "No simulation"]);
       return;
     }
     const s = sim.stats();
-    const lines = [
-      s.grid === "adaptive" ? "DCGrid (adaptive)" : "Uniform grid",
-      `Iteration ${iteration}${paused ? " (paused)" : ""}`,
-      `${renderFps.toFixed(0)} renders/s · ${paused ? 0 : stepsPerSecond.toFixed(1)} steps/s`,
-    ];
+    stats.iteration = iteration;
+    stats.stepsPerSecond = paused ? 0 : stepsPerSecond;
+    stats.rendersPerSecond = renderFps;
+    const lines: string[] = [];
     if (s.grid === "uniform") {
-      lines.push(`Cells: ${s.size.join("×")} = ${(s.cells / 1e6).toFixed(2)}M`, `Multigrid levels: ${s.levels}`);
+      lines.push(`Cells: ${s.size.join("×")}`, `= ${(s.cells / 1e6).toFixed(2)}M`, `Multigrid levels: ${s.levels}`);
     } else {
       lines.push(
-        `Domain: ${s.size.join("×")} (finest level)`,
-        `Blocks: ${s.blocks} (${(s.cells / 1e6).toFixed(2)}M cells)`,
-        `Last moved / refined: ${s.moved} / ${s.refined} blocks`,
-        ...s.levelBlocks.map((b, l) => `L${l} (${1 << l}×): ${b} / ${s.levelMaxBlocks[l]} blocks`),
+        `Finest: ${s.size.join("×")}`,
+        `Blocks: ${s.blocks} (${(s.cells / 1e6).toFixed(2)}M)`,
+        `Moved/refined: ${s.moved} / ${s.refined}`,
+        ...s.levelBlocks.map((b, l) => `L${l} (${1 << l}×): ${b} / ${s.levelMaxBlocks[l]}`),
       );
     }
-    statsEl.textContent = lines.join("\n");
+    setInfo(lines);
   }
 
   if (import.meta.env.DEV) {
@@ -505,6 +591,7 @@ async function main() {
         dcgrid,
         render,
         settings,
+        camera,
         get sim() {
           return sim;
         },
@@ -512,6 +599,8 @@ async function main() {
           return renderer;
         },
         setPaused,
+        /** Re-renders after changing render or camera settings from the console. */
+        invalidate: () => (dirty = true),
         suspend: (v: boolean) => (debugSuspended = v),
       },
     });
