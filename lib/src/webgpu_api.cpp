@@ -67,6 +67,17 @@ class WebGPUSimulation : public DCGridSimulation {
   void updateSource(uint32_t i, const uint32_t* o, const DCGridHostVolume& r) override { sim_->updateSource(i, o, r); }
   void setInflowMap(uint32_t face, const float* values) override { sim_->setInflowMap(face, values); }
   void setTerrain(const DCGridTerrainMap* t) override { sim_->setTerrain(t); }
+  void setFields(const DCGridHostVolume* density, const DCGridHostVolume* velocity) override {
+    sim_->setFields(density, velocity);
+  }
+  void saveState(DCGridStateCallback callback, void* userdata) override {
+    sim_->saveState([callback, userdata](DCGridResult r, const std::vector<uint8_t>* state) {
+      callback(r, state ? state->data() : nullptr, state ? state->size() : 0, userdata);
+    });
+  }
+  void loadState(const void* data, uint64_t size) override {
+    sim_->loadState(static_cast<const uint8_t*>(data), size_t(size));
+  }
   void readField(DCGridField field, const uint32_t* size, DCGridFieldCallback callback, void* userdata) override {
     sim_->readField(field, {size[0], size[1], size[2]},
                     [callback, userdata](DCGridResult r, const DCGridHostVolume* v) { callback(r, v, userdata); });

@@ -16,6 +16,9 @@ class UniformGrid : public FluidSimulation {
   void recordStep() override;
   void updateFluidity() override { setFluidity(); }
   void prepareEmptySpace() override;
+  std::string initSource() const override;
+  void runSetFields() override;
+  std::vector<const Buffer*> stateBuffers() const override;
 
  private:
   std::array<uint32_t, 3> wg(int level) const;

@@ -1077,6 +1077,104 @@ void testLimits(const Device& gpu) {
   expect(dcgridQueryLimitsWebGPU(gpu.device, &desc, &l) == DCGRID_ERROR_INVALID_ARGUMENT, "too small a size is rejected");
 }
 
+/** A run restored from a checkpoint continues as the uninterrupted run; initial fields. */
+void testCheckpoint(const Device& gpu, DCGridGrid grid) {
+  std::printf("Checkpoints and initial fields (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  DCGridDesc desc;
+  DCGridSceneView view;
+  dcgridDescDefaults(&desc);
+  desc.grid = grid;
+  desc.maxBlocks = 2000;
+  check(dcgridSceneDescribe(1, 64, &desc, &view));  // open plume
+  auto create = [&] {
+    DCGridSimulation* sim = nullptr;
+    check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+    waitReady(gpu, sim);
+    check(dcgridSceneApply(sim, 1));
+    return sim;
+  };
+  const uint32_t n = 32;
+  Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+  Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
+  auto one = [&](DCGridSimulation* sim, int count) {
+    for (int i = 0; i < count; i++) steps(gpu, sim, 1);
+  };
+
+  DCGridSimulation* a = create();
+  one(a, 12);
+  struct Saved {
+    bool done = false;
+    DCGridResult status = DCGRID_ERROR_NOT_READY;
+    std::vector<uint8_t> bytes;
+  } saved;
+  check(dcgridSaveState(
+      a,
+      [](DCGridResult r, const void* data, uint64_t size, void* userdata) {
+        auto& s = *static_cast<Saved*>(userdata);
+        s.done = true;
+        s.status = r;
+        if (data) s.bytes.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+      },
+      &saved));
+  waitUntil(gpu.ctx, [&] {
+    dcgridPoll(a);
+    return saved.done;
+  });
+  expect(saved.status == DCGRID_SUCCESS && saved.bytes.size() > 1000, "saves the state (" + std::to_string(saved.bytes.size()) + " bytes)");
+  one(a, 12);
+  DCGridStats statsA;
+  dcgridGetStats(a, &statsA);
+  const std::vector<float> densityA = sample(gpu, a, DCGRID_FIELD_DENSITY, scalar, 1);
+  const std::vector<float> velocityA = sample(gpu, a, DCGRID_FIELD_VELOCITY, vector, 4);
+  const std::vector<float> cellsA = sample(gpu, a, DCGRID_FIELD_CELL_SIZE, scalar, 1);
+
+  DCGridSimulation* b = create();
+  check(dcgridLoadState(b, saved.bytes.data(), saved.bytes.size()));
+  waitReady(gpu, b);
+  DCGridStats statsB;
+  dcgridGetStats(b, &statsB);
+  expect(statsB.steps == 12, "the step count is restored");
+  one(b, 12);
+  dcgridGetStats(b, &statsB);
+  expect(sample(gpu, b, DCGRID_FIELD_DENSITY, scalar, 1) == densityA && sample(gpu, b, DCGRID_FIELD_VELOCITY, vector, 4) == velocityA,
+         "a restored run continues as the uninterrupted one (density and velocity identical)");
+  expect(sample(gpu, b, DCGRID_FIELD_CELL_SIZE, scalar, 1) == cellsA && statsB.blocks == statsA.blocks,
+         "with the same adaptation");
+  std::vector<uint8_t> corrupt = saved.bytes;
+  corrupt.resize(corrupt.size() - 4);
+  expect(dcgridLoadState(b, corrupt.data(), corrupt.size()) == DCGRID_ERROR_INVALID_ARGUMENT, "a truncated state is rejected");
+  dcgridDestroy(b);
+  DCGridDesc other = desc;
+  other.size[0] = 32;
+  DCGridSimulation* c = nullptr;
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &other, &c));
+  waitReady(gpu, c);
+  expect(dcgridLoadState(c, saved.bytes.data(), saved.bytes.size()) == DCGRID_ERROR_INVALID_ARGUMENT,
+         std::string("another size is rejected: ") + dcgridGetLastError());
+  dcgridDestroy(c);
+
+  // Initial fields: a ball of smoke rising at 5 m/s, nothing else
+  check(dcgridReset(a));
+  waitReady(gpu, a);
+  check(dcgridSetSources(a, nullptr, nullptr));
+  const uint32_t m = 33;
+  std::vector<float> rho = ball(m, .15f, 1, 0), vel(size_t(4) * m * m * m, 0.f);
+  for (size_t i = 0; i < rho.size(); i++) vel[4 * i + 1] = 5 * rho[i];
+  const DCGridHostVolume density{{m, m, m}, 1, rho.data()}, velocity{{m, m, m}, 4, vel.data()};
+  check(dcgridSetFields(a, &density, &velocity));
+  expect(grid == DCGRID_GRID_UNIFORM || !dcgridIsReady(a), "the adaptive grid adapts to the fields first");
+  waitReady(gpu, a);
+  const std::vector<float> d = sample(gpu, a, DCGRID_FIELD_DENSITY, scalar, 1), v = sample(gpu, a, DCGRID_FIELD_VELOCITY, vector, 4);
+  const size_t center = (size_t(n / 2) * n + n / 2) * n + n / 2;
+  expect(std::abs(d[center] - 1) < 1e-4f && d[0] == 0, "the density is set (" + std::to_string(d[center]) + " at the center)");
+  expect(std::abs(v[4 * center + 1] - 5) < 1e-3f && v[1] == 0, "the velocity is set");
+  if (grid == DCGRID_GRID_ADAPTIVE) {
+    const std::vector<float> cells = sample(gpu, a, DCGRID_FIELD_CELL_SIZE, scalar, 1);
+    expect(cells[center] == 1, "the grid refines to the finest cells in the ball (cell size " + std::to_string(cells[center]) + ")");
+  }
+  dcgridDestroy(a);
+}
+
 /** dcgridReadField returns what dcgridSampleFieldWebGPU writes, on both grids, and weather fields. */
 void testReadField(const Device& gpu, DCGridGrid grid) {
   std::printf("Field readback (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
@@ -1230,6 +1328,8 @@ int runSelfTest() {
     testLimits(gpu);
     testReadField(gpu, DCGRID_GRID_ADAPTIVE);
     testReadField(gpu, DCGRID_GRID_UNIFORM);
+    testCheckpoint(gpu, DCGRID_GRID_ADAPTIVE);
+    testCheckpoint(gpu, DCGRID_GRID_UNIFORM);
     testErrors(gpu);
     testDefaultLimits();
   } catch (const std::exception& e) {

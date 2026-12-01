@@ -59,6 +59,11 @@ struct DCGridSimulation {
   }
   virtual void setTerrain(const DCGridTerrainMap*) { throw Unsupported("This backend has no weather terrain"); }
   virtual void setInflowMap(uint32_t face, const float* values) = 0;
+  virtual void setFields(const DCGridHostVolume*, const DCGridHostVolume*) {
+    throw Unsupported("This backend cannot set fields");
+  }
+  virtual void saveState(DCGridStateCallback, void*) { throw Unsupported("This backend cannot save its state"); }
+  virtual void loadState(const void*, uint64_t) { throw Unsupported("This backend cannot load a state"); }
   /** Reads a field back (validated by the API layer); calls `callback` now or from poll(). */
   virtual void readField(DCGridField, const uint32_t*, DCGridFieldCallback, void*) {
     throw Unsupported("This backend cannot read fields back");

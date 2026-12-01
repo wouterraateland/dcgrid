@@ -5,9 +5,12 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "gpu.h"
 #include "params.h"
@@ -101,6 +104,17 @@ class FluidSimulation {
   using FieldCallback = std::function<void(DCGridResult result, const DCGridHostVolume* volume)>;
   /** Resamples a field to `size` texels and reads it back once the simulation is ready (checked by the API layer). */
   void readField(DCGridField field, const std::array<uint32_t, 3>& size, FieldCallback callback);
+
+  /**
+   * Overwrites the density and velocity (each optional) from volumes over the domain; the adaptive
+   * grid first adapts to them. Not ready until poll() has finished it.
+   */
+  void setFields(const DCGridHostVolume* density, const DCGridHostVolume* velocity);
+  /** Serialized state (null on failure), delivered from poll(). Steps wait (not ready) until it is recorded. */
+  using StateCallback = std::function<void(DCGridResult result, const std::vector<uint8_t>* state)>;
+  void saveState(StateCallback callback);
+  /** Restores a saved state of a simulation with the same description; not ready until poll() has finished it. */
+  void loadState(const uint8_t* data, size_t size);
   /** Submits recorded work. */
   void flush();
   /** Blocks until the GPU finished all submitted work (native tools only). */
@@ -126,6 +140,28 @@ class FluidSimulation {
   virtual bool readbackPending() const { return false; }
   /** Recomputes the fluidity of all cells (after the solids changed). */
   virtual void updateFluidity() = 0;
+
+  // Initial fields (setFields): the grid's part of init.wgsl, its set_fields dispatch, and the
+  // adaptive grid's adaptation to the fields (before set_fields runs)
+  virtual std::string initSource() const = 0;
+  virtual void runSetFields() = 0;
+  virtual void beginFieldInit() {}
+  /** Records an init.wgsl kernel with the fields' bind group. */
+  void runInit(const std::string& name, std::array<uint32_t, 3> workgroups);
+  struct FieldInit {
+    Texture density, velocity;
+    BindGroup group;
+    uint32_t mask = 0;
+    bool started = false;
+  };
+  std::optional<FieldInit> fieldInit_;
+
+  // Checkpoints: the buffers that hold the state, and host state besides them
+  virtual std::vector<const Buffer*> stateBuffers() const = 0;
+  virtual nlohmann::json hostState() const { return nlohmann::json::object(); }
+  virtual void restoreHostState(const nlohmann::json&) {}
+  /** After loading: the state is complete once this is false (the adaptive grid's pending scores). */
+  bool loading_ = false;
   /** Records the extinction bounds emptySpace() reads (empty-space skipping in the raymarch). */
   virtual void prepareEmptySpace() = 0;
   virtual const GridTables* tables() const { return nullptr; }
@@ -235,6 +271,11 @@ class FluidSimulation {
   Texture faceMaps_;
   Sampler sceneSampler_;
   std::array<std::vector<float>, 6> faceMapData_;
+
+  /** Saves waiting to be recorded (steps wait for them). */
+  int savesWaiting_ = 0;
+  std::shared_ptr<PipelineBuild> initBuild_;
+  BindGroupLayout initLayout_;
 
   // Field output (built on first use)
   std::shared_ptr<PipelineBuild> fieldBuild_;

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <regex>
 
+#include "api.h"
 #include "layout.h"
 
 namespace {
@@ -216,14 +217,38 @@ void FluidSimulation::poll() {
   if (state_ == State::Resetting) {
     if (resetRequested_) {
       resetRequested_ = false;
+      loading_ = false;
       version_++;
       writeParams();
       recordReset();
     }
-    try {
-      if (advanceInit()) state_ = State::Ready;
-    } catch (const std::exception& e) {
-      fail(e.what());
+    if (loading_) {
+      // A loaded state waits for the scores it read back
+      if (!readbackPending()) {
+        loading_ = false;
+        state_ = State::Ready;
+      }
+    } else {
+      if (fieldInit_ && !fieldInit_->started) {
+        if (!initBuild_->done()) return;
+        if (initBuild_->failed()) return fail("Init shader: " + initBuild_->message());
+        fieldInit_->started = true;
+        writeParams();
+        beginFieldInit();
+      }
+      try {
+        if (advanceInit()) {
+          if (fieldInit_) {
+            runSetFields();
+            runner_.submit();
+            fieldInit_.reset();
+            version_++;
+          }
+          state_ = State::Ready;
+        }
+      } catch (const std::exception& e) {
+        fail(e.what());
+      }
     }
   }
   if (fieldBuild_ && fieldBuild_->done() && fieldBuild_->failed()) fail("Field shader: " + fieldBuild_->message());
@@ -322,7 +347,7 @@ void FluidSimulation::reset() {
 }
 
 bool FluidSimulation::step() {
-  if (state_ != State::Ready) return false;
+  if (state_ != State::Ready || savesWaiting_ > 0) return false;
   CpuTimer timer("record and submit step");
   version_++;
   writeParams();
@@ -709,6 +734,149 @@ bool FluidSimulation::sampleField(DCGridField field, WGPUTexture target) {
   runner_.dispatch(fieldBuild_->pipelines.at(entry), group_, {(w + 3) / 4, (h + 3) / 4, (d + 3) / 4},
                    {w, h, d, uint32_t(field)}, {sceneGroup_, group}, entry);
   return true;
+}
+
+// ------------------------------------------------------------------ initial fields and checkpoints
+
+namespace {
+/** A volume as a float32 texture (1 or 4 channels), read with textureLoad (init.wgsl). */
+Texture uploadExact(const GpuContext& ctx, const DCGridHostVolume* v, bool vector) {
+  const uint32_t channels = vector ? 4 : 1;
+  const WGPUExtent3D size = v ? WGPUExtent3D{v->size[0], v->size[1], v->size[2]} : WGPUExtent3D{1, 1, 1};
+  Texture t(ctx, WGPUTextureDimension_3D, vector ? WGPUTextureFormat_RGBA32Float : WGPUTextureFormat_R32Float, size,
+            WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst);
+  const size_t voxels = size_t(size.width) * size.height * size.depthOrArrayLayers;
+  std::vector<float> data(voxels * channels, 0.f);
+  if (v)
+    for (size_t i = 0; i < voxels; i++)
+      for (uint32_t c = 0; c < channels && c < 3 && c < v->channels; c++) data[i * channels + c] = v->data[i * v->channels + c];
+  WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+  dst.texture = t.texture;
+  WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+  layout.bytesPerRow = 4 * channels * size.width;
+  layout.rowsPerImage = size.height;
+  wgpuQueueWriteTexture(ctx.queue, &dst, data.data(), 4 * data.size(), &layout, &size);
+  return t;
+}
+
+constexpr char STATE_MAGIC[4] = {'D', 'C', 'G', 'S'};
+constexpr uint32_t STATE_VERSION = 1;
+
+/** What a state must match to be loaded into a simulation. */
+nlohmann::json stateIdentity(const DCGridDesc& d, const std::vector<const Buffer*>& buffers) {
+  nlohmann::json sizes = nlohmann::json::array();
+  for (const Buffer* b : buffers) sizes.push_back(b->size);
+  return {{"grid", uint32_t(d.grid)},
+          {"size", {d.size[0], d.size[1], d.size[2]}},
+          {"maxBlocks", d.grid == DCGRID_GRID_ADAPTIVE ? d.maxBlocks : 0},
+          {"scalarCount", d.scalarCount},
+          {"extensions", d.extensions},
+          {"buffers", sizes}};
+}
+}  // namespace
+
+void FluidSimulation::setFields(const DCGridHostVolume* density, const DCGridHostVolume* velocity) {
+  if (state_ == State::Failed) throw std::runtime_error(error_);
+  if (!density && !velocity) throw std::invalid_argument("dcgridSetFields needs a density or a velocity");
+  if (density) validateVolume(*density, false);
+  if (velocity) validateVolume(*velocity, true);
+  if (!initBuild_) {
+    initLayout_ = createLayout(ctx_, {sampledTexture(0, WGPUTextureViewDimension_3D, WGPUTextureSampleType_UnfilterableFloat),
+                                      sampledTexture(1, WGPUTextureViewDimension_3D, WGPUTextureSampleType_UnfilterableFloat)});
+    WGPUPipelineLayout layout = layoutWithGroup3(initLayout_);
+    initBuild_ = createComputePipelines(ctx_, gridSource() + embeddedFile("init.wgsl") + "\n" + initSource(), "init",
+                                        [layout](const std::string&) { return layout; });
+  }
+  FieldInit f;
+  f.density = uploadExact(ctx_, density, false);
+  f.velocity = uploadExact(ctx_, velocity, true);
+  f.mask = (density ? 1u : 0u) | (velocity ? 2u : 0u);
+  f.group = createGroup(ctx_, initLayout_, {{0, f.density.view}, {1, f.velocity.view}});
+  fieldInit_ = std::move(f);
+  loading_ = false;
+  if (state_ == State::Ready) state_ = State::Resetting;
+  poll();
+}
+
+void FluidSimulation::runInit(const std::string& name, std::array<uint32_t, 3> workgroups) {
+  runner_.dispatch(initBuild_->pipelines.at(name), group_, workgroups, {fieldInit_->mask, 0, 0, 0},
+                   {sceneGroup_, fieldInit_->group}, name.c_str());
+}
+
+void FluidSimulation::saveState(StateCallback callback) {
+  if (state_ == State::Failed) throw std::runtime_error(error_);
+  savesWaiting_++;
+  auto header = std::make_shared<nlohmann::json>();
+  readBack(
+      [this, header]() -> std::unique_ptr<Buffer> {
+        // The adaptive grid's scores of the last step belong to the state: wait for them
+        if (readbackPending()) return nullptr;
+        savesWaiting_--;
+        const std::vector<const Buffer*> buffers = stateBuffers();
+        uint64_t total = 0;
+        for (const Buffer* b : buffers) total += b->size;
+        auto staging = std::make_unique<Buffer>(ctx_, std::max<uint64_t>(total, 4), WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst,
+                                                "state readback");
+        uint64_t offset = 0;
+        for (const Buffer* b : buffers) {
+          runner_.copy(*b, 0, *staging, offset, b->size);
+          offset += b->size;
+        }
+        *header = {{"identity", stateIdentity(desc_, buffers)}, {"steps", steps_}, {"host", hostState()}};
+        return staging;
+      },
+      [this, header, callback = std::move(callback)](const std::vector<uint8_t>* bytes) {
+        if (!bytes) {
+          if (header->is_null()) savesWaiting_--;  // never recorded (the simulation failed or was destroyed)
+          return callback(DCGRID_ERROR_DEVICE, nullptr);
+        }
+        // Magic, version, header length, the header (JSON) padded to 4 bytes, the buffers
+        const std::string text = header->dump();
+        const uint32_t length = uint32_t(text.size()), padded = (length + 3) / 4 * 4;
+        std::vector<uint8_t> state(12 + padded);
+        std::memcpy(state.data(), STATE_MAGIC, 4);
+        std::memcpy(state.data() + 4, &STATE_VERSION, 4);
+        std::memcpy(state.data() + 8, &length, 4);
+        std::memcpy(state.data() + 12, text.data(), length);
+        uint64_t total = 0;
+        for (const Buffer* b : stateBuffers()) total += b->size;
+        state.insert(state.end(), bytes->begin(), bytes->begin() + total);
+        callback(DCGRID_SUCCESS, &state);
+      });
+}
+
+void FluidSimulation::loadState(const uint8_t* data, size_t size) {
+  if (state_ == State::Failed) throw std::runtime_error(error_);
+  if (state_ != State::Ready) throw NotReady("Load a state into a simulation that is ready");
+  uint32_t version = 0, length = 0;
+  if (size < 12 || std::memcmp(data, STATE_MAGIC, 4) != 0) throw std::invalid_argument("Not a DCGrid state");
+  std::memcpy(&version, data + 4, 4);
+  std::memcpy(&length, data + 8, 4);
+  if (version != STATE_VERSION) throw std::invalid_argument("Unsupported state version " + std::to_string(version));
+  const uint64_t padded = (uint64_t(length) + 3) / 4 * 4;
+  if (12 + padded > size) throw std::invalid_argument("Truncated state");
+  const nlohmann::json header = nlohmann::json::parse(data + 12, data + 12 + length, nullptr, false);
+  if (header.is_discarded()) throw std::invalid_argument("Corrupt state header");
+  const std::vector<const Buffer*> buffers = stateBuffers();
+  if (header.value("identity", nlohmann::json()) != stateIdentity(desc_, buffers))
+    throw std::invalid_argument("The state belongs to a simulation with another grid, size, block budget, scalar fields or extensions");
+  uint64_t offset = 12 + padded;
+  for (const Buffer* b : buffers) offset += b->size;
+  if (offset != size) throw std::invalid_argument("Truncated state");
+  offset = 12 + padded;
+  for (const Buffer* b : buffers) {
+    runner_.write(*b, 0, data + offset, b->size);
+    offset += b->size;
+  }
+  steps_ = header.value("steps", uint64_t(0));
+  version_++;
+  fieldInit_.reset();
+  restoreHostState(header.value("host", nlohmann::json::object()));
+  runner_.submit();
+  state_ = State::Resetting;
+  resetRequested_ = false;
+  loading_ = true;
+  poll();
 }
 
 // ------------------------------------------------------------------ render module

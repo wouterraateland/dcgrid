@@ -339,6 +339,7 @@ std::shared_ptr<AdaptiveGrid::PendingScores> AdaptiveGrid::requestScores() {
   if (weighted ? w[DCGRID_CRITERION_VORTICITY] != 0 : desc_.criterion == DCGRID_CRITERION_VORTICITY)
     run("calc_vorticity", M_);
   run("calc_subblock_scores", iDivUp(8 * M_, 64));
+  if (fieldInit_ && fieldInit_->started) runInit("add_field_scores", wg1d(iDivUp(8 * M_, 64)));
   run("accumulate_subblock_scores", iDivUp(M_, 64));
   auto p = std::make_shared<PendingScores>();
   p->generation = generation_;
@@ -575,4 +576,57 @@ void AdaptiveGrid::stats(DCGridStats& s) const {
   }
   s.moved = lastMoved_;
   s.refined = lastRefined_;
+}
+
+// ------------------------------------------------------------------ initial fields and checkpoints
+
+std::string AdaptiveGrid::initSource() const { return embeddedFile("dcgrid_init.wgsl"); }
+
+void AdaptiveGrid::runSetFields() { runInit("set_fields", wg1d(M_)); }
+
+void AdaptiveGrid::beginFieldInit() {
+  // Adapt to the fields as after a reset (their scores add to the criterion's), keeping the cells'
+  // values; scores read back before belong to the old topology
+  generation_++;
+  pending_.reset();
+  initPending_.reset();
+  initRound_ = 0;
+  phase_ = Phase::Move;
+}
+
+std::vector<const Buffer*> AdaptiveGrid::stateBuffers() const {
+  return {&cellData_, &apron_, &blockPos_, &links_, &hash_, &scores_, &work_, &surface_};
+}
+
+nlohmann::json AdaptiveGrid::hostState() const {
+  // The scores of the last step (saves wait for them) are in the scores buffer and the links' loads
+  const bool scores = pending_ && pending_->done && !pending_->data.empty() && pending_->generation == generation_;
+  return {{"blockLoads", blockLoads_}, {"moveLimit", moveLimit_},   {"phase", phase_ == Phase::Move ? 0 : 1},
+          {"moved", lastMoved_},       {"refined", lastRefined_},   {"weatherSmoke", weatherSmoke_},
+          {"scores", scores}};
+}
+
+void AdaptiveGrid::restoreHostState(const nlohmann::json& j) {
+  blockLoads_ = j.at("blockLoads").get<std::vector<uint32_t>>();
+  moveLimit_ = j.at("moveLimit").get<std::vector<uint32_t>>();
+  phase_ = j.at("phase").get<int>() == 0 ? Phase::Move : Phase::Refine;
+  lastMoved_ = j.at("moved");
+  lastRefined_ = j.at("refined");
+  weatherSmoke_ = j.at("weatherSmoke");
+  generation_++;
+  pending_.reset();
+  initPending_.reset();
+  if (!j.at("scores").get<bool>()) return;
+  // Read the saved scores back as the step that computed them did; the next step applies them
+  const BufferLayout& L = *L_;
+  auto p = std::make_shared<PendingScores>();
+  p->generation = generation_;
+  const uint64_t scoreWords = L.words("scores");
+  p->staging = std::make_unique<Buffer>(ctx_, 4 * (scoreWords + L.size("LOADS")),
+                                        WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, "score readback");
+  runner_.copy(scores_, 0, *p->staging, 0, 4 * scoreWords);
+  runner_.copy(links_, 4 * L.offset("LOADS"), *p->staging, 4 * scoreWords, 4 * L.size("LOADS"));
+  runner_.submit();
+  pending_ = p;
+  startRead(pending_);
 }

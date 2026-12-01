@@ -241,6 +241,50 @@ test("reads fields back to the CPU, weather fields too", async () => {
   await assert.rejects(pending, "destroying the simulation fails a pending read");
 });
 
+test("continues from a saved state as the uninterrupted run, and takes initial fields", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { maxBlocks: 2000 });
+  const create = async () => {
+    const sim = dcgrid.create(device, scene.desc);
+    await sim.whenReady();
+    sim.applyScene("Open plume");
+    return sim;
+  };
+  const run = async (sim, n) => {
+    for (let i = 0; i < n; i++) {
+      sim.step();
+      await sim.idle();
+    }
+  };
+  const a = await create();
+  await run(a, 10);
+  const state = await a.saveState();
+  assert.ok(state instanceof Uint8Array && state.length > 1000);
+  await run(a, 10);
+  const expected = await a.readField("density", [32, 32, 32]);
+
+  const b = await create();
+  await b.loadState(state);
+  assert.equal(b.stats().steps, 10);
+  await run(b, 10);
+  assert.deepEqual(await b.readField("density", [32, 32, 32]), expected, "identical density after 10 more steps");
+  await assert.rejects(b.loadState(state.slice(0, 100)), (e) => e.code === "invalid_argument");
+  b.destroy();
+
+  // A ball of smoke at rest
+  await a.reset();
+  a.setSources(null, null);
+  const n = 17, ball = new Float32Array(n ** 3);
+  for (let z = 0; z < n; z++)
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) ball[(z * n + y) * n + x] = Math.hypot(x / (n - 1) - 0.5, y / (n - 1) - 0.5, z / (n - 1) - 0.5) < 0.2 ? 1 : 0;
+  await a.setFields({ density: { size: [n, n, n], data: ball } });
+  const rho = await a.readField("density", [16, 16, 16]);
+  assert.ok(Math.abs(rho[(8 * 16 + 8) * 16 + 8] - 1) < 1e-4 && rho[0] === 0, "the ball is in place");
+  const cells = await a.readField("cell_size", [16, 16, 16]);
+  assert.equal(cells[(8 * 16 + 8) * 16 + 8], 1, "refined to the finest cells");
+  a.destroy();
+});
+
 test("places solids and sources", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
   await sim.whenReady();

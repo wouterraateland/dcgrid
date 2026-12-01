@@ -923,6 +923,62 @@ export class Simulation {
     }
   }
 
+  /**
+   * Initial conditions: overwrites the density and the velocity in m/s (each optional) from volumes
+   * over the whole domain, sampled at each cell's center. The adaptive grid first adapts to them
+   * (refining where they are nonzero); resolves once the simulation is ready again.
+   */
+  async setFields(fields: { density?: Volume; velocity?: Volume }): Promise<void> {
+    const d = fields.density ?? null, v = fields.velocity ?? null;
+    const [dx, dy, dz] = volumeShape(d);
+    const [vx, vy, vz, vc] = volumeShape(v);
+    const code = this.dcgrid.withFloats(d?.data ?? null, (p) =>
+      this.dcgrid.withFloats(v?.data ?? null, (q) => this.m._dcgridJsSetFields(this.ptr, dx, dy, dz, p, vx, vy, vz, vc, q)),
+    );
+    this.dcgrid.check(code);
+    await this.whenReady();
+  }
+
+  /**
+   * Serializes the state (fields, the adaptive grid's topology and pending adaptation, the step
+   * count), after the steps submitted before; steps throw "not_ready" until it is recorded. The scene
+   * (solids, sources, inflow maps, terrain) and the settings are not part of it.
+   */
+  async saveState(): Promise<Uint8Array> {
+    const id = this.m._dcgridJsSaveState(this.ptr);
+    if (!id) throw this.dcgrid.error(1);
+    try {
+      for (;;) {
+        if (!this.destroyed) this.poll();
+        const status = this.m._dcgridJsSaveStatus(id);
+        if (status === 0) {
+          const ptr = this.m._dcgridJsSaveData(id);
+          return this.m.HEAPU8.slice(ptr, ptr + this.m._dcgridJsSaveLength(id));
+        }
+        if (status > 0)
+          throw (!this.destroyed && this.error) || new DCGridError(this.destroyed ? "The simulation was destroyed" : "The state could not be saved", "device");
+        await nextTick();
+      }
+    } finally {
+      this.m._dcgridJsSaveFree(id);
+    }
+  }
+
+  /**
+   * Restores a saved state into a ready simulation with the same grid, size, block budget, scalar
+   * fields and extensions; with the same scene and settings it continues as the saved run did.
+   */
+  async loadState(state: Uint8Array): Promise<void> {
+    const ptr = this.m._malloc(state.byteLength);
+    try {
+      this.m.HEAPU8.set(state, ptr);
+      this.dcgrid.check(this.m._dcgridJsLoadState(this.ptr, ptr, state.byteLength));
+    } finally {
+      this.m._free(ptr);
+    }
+    await this.whenReady();
+  }
+
   /** The optional render module; its pipelines compile in the background. */
   createRenderer(): Renderer {
     const ptr = this.m._dcgridJsCreateRenderer(this.ptr);

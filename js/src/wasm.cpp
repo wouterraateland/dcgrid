@@ -606,6 +606,46 @@ EMSCRIPTEN_KEEPALIVE uint32_t dcgridJsReadField(DCGridSimulation* sim, uint32_t 
   return id;
 }
 
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetFields(DCGridSimulation* sim, uint32_t dx, uint32_t dy, uint32_t dz,
+                                                    const float* density, uint32_t vx, uint32_t vy, uint32_t vz,
+                                                    uint32_t vc, const float* velocity) {
+  const DCGridHostVolume d{{dx, dy, dz}, 1, density}, v{{vx, vy, vz}, vc, velocity};
+  return dcgridSetFields(sim, density ? &d : nullptr, velocity ? &v : nullptr);
+}
+
+// Saved states by id (as the reads, in bytes)
+struct JsSave {
+  int status = -1;
+  std::vector<uint8_t> bytes;
+};
+std::unordered_map<uint32_t, JsSave> saves;
+
+EMSCRIPTEN_KEEPALIVE uint32_t dcgridJsSaveState(DCGridSimulation* sim) {
+  const uint32_t id = nextRead++;
+  saves[id];
+  const DCGridResult r = dcgridSaveState(
+      sim,
+      [](DCGridResult status, const void* data, uint64_t size, void* userdata) {
+        auto it = saves.find(uint32_t(uintptr_t(userdata)));
+        if (it == saves.end()) return;
+        it->second.status = int(status);
+        if (data) it->second.bytes.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+      },
+      reinterpret_cast<void*>(uintptr_t(id)));
+  if (r != DCGRID_SUCCESS) {
+    saves.erase(id);
+    return 0;
+  }
+  return id;
+}
+EMSCRIPTEN_KEEPALIVE int dcgridJsSaveStatus(uint32_t id) { return saves.count(id) ? saves[id].status : int(DCGRID_ERROR_INVALID_ARGUMENT); }
+EMSCRIPTEN_KEEPALIVE const uint8_t* dcgridJsSaveData(uint32_t id) { return saves[id].bytes.data(); }
+EMSCRIPTEN_KEEPALIVE uint32_t dcgridJsSaveLength(uint32_t id) { return uint32_t(saves[id].bytes.size()); }
+EMSCRIPTEN_KEEPALIVE void dcgridJsSaveFree(uint32_t id) { saves.erase(id); }
+EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsLoadState(DCGridSimulation* sim, const uint8_t* data, uint32_t size) {
+  return dcgridLoadState(sim, data, size);
+}
+
 /** -1 while pending, then the result. */
 EMSCRIPTEN_KEEPALIVE int dcgridJsReadStatus(uint32_t id) { return reads.count(id) ? reads[id].status : int(DCGRID_ERROR_INVALID_ARGUMENT); }
 EMSCRIPTEN_KEEPALIVE const float* dcgridJsReadData(uint32_t id) { return reads[id].data.data(); }

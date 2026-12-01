@@ -276,6 +276,27 @@ DCGridResult dcgridReadField(DCGridSimulation* sim, DCGridField field, const uin
   });
 }
 
+DCGridResult dcgridSetFields(DCGridSimulation* sim, const DCGridHostVolume* density, const DCGridHostVolume* velocity) {
+  return guard([&] {
+    if (!sim) throw std::invalid_argument("No simulation");
+    sim->setFields(density, velocity);
+  });
+}
+
+DCGridResult dcgridSaveState(DCGridSimulation* sim, DCGridStateCallback callback, void* userdata) {
+  return guard([&] {
+    if (!sim || !callback) throw std::invalid_argument("dcgridSaveState needs a simulation and a callback");
+    sim->saveState(callback, userdata);
+  });
+}
+
+DCGridResult dcgridLoadState(DCGridSimulation* sim, const void* data, uint64_t size) {
+  return guard([&] {
+    if (!sim || !data) throw std::invalid_argument("dcgridLoadState needs a simulation and a state");
+    sim->loadState(data, size);
+  });
+}
+
 void dcgridGetStats(const DCGridSimulation* sim, DCGridStats* stats) {
   if (!sim || !stats) return;
   *stats = DCGridStats{};

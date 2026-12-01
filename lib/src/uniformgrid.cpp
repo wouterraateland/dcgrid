@@ -149,3 +149,15 @@ void UniformGrid::stats(DCGridStats& s) const {
   s.cells = numCells_;
   s.levels = uint32_t(mipmapLevels_);
 }
+
+// ------------------------------------------------------------------ initial fields and checkpoints
+
+std::string UniformGrid::initSource() const { return embeddedFile("uniform_init.wgsl"); }
+
+void UniformGrid::runSetFields() { runInit("set_fields", wg(0)); }
+
+std::vector<const Buffer*> UniformGrid::stateBuffers() const {
+  std::vector<const Buffer*> buffers;
+  for (const Buffer& b : buffers_) buffers.push_back(&b);
+  return buffers;
+}

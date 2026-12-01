@@ -36,6 +36,12 @@ class AdaptiveGrid : public FluidSimulation {
   bool readbackPending() const override { return pending_ && pending_->reading && !pending_->done; }
   void updateFluidity() override;
   void prepareEmptySpace() override;
+  std::string initSource() const override;
+  void runSetFields() override;
+  void beginFieldInit() override;
+  std::vector<const Buffer*> stateBuffers() const override;
+  nlohmann::json hostState() const override;
+  void restoreHostState(const nlohmann::json& j) override;
 
  private:
   enum class Phase { Move, Refine };

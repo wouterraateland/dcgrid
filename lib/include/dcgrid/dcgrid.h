@@ -303,6 +303,31 @@ typedef struct DCGridHostVolume {
   const float* data;
 } DCGridHostVolume;
 
+/**
+ * Initial conditions: overwrites the density (1 channel) and the velocity in m/s (3 or 4 channels)
+ * from volumes over the whole domain, sampled at each cell's center in full precision; NULL keeps a
+ * field. The adaptive grid first adapts to them as after a reset (refining where they are nonzero:
+ * density as the density criterion scores it, speed in finest cells per second), so the simulation is
+ * not ready until dcgridPoll has finished; the other fields keep their values. WebGPU only.
+ */
+DCGridResult dcgridSetFields(DCGridSimulation* sim, const DCGridHostVolume* density, const DCGridHostVolume* velocity);
+
+/**
+ * Checkpoints (WebGPU only). dcgridSaveState serializes the simulation's state: its fields, the
+ * adaptive grid's topology and its pending adaptation, and the step count. It is recorded once the
+ * steps submitted before it have read back their refinement scores (dcgridStep reports
+ * DCGRID_ERROR_NOT_READY until then); dcgridPoll calls `callback` with the bytes (valid until it
+ * returns; NULL on failure). The state does not hold the scene (solids, sources, inflow maps, terrain)
+ * or the settings: set them as they were.
+ *
+ * dcgridLoadState restores a state into a ready simulation with the same grid, size, block budget,
+ * extra scalar fields and extensions; the simulation is ready again once dcgridPoll has finished.
+ * With the same scene and settings, it continues as the saved run did.
+ */
+typedef void (*DCGridStateCallback)(DCGridResult result, const void* data, uint64_t size, void* userdata);
+DCGridResult dcgridSaveState(DCGridSimulation* sim, DCGridStateCallback callback, void* userdata);
+DCGridResult dcgridLoadState(DCGridSimulation* sim, const void* data, uint64_t size);
+
 /** Solid and source slots (dcgridSetSolid, dcgridSetSource). */
 #define DCGRID_MAX_SOLIDS 8
 #define DCGRID_MAX_SOURCES 4
