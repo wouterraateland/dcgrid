@@ -6,3 +6,4 @@ CMakeSettings.json
 .vercel
 .env*
 imgui.ini
+.emsdk/

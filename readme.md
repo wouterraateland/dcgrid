@@ -1,32 +1,80 @@
 # DCGrid
 
-DCGrid is an adaptive grid structure for memory-constrained fluid simulation on the GPU. This repository has three implementations:
+DCGrid is an adaptive grid structure for memory-constrained fluid simulation on the GPU. This repository turns it into one library for the browser and native code:
 
-- `cuda/`: the original CUDA implementation from the paper, with an interactive viewer and a headless mode that renders frames to PNG files.
-- `web/`: a WebGPU port that runs in the browser. Its WGSL shaders and data files (`web/src/shaders`, `web/src/scenes.json`) are shared with the library below.
-- `lib/` and `tools/`: the WebGPU port as a C++ library on the WebGPU C API (`webgpu.h`), and a native tool built on it (window, benchmark, profiler, offline rendering). See [docs/library-design.md](docs/library-design.md) for where this is going: one library for the browser and native code.
+- `lib/`: **libdcgrid**, a C API ([include/dcgrid/dcgrid.h](lib/include/dcgrid/dcgrid.h)) with a WebGPU backend in C++ on `webgpu.h`, and an optional render module. It takes a device from the caller and never blocks. The WGSL shaders, the preset scenes and the buffer layout live here too.
+- `js/`: the **`dcgrid` npm package**, the library compiled to WebAssembly with a TypeScript wrapper that takes a `GPUDevice`.
+- `web/`: the browser demo, on the npm package.
+- `tools/`: `dcgrid`, a native developer tool on the library (window, benchmark, profiler, offline rendering, self-test, golden images).
+- `cuda/`: the original CUDA implementation from the paper, now a second backend behind the same C API (the core smoke solver), with its own viewer and headless mode.
+
+[docs/library-design.md](docs/library-design.md) records the design decisions and what each phase measured.
+
+## Using the library
+
+A simulation is a domain of cells, six boundary faces and three optional volumes: solids as a signed distance in meters, and density and velocity sources. Volumes span the domain at any resolution with voxels on its corners. The adaptive grid refines where vorticity or density is highest, or towards a fixed focus.
+
+In JavaScript (`npm install dcgrid`, once published; for now build `js/`):
+
+```ts
+import { DCGrid } from "dcgrid";
+
+const dcgrid = await DCGrid.load();
+const sim = dcgrid.create(device, {
+  size: [128, 256, 128],
+  cellSize: 40,
+  faces: { "-y": { type: "inflow", velocity: [0, 100, 0], density: 0.002 } },
+});
+sim.setSolids({ size: [65, 129, 65], data: signedDistanceInMeters });
+await sim.whenReady();
+
+const renderer = sim.createRenderer(); // optional
+function frame() {
+  sim.poll();
+  if (sim.stepsInFlight < 2) sim.step();
+  if (renderer.ready && !renderer.busy) renderer.render(camera, {}, rgba8Texture);
+  requestAnimationFrame(frame);
+}
+```
+
+`sim.sampleField("density" | "velocity" | "fluidity" | "cell_size", texture3d)` resamples a field into a 3D texture for your own renderer, and `dcgrid.describeScene(i, resolution)` with `sim.applyScene(i)` loads one of the five preset scenes.
+
+In C or C++, link `dcgrid::dcgrid` (from `find_package(dcgrid)` after `cmake --install`, or `add_subdirectory(lib)` with a `webgpu` target) and a WebGPU implementation such as Dawn:
+
+```c
+DCGridDesc desc;
+dcgridDescDefaults(&desc);
+desc.faces[DCGRID_FACE_NEGATIVE_Y] = (DCGridFace){DCGRID_FACE_INFLOW, {0, 100, 0}, 0.002f};
+DCGridSimulation* sim;
+dcgridCreateWebGPU(instance, device, &desc, &sim);  /* or dcgridCreateCUDA(0, &desc, &sim) */
+while (!dcgridIsReady(sim)) dcgridPoll(sim);         /* a browser polls once per frame instead */
+dcgridStep(sim);
+```
+
+Every function returns a `DCGridResult`; `dcgridGetLastError()` explains failures. The devices need the adapter's storage buffer limits (the adaptive grid binds 9 storage buffers per stage, and large grids need large buffers); creation reports which limit is missing.
 
 ## Running in the browser
 
 **Live demo: [dcgrid.vercel.app](https://dcgrid.vercel.app)** (needs a browser with WebGPU).
 
-The `web/` folder contains a WebGPU port of the simulation (uniform grid and DCGrid) and the ray-marched renderer. It needs a browser with WebGPU (recent Chrome, Edge or Safari) and Node.js.
+The demo in `web/` runs the npm package from `js/`. Building it compiles the library to WebAssembly, which needs CMake and [Emscripten](https://emscripten.org) 4.0.10 or later; without `emcc` on the PATH, the build installs the Emscripten SDK into `.emsdk/` first.
 
 ```sh
 cd web
 npm install
-npm run dev
+npm run build   # builds js/ (WebAssembly and TypeScript), then the site in web/dist
+npm run dev     # after one build; `npm run build --prefix ../js` rebuilds the package
 ```
 
-Then open http://localhost:5173. `npm run build` writes a static site to `web/dist`.
+Then open http://localhost:5173.
 
-The panel has five scenes: sphere obstacle, open plume, wind over hills, and two weather scenes ported from the original weather code (wildfire on a hill, and clouds forming over mountains). The weather scenes simulate temperature, vapor, clouds, ash and rain over a terrain surface and run on DCGrid only. There are three DCGrid adaptivity criteria: vorticity, smoke density, and the static distance-based criterion that is active in the CUDA code. Smoke shadows come from a low-resolution light volume that is recomputed once per simulation step, and the page only renders when the simulation, camera or settings change.
+The panel has five scenes: sphere obstacle, open plume, wind over hills, and two weather scenes ported from the original weather code (wildfire on a hill, and clouds forming over mountains). The weather scenes simulate temperature, vapor, clouds, ash and rain over a terrain surface and run on DCGrid only. There are three DCGrid adaptivity criteria: vorticity, smoke density, and a static distance-based criterion. Smoke shadows come from a low-resolution light volume that is recomputed once per simulation step, and the page only renders when the simulation, camera or settings change.
 
 Grid sizes are smaller than in the CUDA version (default DCGrid: 256 × 512 × 256 finest resolution with a 40,000-block budget) and can be changed in the panel. Drag to orbit the camera; the keyboard controls below also work, with keys 1–5 selecting the normal, density, velocity, fluidity and resolution views.
 
 ## Running natively
 
-`tools/` builds `dcgrid`, a native app on the library in `lib/`. It runs the same WGSL shaders as the browser on [Dawn](https://dawn.googlesource.com/dawn), Chrome's WebGPU implementation (Metal on macOS, Vulkan on Linux, D3D12 on Windows). CMake downloads prebuilt Dawn, GLFW, Dear ImGui and stb; you only need CMake 3.21 or later and a C++20 compiler.
+`tools/` builds `dcgrid`, a native app on the library's C API. It runs the same WGSL shaders as the browser on [Dawn](https://dawn.googlesource.com/dawn), Chrome's WebGPU implementation (Metal on macOS, Vulkan on Linux, D3D12 on Windows). CMake downloads prebuilt Dawn, GLFW, Dear ImGui and stb; you only need CMake 3.21 or later and a C++20 compiler.
 
 ```sh
 cmake -S tools -B tools/build
@@ -41,22 +89,32 @@ The window has the same scenes, settings and controls as the browser. Other mode
 ./tools/build/dcgrid --benchmark            # step and render times per configuration
 ./tools/build/dcgrid --benchmark --profile  # GPU time per kernel (timestamp queries) and CPU timers
 ./tools/build/dcgrid --check                # check the device and the params layout
+./tools/build/dcgrid --selftest             # check the C API numerically on both grids
+./tools/build/dcgrid --golden tests/golden  # compare preset renders with the reference images
 ```
 
 `-DDCGRID_WEBGPU=wgpu` builds on [wgpu-native](https://github.com/gfx-rs/wgpu-native) instead. It builds simulations faster, but its shader compiler makes renders up to 2× slower than Dawn on Apple M1. Only macOS has been tested.
 
+### Tests
+
+GitHub's runners have no GPU, so CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) only builds: the native tool on Linux, macOS and Windows (and on wgpu-native), the WebAssembly package and the demo, and the CUDA backend in NVIDIA's CUDA image. On a machine with a GPU, run:
+
+- `dcgrid --selftest`: sources, solids, inflow maps, field output, resets and argument errors on both grids, checked numerically.
+- `dcgrid --golden tests/golden`: every preset scene (and the uniform grid on the smoke scenes) after 30 steps at 640×360, against the PNGs in `tests/golden`. `--update` rewrites them after an intended change.
+- `npm test` in `js/`: the same API checks through the WebAssembly build, on Dawn for Node.
+
 ### Shared definitions
 
-The browser and the library read the same sources, so most changes are made in one place:
+Both backends and every host read the same sources in `lib/`, so most changes are made in one place:
 
-- **Scenes** live in `web/src/scenes.json`. A scene's `geometry` and `boundary` name `GEOMETRY_*` and `BOUNDARY_*` constants in `common.wgsl`; a new kind of obstacle or boundary needs a constant there and the shader code that uses it.
-- **The `Params` uniform** is defined only by `struct Params` in `common.wgsl`. Both hosts compute its layout from the source and pack it by field name, so a new field needs a line in the struct and a value in `packParams` in `params.ts` and `params.cpp`. The native tool checks the layout on the device at startup: a generated shader reads every field back.
-- **DCGrid's storage buffers** are laid out in `web/src/shaders/dcgrid_layout.json`. The hosts size the buffers from it and inject each region's offset into the shaders as a constant.
+- **Preset scenes** live in `lib/scenes.json`: shape, solid (sphere or hills, turned into a distance volume), faces with optional inflow maps (disk, smoke band), weather settings, camera and colors.
+- **The `Params` uniform** is defined only by `struct Params` in `lib/shaders/common.wgsl`. The library computes its layout from the source and packs it by field name. `dcgrid --check` checks the layout on the device: a generated shader reads every field back.
+- **DCGrid's storage buffers** are laid out in `lib/shaders/dcgrid_layout.json`. The library sizes the buffers from it and injects each region's offset into the shaders as a constant.
 - **Compute pipelines** are created for every `@compute` entry point in a module, so a new kernel needs no registration.
 
 ## Running the CUDA version
 
-The original implementation in `cuda/` needs an NVIDIA GPU, the CUDA Toolkit (11.1 or later) and CMake 3.24 or later. It builds on Linux and Windows. CMake downloads GLFW, Dear ImGui and stb.
+The original implementation in `cuda/` is the CUDA backend of the C API (`dcgridCreateCUDA`, [include/dcgrid/cuda.h](lib/include/dcgrid/cuda.h)): the smoke solver with solid and source volumes, per-face boundaries and all three criteria. The weather extension and the render module are WebGPU only. It needs an NVIDIA GPU, the CUDA Toolkit (11.1 or later) and CMake 3.24 or later, and builds on Linux and Windows. CMake downloads GLFW, Dear ImGui and stb.
 
 ```sh
 cmake -S cuda -B cuda/build -DCMAKE_CUDA_ARCHITECTURES=native

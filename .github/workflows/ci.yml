@@ -1,0 +1,67 @@
+# Builds every part of the project. GitHub's runners have no GPU, so nothing here runs a simulation:
+# run `dcgrid --selftest`, `dcgrid --golden tests/golden` and `npm test` in js/ on a machine with one.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  native:
+    name: Native tool (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GLFW dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xorg-dev libwayland-dev libxkbcommon-dev wayland-protocols
+      - name: Configure (Dawn)
+        run: cmake -S tools -B tools/build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build tools/build --config Release --parallel
+      - name: Install the library package
+        run: cmake --install tools/build --config Release --prefix install
+
+  native-wgpu:
+    name: Native tool on wgpu-native (macOS)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S tools -B tools/build -DCMAKE_BUILD_TYPE=Release -DDCGRID_WEBGPU=wgpu
+      - run: cmake --build tools/build --parallel
+
+  wasm:
+    name: WebAssembly package and web demo
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.1
+      - name: Build the package (js/)
+        working-directory: js
+        run: npm ci && npm run build
+      - name: Build the demo (web/)
+        working-directory: web
+        run: npm ci && npm run build:web
+
+  cuda:
+    name: CUDA backend (compile only)
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    steps:
+      - name: Install build tools
+        run: apt-get update && apt-get install -y cmake git
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S cuda -B cuda/build -DDCGRID_CUDA_VIEWER=OFF -DCMAKE_CUDA_ARCHITECTURES=80
+      - name: Build
+        run: cmake --build cuda/build --parallel

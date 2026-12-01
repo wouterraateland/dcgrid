@@ -1,6 +1,6 @@
 # DCGrid as a library: design
 
-Status: phase 1 done (2026-12-01); phases 2–5 proposed. Replaces the two host implementations (TypeScript in `web/`, C++/Vulkan in `native/`) with one library that the browser demo, the native tools and other people's code all use.
+Status: phases 1–5 done (2026-12-01). One library (`lib/`) replaces the two host implementations (TypeScript in `web/`, C++/Vulkan in `native/`); the browser demo, the native tools, the CUDA app and other people's code all use it.
 
 ## Decisions
 
@@ -14,62 +14,41 @@ Status: phase 1 done (2026-12-01); phases 2–5 proposed. Replaces the two host 
 | CUDA | A backend behind the same API, supporting the core smoke solver; features it lacks report "unsupported" |
 | Licence | GPL-3.0 (unchanged) |
 
+Decisions made while building it:
+
+| Question | Decision |
+|---|---|
+| Solid volume | A signed distance in meters (negative inside), not occupancy: fluidity and the rendered surface both come from it, and an analytic sphere or height field sampled into it reproduces the old scenes |
+| Volume sampling | Voxels on the domain's corners (voxel 0 at the origin, n − 1 at the far side), trilinear, half precision on WebGPU. Cell-centered voxels lost thin terrain near the floor |
+| Faces | Per face: no-slip, free-slip, inflow (uniform, or a map with a value per finest cell of the face) or outflow. Where faces meet: inflow, then no-slip, outflow, free-slip, then the lower index |
+| Weather | An extension with its own terrain and boundaries; it ignores faces, solids and sources |
+| Lifecycle | Nothing blocks: pipelines compile asynchronously, resets run over several polls, `dcgridPoll` advances both. A step counts as in flight until its score readback has arrived |
+| Renderer | A separate module (`dcgrid/render.h`) whose pipelines compile on first use; the core only compiles simulation kernels |
+| JS binding | A C shim that takes JSON for descriptions and settings, so the TypeScript wrapper never mirrors struct layouts |
+| CUDA | Ready at creation, synchronous adaptation as in the original; volumes as CUDA textures, inflow maps in device memory |
+
 ## Architecture
 
 ```
-libdcgrid (C++17, C API: include/dcgrid.h)
-├── core: block tables, adaptation (score readback, move/refine selection), step orchestration
-├── backend/webgpu: WGSL kernels (today's web/src/shaders), on webgpu.h
-├── backend/cuda: today's cuda/src kernels, adapted to the API
-├── render (optional): light volume + raymarcher (WebGPU; CUDA has its own)
-└── scenes (helpers): fill solid/source volumes for the sphere, hills, terrain and weather presets
+lib/
+├── include/dcgrid/  dcgrid.h (C API, all backends), webgpu.h, render.h, cuda.h
+├── src/             api.cpp + scenes.cpp (dcgrid_core: no GPU dependency)
+│                    gpu, simulation, dcgrid, uniformgrid, weather, webgpu_api (dcgrid: WebGPU backend)
+├── shaders/         WGSL kernels, raymarcher, field output, dcgrid_layout.json
+└── scenes.json      preset scenes as volumes, faces and inflow maps
 
-Builds
-├── native: static/shared library + CMake package (consumers bring a WGPUDevice)
-├── wasm: Emscripten + emdawnwebgpu → npm package "dcgrid" (TypeScript wrapper, takes a GPUDevice)
-└── tools/dcgrid: one native app (benchmark, --profile, offline render, desktop window)
+js/      Emscripten build (emdawnwebgpu) + TypeScript wrapper → npm package "dcgrid"
+web/     browser demo on js/
+tools/   dcgrid: window, --benchmark [--profile], --render, --check, --selftest, --golden (Dawn or wgpu-native)
+cuda/    CUDA kernels as a backend of the C API (src/api_cuda.cpp) + viewer and headless app
+tests/golden/  reference renders for dcgrid --golden
 ```
 
-- **One host.** The C++ core runs natively and, compiled to WebAssembly, in the browser. A JS `GPUDevice` crosses into wasm with emdawnwebgpu's `importJsDevice` (needs Emscripten 4.0.10 or later), so a page keeps its own device and the library records into it.
-- **The browser demo** keeps its HTML panel in TypeScript and drives the npm package. `web/src/dcgrid.ts`, `uniformgrid.ts` and `gpu.ts` go away.
-- **The native tools** replace the Vulkan port (`native/`, including the naga crate and the Vulkan runner). They run on **Dawn**, which now publishes prebuilt releases for macOS, Linux and Windows (and the `emdawnwebgpu` package for phase 2). Dawn uses the browser's shader compiler (Tint), so native renders match the browser, and the native and wasm builds use the same `webgpu.h`. wgpu-native remains a build option (`-DDCGRID_WEBGPU=wgpu`); it builds simulations faster but renders up to 2× slower on Apple M1 (see phase 1 results).
-- **Shared definitions stay** (`scenes.json`, `dcgrid_layout.json`, `struct Params` in WGSL). They move into the library.
+- **One host.** The C++ core runs natively and, compiled to WebAssembly, in the browser. A JS `GPUDevice` crosses into wasm with emdawnwebgpu's `importJsDevice`, so a page keeps its own device and the library records into it.
+- **Native** builds run on Dawn's prebuilt releases (or wgpu-native with `-DDCGRID_WEBGPU=wgpu`). Dawn uses the browser's shader compiler (Tint), so native renders match the browser.
+- **Packaging.** `cmake --install` installs `dcgrid_core`, `dcgrid`, the headers and a CMake package (`find_package(dcgrid)`); consumers link their own WebGPU implementation. `js/` builds the npm package (not published yet).
 
-## C API sketch
-
-```c
-typedef struct DCGridSimulation DCGridSimulation;
-
-typedef enum { DCGRID_FACE_NO_SLIP, DCGRID_FACE_FREE_SLIP, DCGRID_FACE_INFLOW, DCGRID_FACE_OUTFLOW } DCGridFaceType;
-typedef struct { DCGridFaceType type; float velocity[3]; float density; } DCGridFace;
-
-typedef struct {
-  uint32_t size[3];        /* cells at the finest level */
-  float cellSize;          /* meters */
-  uint32_t maxBlocks;      /* memory budget (DCGrid); 0 = uniform grid */
-  DCGridCriterion criterion;
-  DCGridFace faces[6];     /* -x, +x, -y, +y, -z, +z */
-  uint32_t extensions;     /* DCGRID_EXTENSION_WEATHER (WebGPU only) */
-} DCGridDesc;
-
-DCGridResult dcgridCreateWebGPU(WGPUDevice device, const DCGridDesc* desc, DCGridSimulation** out);
-DCGridResult dcgridCreateCUDA(int deviceOrdinal, const DCGridDesc* desc, DCGridSimulation** out);
-void dcgridDestroy(DCGridSimulation*);
-
-/* Scene input: solid occupancy (0..1) and sources, as dense volumes at any resolution. */
-DCGridResult dcgridSetSolids(DCGridSimulation*, const DCGridVolume* solids);
-DCGridResult dcgridSetSources(DCGridSimulation*, const DCGridVolume* density, const DCGridVolume* velocity);
-
-void dcgridSetStepParams(DCGridSimulation*, const DCGridStepParams*); /* dt, emission, buoyancy, ... */
-void dcgridReset(DCGridSimulation*);
-void dcgridStep(DCGridSimulation*);  /* records and submits; adaptation reads back asynchronously */
-DCGridStats dcgridGetStats(const DCGridSimulation*);
-
-/* Output: resample a field into a dense 3D texture/array the caller owns, for any renderer. */
-DCGridResult dcgridSampleField(DCGridSimulation*, DCGridField field, const DCGridVolume* target);
-```
-
-A `DCGridVolume` is a backend handle: a `WGPUTexture` (3D) for WebGPU, a `cudaArray_t` or device pointer for CUDA, or host memory for either. The JS wrapper mirrors this with `GPUTexture`s and `Float32Array`s.
+The C API is in [lib/include/dcgrid/dcgrid.h](../lib/include/dcgrid/dcgrid.h) and its backend headers.
 
 ## Phase 1 results
 
@@ -80,17 +59,37 @@ A `DCGridVolume` is a backend handle: a `WGPUTexture` (3D) for WebGPU, a `cudaAr
 - **Shader change.** wgpu-native's Metal backend cannot add to a `vec3<i32>` struct field that Metal packs (`packed_int3`); `Sample.x0` in `dcgrid.wgsl` is now a `vec4i`.
 - **Still blocking.** `reset()` (and building a simulation) waits on the GPU by polling, which a browser cannot do. Phase 2 has to make it asynchronous.
 
-## Phases
+## Phase 2 results: WebAssembly and npm
 
-1. **C++ core on webgpu.h, same behavior as today.** Done; see phase 1 results.
-2. **WebAssembly and npm.** Build with Emscripten/emdawnwebgpu, write the TypeScript wrapper, switch the demo to it, delete the TypeScript host. Check the step-rate overhead of wasm against the current TypeScript host.
-3. **Library API.** Replace scene IDs and boundary presets with solid/source volumes and per-face boundaries; scenes become helpers; split the renderer into the optional module.
-4. **CUDA backend.** Wrap `cuda/src` behind the API (core smoke solver: volumes, faces, the vorticity criterion); report unsupported features.
-5. **Packaging and CI.** npm package, CMake install/package config, CI for the web build, the native tool, a CUDA compile check in `nvidia/cuda`, and golden-image tests.
+- `js/` builds the library with Emscripten 7.0.1 and `--use-port=emdawnwebgpu` (660 KB of WebAssembly, 230 KB gzipped) plus a TypeScript wrapper. The demo in `web/` runs on it; `web/src/dcgrid.ts`, `uniformgrid.ts`, `simulation.ts`, `gpu.ts`, `params.ts`, `layout.ts` and `weather.ts` are gone.
+- **Making it non-blocking.** `reset()` and pipeline creation used to wait on the GPU. Pipelines now compile with `createComputePipelineAsync` (which also cut native build time from 1–2.4 s to 0.25–0.4 s on Dawn, M1), the five initial adaptation rounds run one per poll, and map and submission callbacks keep their own state alive so destroying a simulation never waits.
+- **Parity.** The three benchmark configurations through the npm package (on Dawn for Node) against the native tool: mean differences 0.002, 0.000 and 0.008/255, no pixel off by more than 13.
+- **Speed.** In Chrome (M1), the sphere scene on DCGrid takes 34 ms per step with two steps in flight (43 ms waiting after each), and recording a step costs 1.7 ms of CPU, against 36 ms natively on Dawn. The wasm overhead risk did not materialize.
+- **Found on the way.** The adaptive grid's readback could arrive after a step reported done, so steps adapted on a different schedule in the browser than natively; `stepsInFlight` now includes it. Dawn for Node frees its instance when the `gpu` object is garbage collected even while a device still uses it (a crash in tests, not in the library).
+
+## Phase 3 results: library API
+
+- Scene IDs, `GEOMETRY_*` and `BOUNDARY_*` are gone from the shaders. `@group(2)` binds the scene: solid distance, density and velocity sources (3D textures), inflow maps (a 2D array texture, one layer per face). The preset scenes are helpers (`dcgridSceneDescribe`, `dcgridSceneApply`) that compute these from `scenes.json`.
+- New output: `dcgridSampleFieldWebGPU` resamples density, velocity, fluidity or cell size into a 3D texture.
+- **Parity with phase 1** (native, same protocol): sphere DCGrid 0.004/255, sphere uniform 0.0005/255 (two silhouette pixels: the sphere is now sampled from a volume), clouds identical, open plume identical on both grids (the inflow map reproduces the old inlet exactly), wind over hills 0.08–0.11/255 (one-pixel lines along the terrain's edges).
+- **Bugs caught by the self-test**: the solid distance was clamped to zero inside the domain (fluidity 0.5 inside solids), and volumes with cell-centered voxels lost the thin terrain near the floor.
+
+## Phase 4 results: CUDA backend
+
+- `dcgridCreateCUDA` runs `cuda/src` behind the same API: solid and source volumes as CUDA textures, per-face boundaries with inflow maps, the static, vorticity and density criteria (the original only used the static one), field output into device memory. The weather extension and the render module report `DCGRID_ERROR_UNSUPPORTED`. The CUDA app uses the C API and the preset scenes.
+- Two fixes in the original: the block score summed a ninth subblock from the next block, and blocks with a zero score could never move (they can on WebGPU).
+- **Not run.** There is no NVIDIA GPU here. Every changed CUDA file compiles with clang's CUDA mode against CUDA 12.6 headers (device code to PTX, host code to objects); linking needs nvcc, which CI's CUDA job provides.
+
+## Phase 5 results: packaging and CI
+
+- CMake install and package config (tested with a separate project linking `dcgrid::dcgrid` and Dawn), the npm package in `js/` (not published).
+- CI builds the native tool on Linux, macOS and Windows (and on wgpu-native), the WebAssembly package and the demo, and the CUDA backend in `nvidia/cuda`. GitHub's runners have no GPU, so the GPU checks run locally: `dcgrid --selftest`, `dcgrid --golden tests/golden` (7 preset renders, identical run to run on M1) and `npm test` in `js/`.
+- Embedded shaders are byte arrays now: MSVC limits string literals to about 16 KB and `dcgrid.wgsl` is twice that.
 
 ## Risks and open questions
 
-- **wasm overhead.** The adaptation does CPU work per step (selecting blocks to move or refine). In wasm it should be no slower than in TypeScript, but this needs measuring in phase 2.
-- **webgpu.h differences.** Dawn and emdawnwebgpu share a header; wgpu-native differs in extensions (polling, logging). Keep extension use inside the tools (`tools/src/device.cpp`), not the library.
-- **Volume input cost.** Re-uploading solid/source volumes every step is expensive at high resolutions. Allow static volumes, and sparse updates later.
-- **CUDA parity.** The CUDA kernels hard-code the sphere and the bottom inlet. Phase 4 needs a volume-based fluidity and per-face boundary conditions in CUDA; this is the main CUDA work.
+- **Platforms not run.** Linux and Windows builds are only checked by CI; the CUDA backend has not run on a GPU; the browser demo was checked in Chrome only.
+- **Deployment.** The demo's build now compiles WebAssembly. `js/scripts/build-wasm.sh` installs Emscripten (and CMake with pip) when missing, which should work on Vercel but has not been tried; alternatively deploy a prebuilt `web/dist` or depend on a published npm package.
+- **Volume input cost.** Volumes are uploaded whole. Sparse or GPU-side updates (`WGPUTexture` input) would help scenes with moving solids.
+- **CUDA and threads.** All CUDA simulations share one `__constant__` parameter block, so two CUDA simulations must not record from different threads at once.
+- **Golden-image tolerance.** The thresholds (mean 0.5/255, 0.2% of pixels off by more than 16) are a guess for other GPUs; the references come from an Apple M1.
