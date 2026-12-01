@@ -2,3 +2,4 @@ build
 bin
 .vs/
 CMakeSettings.json
+.DS_Store
