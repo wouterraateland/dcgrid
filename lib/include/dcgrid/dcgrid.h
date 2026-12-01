@@ -60,6 +60,8 @@ typedef enum DCGridCriterion {
   DCGRID_CRITERION_VORTICITY = 1,
   /** Smoke density (cloud, ice, rain and ash with the weather extension). */
   DCGRID_CRITERION_DENSITY = 2,
+  /** The userScore hook of DCGridDesc.userCode. */
+  DCGRID_CRITERION_USER = 3,
 } DCGridCriterion;
 
 typedef enum DCGridFaceType {
@@ -202,6 +204,23 @@ typedef struct DCGridDesc {
    */
   uint32_t scalarCount;
   DCGridScalar scalars[DCGRID_MAX_SCALARS];
+  /**
+   * WGSL hooks compiled into the simulation's shaders (NULL: none; copied at creation). It may define
+   *
+   *   fn userForce(p: vec3f, v: vec3f, density: f32) -> vec3f
+   *     an acceleration in m/s² added to the velocity every step (after advection), at a cell center
+   *     p in meters (domain coordinates) with velocity v (m/s) and density;
+   *   fn userScore(p: vec3f, v: vec3f, density: f32) -> f32
+   *     a refinement score per cell for DCGRID_CRITERION_USER (adaptive grid): the higher, the
+   *     sooner the grid refines there (negative counts as 0);
+   *
+   * and helpers of its own. Both read userParam(i), the 16 DCGridStepParams.userParams, and may use
+   * the `params` uniform (common.wgsl: dt, dx, the grid size gx, gy, gz). Hooks it leaves out do
+   * nothing. A compile error stops the simulation with DCGRID_ERROR_DEVICE and the shader log.
+   */
+  const char* userCode;
+  /** Values the hooks read with userParam(i). */
+  float userParams[16];
 } DCGridDesc;
 
 /** Fills a description with defaults: 128³ cells of 78 m, adaptive, 40000 blocks, no-slip walls. */
@@ -244,6 +263,7 @@ typedef struct DCGridStepParams {
   DCGridScalar scalars[DCGRID_MAX_SCALARS];
   float densityBuoyancy;
   DCGridAdvection advection;
+  float userParams[16];
 } DCGridStepParams;
 
 void dcgridGetStepParams(const DCGridSimulation* sim, DCGridStepParams* params);

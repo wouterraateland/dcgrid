@@ -54,8 +54,11 @@ export interface ScalarSettings {
  */
 export type Advection = "semi_lagrangian" | "maccormack";
 
-/** What the adaptive grid refines towards: a fixed focus point, vorticity, or smoke density. */
-export type Criterion = "static" | "vorticity" | "density";
+/**
+ * What the adaptive grid refines towards: a fixed focus point, vorticity, smoke density, or the
+ * userScore hook of SimulationDesc.userCode.
+ */
+export type Criterion = "static" | "vorticity" | "density" | "user";
 
 /**
  * Weather extension: clouds, rain, fire and ash over a terrain (adaptive grid only). The terrain joins
@@ -106,6 +109,17 @@ export interface SimulationDesc {
   /** Advection of the velocity, density and extra scalar fields (default "semi_lagrangian"). */
   advection?: Advection;
   /**
+   * WGSL hooks compiled into the simulation's shaders (copied at creation). It may define
+   * `fn userForce(p: vec3f, v: vec3f, density: f32) -> vec3f`, an acceleration in m/s² added every
+   * step at a cell center p in meters (domain coordinates) with velocity v, and
+   * `fn userScore(p: vec3f, v: vec3f, density: f32) -> f32`, a refinement score per cell for the
+   * "user" criterion (adaptive grid). Both read userParam(i) (`userParams`) and may use the `params`
+   * uniform (dt, dx, gx, gy, gz). A compile error rejects whenReady() with a "device" DCGridError.
+   */
+  userCode?: string;
+  /** 16 values the hooks read with userParam(i). */
+  userParams?: number[];
+  /**
    * Extra scalar fields advected besides the density (0 to MAX_SCALARS; fixed at creation): several
    * smokes, a dye, a temperature. Scalar sources add to them (setSource's `field`), inflow faces bring
    * them in (Face.scalars), walls hold 0. The renderer draws each in a color of its own
@@ -132,6 +146,7 @@ export interface StepParams {
   vorticityConfinement: number;
   densityBuoyancy: number;
   advection: Advection;
+  userParams: number[];
   /** Per extra scalar field (MAX_SCALARS entries); setStepParams takes partial ones. */
   scalars: ScalarSettings[];
 }

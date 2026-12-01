@@ -333,6 +333,11 @@ std::shared_ptr<PipelineBuild> createComputePipelines(
   WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
   desc.nextInChain = &wgsl.chain;
   desc.label = sv(label);
+#ifdef DCGRID_WGPU_NATIVE
+  // Errors are collected with an error scope (below); it opens before the module, whose parse errors
+  // say why the pipelines fail
+  wgpuDevicePushErrorScope(ctx.device, WGPUErrorFilter_Validation);
+#endif
   ShaderModule module(wgpuDeviceCreateShaderModule(ctx.device, &desc));
 
   struct Request {
@@ -363,9 +368,8 @@ std::shared_ptr<PipelineBuild> createComputePipelines(
   wgpuShaderModuleGetCompilationInfo(module, compilation);
 #endif
 #ifdef DCGRID_WGPU_NATIVE
-  // wgpu-native has no asynchronous pipeline creation: create them here and collect errors with an
-  // error scope, whose result still arrives through a callback
-  wgpuDevicePushErrorScope(ctx.device, WGPUErrorFilter_Validation);
+  // wgpu-native has no asynchronous pipeline creation: create them here and collect errors with the
+  // error scope opened above, whose result still arrives through a callback
   for (const std::string& entry : entryPoints(source)) {
     if (include && !include(entry)) continue;
     WGPUComputePipelineDescriptor pipeline = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;

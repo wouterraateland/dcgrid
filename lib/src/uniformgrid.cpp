@@ -41,7 +41,7 @@ UniformGrid::UniformGrid(const GpuContext& ctx, const DCGridDesc& desc)
 
 std::string UniformGrid::gridSource() const {
   return "const N: u32 = " + std::to_string(numCells_) + "u;\nconst MIP: u32 = " + std::to_string(numMipCells_) +
-         "u;\n" + embeddedFile("common.wgsl") + "\n" + embeddedFile("uniform.wgsl") + "\n";
+         "u;\n" + embeddedFile("common.wgsl") + "\n" + embeddedFile("uniform.wgsl") + "\n" + userSource();
 }
 
 void UniformGrid::build() {
@@ -81,6 +81,7 @@ void UniformGrid::recordStep() {
   else
     runner_.copy(buffers_[4], 0, buffers_[1], 0, 12ull * numCells_);
   if (smokeBuoyancy()) runLevel("apply_smoke_buoyancy", 0, {0});
+  if (userForce_) runLevel("apply_user_force", 0, {0});
   if (desc_.vorticityConfinement > 0) {
     phase.emplace("vorticity confinement");
     runLevel("calc_vorticity", 0, {0});

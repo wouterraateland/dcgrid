@@ -61,6 +61,8 @@ struct Params {
   sourceXform: array<vec4f, 12>,
   // Per source: the field a scalar source adds to (0: density, 1 + i: extra scalar i)
   sourceField: vec4u,
+  // Values the user's hooks read (userParam)
+  user: array<vec4f, 4>,
 }
 
 // Scene input (@group(2)): solid signed distances in meters (negative inside), source rates per
@@ -149,6 +151,8 @@ fn isWeather() -> bool { return params.weather != 0u; }
 const CRITERION_STATIC: u32 = 0u;
 const CRITERION_VORTICITY: u32 = 1u;
 const CRITERION_SMOKE: u32 = 2u;
+// The user's userScore hook (DCGridDesc.userCode)
+const CRITERION_USER: u32 = 3u;
 
 struct Args { a: u32, b: u32, c: u32, d: u32 }
 

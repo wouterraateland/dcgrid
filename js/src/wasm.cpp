@@ -15,7 +15,7 @@ using nlohmann::json;
 namespace {
 const char* FACE_TYPES[] = {"no_slip", "free_slip", "inflow", "outflow", "wind"};
 const char* FACE_NAMES[] = {"-x", "+x", "-y", "+y", "-z", "+z"};
-const char* CRITERIA[] = {"static", "vorticity", "density"};
+const char* CRITERIA[] = {"static", "vorticity", "density", "user"};
 const char* ADVECTION[] = {"semi_lagrangian", "maccormack"};
 const char* CHANNELS[] = {"fluid", "density", "velocity", "fluidity", "cell_size"};
 
@@ -93,6 +93,7 @@ json descToJson(const DCGridDesc& d) {
             {"vorticityConfinement", d.vorticityConfinement},
             {"densityBuoyancy", d.densityBuoyancy},
             {"advection", ADVECTION[d.advection]},
+            {"userParams", array(d.userParams)},
             {"scalarCount", d.scalarCount},
             {"scalars", scalarsToJson(d.scalars)}};
   if (d.extensions & DCGRID_EXTENSION_WEATHER)
@@ -123,6 +124,7 @@ DCGridDesc descFromJson(const json& j) {
   if (j.contains("vorticityConfinement")) d.vorticityConfinement = j["vorticityConfinement"];
   if (j.contains("densityBuoyancy")) d.densityBuoyancy = j["densityBuoyancy"];
   if (j.contains("advection")) d.advection = DCGridAdvection(lookup(ADVECTION, j["advection"], "advection scheme"));
+  readArray(j, "userParams", d.userParams);
   if (j.contains("scalarCount")) d.scalarCount = j["scalarCount"];
   if (j.contains("scalars")) scalarsFromJson(j["scalars"], d.scalars);
   if (j.contains("weather") && !j["weather"].is_null()) {
@@ -243,7 +245,11 @@ EMSCRIPTEN_KEEPALIVE const char* dcgridJsLastError() {
 EMSCRIPTEN_KEEPALIVE DCGridSimulation* dcgridJsCreate(WGPUDevice device, const char* desc) {
   DCGridSimulation* sim = nullptr;
   guarded([&] {
-    const DCGridDesc d = descFromJson(json::parse(desc));
+    const json j = json::parse(desc);
+    DCGridDesc d = descFromJson(j);
+    // Alive until the simulation has copied it
+    const std::string userCode = j.contains("userCode") && j["userCode"].is_string() ? j["userCode"].get<std::string>() : "";
+    if (!userCode.empty()) d.userCode = userCode.c_str();
     return dcgridCreateWebGPU(instance(), device, &d, &sim);
   });
   return sim;
@@ -293,6 +299,7 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDesc(DCGridSimulation* sim) {
                {"densityDissipation", p.densityDissipation},
                {"densityBuoyancy", p.densityBuoyancy},
                {"advection", ADVECTION[p.advection]},
+               {"userParams", array(p.userParams)},
                {"scalars", scalarsToJson(p.scalars)}});
 }
 
@@ -316,6 +323,7 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsSetStepParams(DCGridSimulation* sim, c
     if (j.contains("scalars")) scalarsFromJson(j["scalars"], p.scalars);
     if (j.contains("densityBuoyancy")) p.densityBuoyancy = j["densityBuoyancy"];
     if (j.contains("advection")) p.advection = DCGridAdvection(lookup(ADVECTION, j["advection"], "advection scheme"));
+    readArray(j, "userParams", p.userParams);
     return dcgridSetStepParams(sim, &p);
   });
 }

@@ -357,6 +357,16 @@ fn apply_smoke_buoyancy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgrou
   setVelocity(i, v);
 }
 
+// The user's force (userForce hook)
+@compute @workgroup_size(64)
+fn apply_user_force(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let c = useCell(wid, nwg, lid);
+  if (!c.valid) { return; }
+  let i = c.cellIndex;
+  let v = velocityAt(i);
+  setVelocity(i, v + params.dt * userForce(cellCenter(c) * params.dx, v, cellData[i]));
+}
+
 // Extra scalar fields args.a to args.a + args.b - 1 (at most 3) into the temporaries
 @compute @workgroup_size(64)
 fn advect_scalars(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
@@ -703,6 +713,12 @@ fn apply_vorticity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) n
 }
 
 fn cellScore(cellIndex: u32) -> f32 {
+  if (params.criterion == CRITERION_USER) {
+    let bp = blockPos[cellIndex / BV];
+    let p = (vec3f(bp.xyz | cellOffset(cellIndex % BV)) + .5) * f32(1 << u32(bp.w)) * params.dx;
+    let s = userScore(p, velocityAt(cellIndex), cellData[cellIndex]);
+    return select(0.0, s, s > 0.0);
+  }
   if (params.criterion == CRITERION_SMOKE) {
     if (isWeather()) {
       return 1e3 * (wGet(W_CLOUD, cellIndex) + wGet(W_ICE, cellIndex) + wGet(W_RAIN, cellIndex)) +

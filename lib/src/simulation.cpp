@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <regex>
 
 #include "layout.h"
 
@@ -151,9 +152,16 @@ void validateVolume(const DCGridHostVolume& v, bool vector) {
 
 FluidSimulation::FluidSimulation(const GpuContext& ctx, const DCGridDesc& desc, int storageBuffers)
     : ctx_(ctx),
+      userCode_(desc.userCode ? desc.userCode : ""),
       desc_(desc),
       runner_(ctx),
       paramsBuffer_(ctx, paramsSize(), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, "params") {
+  desc_.userCode = userCode_.empty() ? nullptr : userCode_.c_str();
+  // Hooks the user's code defines (outside comments)
+  const std::string code = std::regex_replace(userCode_, std::regex(R"(//[^\n]*|/\*[\s\S]*?\*/)"), " ");
+  userForce_ = std::regex_search(code, std::regex(R"(\bfn\s+userForce\s*\()"));
+  userScore_ = std::regex_search(code, std::regex(R"(\bfn\s+userScore\s*\()"));
+  checkUserCriterion(desc_);
   dcgridRenderSettingsDefaults(&view_.settings);
   std::vector<WGPUBindGroupLayoutEntry> entries;
   for (int i = 0; i <= storageBuffers; i++) {
@@ -248,6 +256,19 @@ int FluidSimulation::stepsInFlight() {
   return std::max(int(stepsInFlight_.size()), readbackPending() ? 1 : 0);
 }
 
+std::string FluidSimulation::userSource() const {
+  std::string s = "\n// ---------------------------------------------------------------- user hooks\n";
+  s += "fn userParam(i: u32) -> f32 { return params.user[i / 4u][i % 4u]; }\n";
+  if (!userForce_) s += "fn userForce(p: vec3f, v: vec3f, density: f32) -> vec3f { return vec3f(0.0); }\n";
+  if (!userScore_) s += "fn userScore(p: vec3f, v: vec3f, density: f32) -> f32 { return 0.0; }\n";
+  return s + userCode_ + "\n";
+}
+
+void FluidSimulation::checkUserCriterion(const DCGridDesc& d) const {
+  if (d.criterion == DCGRID_CRITERION_USER && !userScore_)
+    throw std::invalid_argument("The user criterion needs a userScore function in the description's userCode");
+}
+
 void FluidSimulation::setStepParams(const DCGridStepParams& p) {
   DCGridDesc d = desc_;
   d.dt = p.dt;
@@ -265,7 +286,9 @@ void FluidSimulation::setStepParams(const DCGridStepParams& p) {
   d.pressureSmoothing = p.pressureSmoothing;
   d.pressureCoarseSmoothing = p.pressureCoarseSmoothing;
   d.densityDissipation = p.densityDissipation;
+  std::copy(p.userParams, p.userParams + 16, d.userParams);
   validateDesc(d);
+  checkUserCriterion(d);
   desc_ = d;
 }
 

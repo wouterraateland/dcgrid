@@ -115,7 +115,7 @@ AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
 std::string AdaptiveGrid::gridSource() const {
   return "const M: u32 = " + std::to_string(M_) + "u;\nconst MIP2: u32 = " + std::to_string(mip2_) + "u;\n" +
          L_->wgsl() + embeddedFile("common.wgsl") + "\n" + embeddedFile("dcgrid_common.wgsl") + "\n" +
-         embeddedFile("dcgrid.wgsl") + "\n" + embeddedFile("weather.wgsl") + "\n";
+         embeddedFile("dcgrid.wgsl") + "\n" + embeddedFile("weather.wgsl") + "\n" + userSource();
 }
 
 void AdaptiveGrid::build() {
@@ -453,6 +453,7 @@ void AdaptiveGrid::recordStep() {
   }
   advectVelocity();
   if (smokeBuoyancy()) run("apply_smoke_buoyancy", M_);
+  if (userForce_) run("apply_user_force", M_);
   confineVorticity();
   adaptTopology();
   project();
@@ -484,6 +485,7 @@ void AdaptiveGrid::weatherStep() {
   advectVelocity();
   run("apply_buoyancy", M);
   if (smokeBuoyancy()) run("apply_smoke_buoyancy", M);
+  if (userForce_) run("apply_user_force", M);
   confineVorticity();
   adaptTopology();
   project();

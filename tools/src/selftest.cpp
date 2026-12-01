@@ -915,6 +915,73 @@ void testAdvection(const Device& gpu, DCGridGrid grid) {
   dcgridDestroy(sim);
 }
 
+void testUserCode(const Device& gpu, DCGridGrid grid) {
+  std::printf("WGSL hooks (%s)\n", grid == DCGRID_GRID_ADAPTIVE ? "adaptive" : "uniform");
+  // A swirl about the domain's vertical axis, scaled by user parameter 0; refinement in the -x half
+  const char* code = R"(
+    // fn userForce( in a comment does not count
+    fn center() -> vec3f { return .5 * vec3f(f32(params.gx), f32(params.gy), f32(params.gz)) * params.dx; }
+    fn userForce(p: vec3f, v: vec3f, density: f32) -> vec3f {
+      let r = p - center();
+      return userParam(0u) * vec3f(-r.z, 0.0, r.x) / 3200.0;
+    }
+    fn userScore(p: vec3f, v: vec3f, density: f32) -> f32 { return select(0.0, 1.0, p.x < center().x); }
+  )";
+  DCGridSimulation* sim = smallSim(gpu, grid, 64, [&](DCGridDesc& d) {
+    d.userCode = code;
+    d.criterion = DCGRID_CRITERION_USER;
+  });
+  const uint32_t n = 32;
+  Texture vector = fieldTexture(gpu.ctx, n, WGPUTextureFormat_RGBA32Float);
+  auto swirl = [&](float strength) {
+    DCGridStepParams p;
+    dcgridGetStepParams(sim, &p);
+    p.userParams[0] = strength;
+    check(dcgridSetStepParams(sim, &p));
+    check(dcgridReset(sim));
+    waitReady(gpu, sim);
+    steps(gpu, sim, 4);
+    const auto v = sample(gpu, sim, DCGRID_FIELD_VELOCITY, vector, 4);
+    // v.z at +x of the axis, v.x at +z of it
+    return std::pair{v[4 * ((size_t(n / 2) * n + n / 2) * n + 24) + 2], v[4 * ((size_t(24) * n + n / 2) * n + n / 2)]};
+  };
+  const auto [vz, vx] = swirl(2);
+  expect(vz > 1 && vx < -1, "userForce swirls the air (v.z " + std::to_string(vz) + ", v.x " + std::to_string(vx) + " m/s)");
+  const auto [still, still2] = swirl(0);
+  expect(still == 0 && still2 == 0, "user parameter 0 turns it off");
+  if (grid == DCGRID_GRID_ADAPTIVE) {
+    steps(gpu, sim, 20);
+    Texture scalar = fieldTexture(gpu.ctx, n, WGPUTextureFormat_R32Float);
+    const auto size = sample(gpu, sim, DCGRID_FIELD_CELL_SIZE, scalar, 1);
+    double left = 0, right = 0;
+    for (size_t i = 0; i < size.size(); i++) (i % n < n / 2 ? left : right) += size[i];
+    expect(left < right, "userScore refines the -x half (mean cell size " + std::to_string(2 * left / size.size()) +
+                             " there, " + std::to_string(2 * right / size.size()) + " in the +x half)");
+  }
+  dcgridDestroy(sim);
+
+  DCGridDesc desc;
+  dcgridDescDefaults(&desc);
+  desc.grid = grid;
+  desc.criterion = DCGRID_CRITERION_USER;
+  desc.userCode = "fn userForce(p: vec3f, v: vec3f, density: f32) -> vec3f { return v; }";
+  expect(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim) == DCGRID_ERROR_INVALID_ARGUMENT,
+         std::string("the user criterion without userScore is rejected: ") + dcgridGetLastError());
+  desc.criterion = DCGRID_CRITERION_VORTICITY;
+  desc.userCode = "fn userForce(p: vec3f) -> vec3f { return nope; }";
+  check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim));
+  DCGridResult status = DCGRID_ERROR_NOT_READY;
+  waitUntil(gpu.ctx, [&] {
+    dcgridPoll(sim);
+    status = dcgridGetStatus(sim);
+    return status != DCGRID_ERROR_NOT_READY;
+  });
+  const std::string error = dcgridGetLastError();
+  expect(status == DCGRID_ERROR_DEVICE && error.find("nope") != std::string::npos,
+         "a compile error stops the simulation with the shader log");
+  dcgridDestroy(sim);
+}
+
 void testErrors(const Device& gpu) {
   std::printf("Arguments\n");
   DCGridDesc desc;
@@ -964,6 +1031,8 @@ int runSelfTest() {
     testBuoyancy(gpu, DCGRID_GRID_UNIFORM);
     testAdvection(gpu, DCGRID_GRID_ADAPTIVE);
     testAdvection(gpu, DCGRID_GRID_UNIFORM);
+    testUserCode(gpu, DCGRID_GRID_ADAPTIVE);
+    testUserCode(gpu, DCGRID_GRID_UNIFORM);
     testWeatherScene(gpu);
     testTerrain(gpu);
     testErrors(gpu);

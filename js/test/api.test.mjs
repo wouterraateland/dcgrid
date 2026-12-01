@@ -308,6 +308,31 @@ test("advects with MacCormack past a solid", async () => {
   }
 });
 
+test("adds a force field from WGSL", async () => {
+  const userCode = `
+    fn userForce(p: vec3f, v: vec3f, density: f32) -> vec3f {
+      let r = p - vec3f(3200.0);
+      return userParam(0u) * vec3f(-r.z, 0.0, r.x) / 3200.0;
+    }`;
+  const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, dt: 1, userCode, userParams: [2] });
+  await sim.whenReady();
+  for (let i = 0; i < 4; i++) sim.step();
+  await sim.idle();
+  const vector = volumeTexture(32, "rgba32float");
+  await sim.sampleField("velocity", vector);
+  const vel = await readVolume(vector, 4);
+  const vz = vel[4 * ((16 * 32 + 16) * 32 + 24) + 2];
+  assert.ok(vz > 1, `the air swirls (${vz} m/s)`);
+  sim.setStepParams({ userParams: [0, 1] });
+  assert.deepEqual(sim.getStepParams().userParams.slice(0, 3), [0, 1, 0]);
+  assert.throws(() => sim.setStepParams({ criterion: "user" }), (e) => e.code === "invalid_argument");
+  sim.destroy();
+
+  const broken = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, userCode: "fn userForce() -> f32 { return nope; }" });
+  await assert.rejects(broken.whenReady(), (e) => e.code === "device" && /nope/.test(e.message));
+  broken.destroy();
+});
+
 test("takes volumes from GPU textures and updates regions", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
   await sim.whenReady();

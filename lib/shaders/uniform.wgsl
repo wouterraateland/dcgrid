@@ -151,6 +151,19 @@ fn apply_smoke_buoyancy(@builtin(global_invocation_id) g: vec3u) {
   velocity[3u * i + 1u] += params.dt * smokeLift(density[i], i);
 }
 
+// The user's force (userForce hook)
+@compute @workgroup_size(8, 8, 4)
+fn apply_user_force(@builtin(global_invocation_id) g: vec3u) {
+  if (!inDomain(g)) { return; }
+  let p = vec3i(g);
+  let i = idx3(p.x, p.y, p.z);
+  let v = velocityAt(i);
+  let a = userForce((vec3f(g) + .5) * params.dx, v, density[i]);
+  velocity[3u * i] = v.x + params.dt * a.x;
+  velocity[3u * i + 1u] = v.y + params.dt * a.y;
+  velocity[3u * i + 2u] = v.z + params.dt * a.z;
+}
+
 // Extra scalar fields args.a to args.a + args.b - 1 (at most 3) into the temporary buffer
 @compute @workgroup_size(8, 8, 4)
 fn advect_scalars(@builtin(global_invocation_id) g: vec3u) {

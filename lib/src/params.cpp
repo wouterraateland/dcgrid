@@ -26,7 +26,9 @@ void validateDesc(const DCGridDesc& d) {
   if (!(d.cellSize > 0)) fail("The cell size must be positive");
   if (!(d.dt > 0)) fail("The time step must be positive");
   if (d.grid != DCGRID_GRID_ADAPTIVE && d.grid != DCGRID_GRID_UNIFORM) fail("Unknown grid type");
-  if (d.criterion > DCGRID_CRITERION_DENSITY) fail("Unknown criterion");
+  if (d.criterion > DCGRID_CRITERION_USER) fail("Unknown criterion");
+  for (float x : d.userParams)
+    if (!std::isfinite(x)) fail("User parameters need finite numbers");
   if (d.advection > DCGRID_ADVECTION_MACCORMACK) fail("Unknown advection scheme");
   for (const DCGridFace& f : d.faces) {
     if (f.type > DCGRID_FACE_WIND) fail("Unknown face type");
@@ -106,6 +108,10 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"scalarDecay", scalarDecay},
       {"scalarBuoyancy", scalarBuoyancy},
       {"densityBuoyancy", d.densityBuoyancy},
+      {"user", std::array<float, 16>{d.userParams[0], d.userParams[1], d.userParams[2], d.userParams[3], d.userParams[4],
+                                     d.userParams[5], d.userParams[6], d.userParams[7], d.userParams[8], d.userParams[9],
+                                     d.userParams[10], d.userParams[11], d.userParams[12], d.userParams[13],
+                                     d.userParams[14], d.userParams[15]}},
       {"scalarColors", scalarColors},
       {"renderScalars", renderScalars},
       {"sourceField", scene.sourceField},

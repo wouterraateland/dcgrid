@@ -66,6 +66,30 @@ These settings go in the description and can change between steps with `sim.setS
 - `advection`: `"semi_lagrangian"` (default; stable, but smooths the fields out) or `"maccormack"`: a step forward and one back estimate the error, which is subtracted and clamped. It keeps the density, extra scalar fields and velocity sharper at about twice the advection cost.
 - `pressureSmoothing` and `pressureCoarseSmoothing`: Jacobi iteration pairs of the pressure solver on each multigrid level and on the coarsest one. 0 is the grid's default (adaptive: 5 and 5; uniform: 1 and 2). More iterations leave less divergence (less volume loss) at more cost.
 
+## WGSL hooks
+
+`userCode` in the description is WGSL compiled into the simulation's shaders, on both grids:
+
+```ts
+const sim = dcgrid.create(device, {
+  size: [128, 128, 128],
+  cellSize: 50,
+  criterion: "user",
+  userParams: [5],
+  userCode: `
+    // An acceleration in m/s² at a cell center p (meters), velocity v and density
+    fn userForce(p: vec3f, v: vec3f, density: f32) -> vec3f {
+      let r = p - vec3f(3200.0);
+      return userParam(0u) * vec3f(-r.z, 0.0, r.x) / max(length(r.xz), 1.0);
+    }
+    // Refinement score per cell for the "user" criterion (adaptive grid)
+    fn userScore(p: vec3f, v: vec3f, density: f32) -> f32 { return length(v); }
+  `,
+});
+```
+
+Hooks left out do nothing. They read the 16 `userParams` (changeable between steps) with `userParam(i)`, and may use the `params` uniform (`dt`, `dx`, `gx`, `gy`, `gz`). A compile error rejects `whenReady()` with a `device` error that carries the shader log.
+
 ## Output
 
 - `await sim.sampleField("density" | "velocity" | "fluidity" | "cell_size" | "scalar0" | ..., texture)` resamples a field into a 3D `GPUTexture` (`r32float`, `rgba16float` or `rgba32float` with `STORAGE_BINDING`) for your own renderer.

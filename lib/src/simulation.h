@@ -120,6 +120,12 @@ class FluidSimulation {
   virtual void prepareEmptySpace() = 0;
   virtual const GridTables* tables() const { return nullptr; }
 
+  /** The user's WGSL hooks (DCGridDesc.userCode), with no-op definitions of those it leaves out. */
+  std::string userSource() const;
+  /** Throws for DCGRID_CRITERION_USER without a userScore hook. */
+  void checkUserCriterion(const DCGridDesc& d) const;
+  /** The user's code defines userForce (apply_user_force runs) and userScore. */
+  bool userForce_ = false, userScore_ = false;
   /** The density or an extra scalar field has buoyancy (apply_smoke_buoyancy runs). */
   bool smokeBuoyancy() const {
     bool any = desc_.densityBuoyancy != 0;
@@ -141,6 +147,8 @@ class FluidSimulation {
   WGPUPipelineLayout layoutWithGroup3(WGPUBindGroupLayout group3);
 
   const GpuContext& ctx_;
+  /** DCGridDesc.userCode, owned (desc_.userCode points into it). */
+  std::string userCode_;
   DCGridDesc desc_;
   Runner runner_;
   Buffer paramsBuffer_;
