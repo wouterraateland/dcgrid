@@ -82,7 +82,10 @@ typedef enum DCGridFaceType {
   DCGRID_FACE_FREE_SLIP = 1,
   /** Prescribed velocity and density: DCGridFace values, or a map (dcgridSetInflowMap). */
   DCGRID_FACE_INFLOW = 2,
-  /** Zero gradient: velocity and density continue past the face. */
+  /**
+   * Zero gradient: velocity and density continue past the face, the velocity's normal component only
+   * outwards (no flow back in).
+   */
   DCGRID_FACE_OUTFLOW = 3,
   /**
    * Weather extension only: the horizontal wind (DCGridWeatherDesc.wind) blows through the face; vertical

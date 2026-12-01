@@ -324,6 +324,9 @@ const knot: ShowcaseScene = {
 
 // ------------------------------------------------------------------ propeller
 
+/** Steps the propeller scene runs before it shows (and after a reset), so the smoke is flowing. */
+const WARM_UP = 300;
+
 /** A box's signed distance at p (half extents h), all in its own frame. */
 function boxDistance(p: Vec3, h: Vec3) {
   const q = p.map((v, i) => Math.abs(v) - h[i]);
@@ -335,9 +338,11 @@ const propeller: ShowcaseScene = {
   title: "Spinning propeller",
   text:
     "A three-bladed propeller turns about its axis: a moving solid whose angular velocity the simulation " +
-    "pushes the air with, re-placed every step. Its pitched blades draw smoke in and blow it out downstream.",
+    "pushes the air with, re-placed every step. The blades are only a few cells thick, so a velocity source " +
+    "in their disk (an actuator disk, scaled with the spin) adds the thrust they would give on a finer grid; " +
+    "smoke is drawn in and blown downstream, and the grid refines along the jet.",
   async start(dcgrid, device, progress) {
-    const step = tracker(progress, 1, 1);
+    const step = tracker(progress, 1, 2);
     const cell = 0.05;
     const size: Vec3 = [112, 64, 64];
     const dims = size.map((s) => s * cell) as Vec3;
@@ -349,7 +354,7 @@ const propeller: ShowcaseScene = {
         size,
         cellSize: cell,
         grid: "adaptive",
-        maxBlocks: 4500,
+        maxBlocks: 2200,
         criterionWeights: { density: 1, vorticity: 0.05 },
         densityScale: 0.05,
         dt,
@@ -360,9 +365,10 @@ const propeller: ShowcaseScene = {
       },
       step,
     );
-    // Blades along the radius (y), pitched 30° about it, around a hub; the axis is x
+    // Blades along the radius (y), pitched 40° about it, around a hub; the axis is x, and turning
+    // about +x the blades push the air towards +x
     const radius = 0.75;
-    const pitch = Math.PI / 6;
+    const pitch = -Math.PI / 4.5;
     const side = 2 * radius + 0.1;
     const sdf = sdfVolume(72, side, (x, y, z) => {
       let d = Math.max(Math.hypot(y, z) - 0.12, Math.abs(x) - 0.14);
@@ -373,22 +379,52 @@ const propeller: ShowcaseScene = {
         const rz = -Math.sin(a) * y + Math.cos(a) * z;
         const bx = Math.cos(pitch) * x - Math.sin(pitch) * rz;
         const bz = Math.sin(pitch) * x + Math.cos(pitch) * rz;
-        d = Math.min(d, boxDistance([bx, ry - radius / 2 - 0.05, bz], [0.025, radius / 2, 0.11]) - 0.01);
+        d = Math.min(d, boxDistance([bx, ry - radius / 2 - 0.05, bz], [0.04, radius / 2, 0.18]) - 0.01);
       }
       return d;
     });
     step();
     const center: Vec3 = [1.4, dims[1] / 2, dims[2] / 2];
-    let spin = 7; // rad/s about +x
+    let spin = 14; // rad/s about +x
     let angle = 0;
     const place = () => p.sim.placeSolid(0, { center, size: [side, side, side], rotation: aboutX(angle), angularVelocity: [spin, 0, 0] });
     p.sim.setSolid(0, sdf, { center, size: [side, side, side], angularVelocity: [spin, 0, 0] });
     // Smoke upstream of the propeller, which draws it in and blows it out the other side
-    let rate = 20;
+    let rate = 10;
     const puff = ball(9, 0.5, 1);
     const setSmoke = () => p.sim.setSource(0, scaled(puff, rate), { center: [0.45, center[1], center[2]], size: [0.25, 1.1, 1.1] }, "density");
     setSmoke();
+    // The actuator disk: acceleration along +x through the blades' disk, in proportion to the spin
+    const disk = (() => {
+      const n = 9;
+      const data = new Float32Array(4 * n ** 3);
+      for (let z = 0; z < n; z++)
+        for (let y = 0; y < n; y++)
+          for (let x = 0; x < n; x++) {
+            const r = Math.hypot(y / (n - 1) - 0.5, z / (n - 1) - 0.5);
+            data[4 * ((z * n + y) * n + x)] = r < 0.45 ? 1 : 0;
+          }
+      return { size: [n, n, n] as Vec3, data, channels: 4 };
+    })();
+    const setThrust = () => p.sim.setSource(1, scaled(disk, 3 * spin), { center, size: [0.3, 2 * radius, 2 * radius] });
+    setThrust();
     const settings: Partial<RenderSettings> = { solidColor: [0.75, 0.2, 0.18], smokeColor: [0.85, 0.87, 0.9], ambient: 0.4 };
+    /** One step, with the propeller turned to the simulation's time. */
+    const turn = () => {
+      angle = (angle + spin * dt) % (2 * Math.PI);
+      place();
+      p.sim.step();
+    };
+    // Start with the smoke already blown through (WARM_UP steps while the scene is prepared)
+    const warmUp = async () => {
+      for (let i = 0; i < WARM_UP; i++) {
+        turn();
+        if (i % 4 === 3) await p.sim.idle();
+      }
+      await p.sim.idle();
+    };
+    await warmUp();
+    step();
     return {
       orbit: { target: [dims[0] / 2, dims[1] / 2, dims[2] / 2], distance: 6, yaw: 0.9, pitch: 0.2 },
       fov: 60,
@@ -396,18 +432,14 @@ const propeller: ShowcaseScene = {
       simulations: [p.sim],
       frame(_, stepping) {
         p.sim.poll();
-        if (stepping && p.sim.ready && p.sim.stepsInFlight < 2) {
-          // The solid turns with the simulation's time
-          angle = (angle + spin * dt) % (2 * Math.PI);
-          place();
-          p.sim.step();
-        }
+        if (stepping && p.sim.ready && p.sim.stepsInFlight < 2) turn();
         return [{ renderer: p.renderer, settings }];
       },
       async reset() {
         angle = 0;
         place();
         await p.sim.reset();
+        await warmUp();
       },
       params: [
         {
@@ -417,7 +449,11 @@ const propeller: ShowcaseScene = {
           max: 150,
           step: 1,
           unit: "rpm",
-          apply: (v) => ((spin = (v * 2 * Math.PI) / 60), place()),
+          apply: (v) => {
+            spin = (v * 2 * Math.PI) / 60;
+            place();
+            setThrust();
+          },
         },
         { label: "Smoke", value: rate, min: 0, max: 60, step: 1, unit: "/s", apply: (v) => ((rate = v), setSmoke()) },
       ],

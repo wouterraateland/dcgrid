@@ -428,7 +428,14 @@ fn velocityBndCond(v: vec3f, x: i32, y: i32, z: i32, scale: i32) -> vec3f {
   if (f == 6u) { return v; }
   switch (faceType(f)) {
     case FACE_INFLOW: { return faceValue(f, x, y, z, scale).xyz; }
-    case FACE_OUTFLOW: { return v; }
+    case FACE_OUTFLOW: {
+      // The flow continues past the face, but only outwards: flow drawn back in through an open face
+      // fed swirls that grew without bound
+      var r = v;
+      let axis = f / 2u;
+      r[axis] = select(max(r[axis], 0.0), min(r[axis], 0.0), f % 2u == 0u);
+      return r;
+    }
     case FACE_WIND: { return vec3f(params.wind.x, v.y, params.wind.y); }
     case FACE_FREE_SLIP: {
       var r = v;

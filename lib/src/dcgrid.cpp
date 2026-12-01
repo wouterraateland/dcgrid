@@ -449,8 +449,10 @@ uint32_t AdaptiveGrid::moveBlocks(ScoreSnapshot& s) {
       destList.push_back(destCandidates[matches]);
       matches++;
     }
-    // Adjust move limit, keep some slack
-    moveLimit_[level] = uint32_t(std::floor(matches * 1.2));
+    // Limit the next round to about this one's matches, with slack to grow: 1.2 × matches alone
+    // rounds down to the same count below 5 matches, and a round that matched one block then never
+    // moved more than one again
+    moveLimit_[level] = uint32_t(std::ceil(matches * 1.2)) + 64;
   }
 
   if (!moveList.empty()) {
