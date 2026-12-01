@@ -70,6 +70,8 @@ typedef struct DCGridCamera {
    */
   float inverseViewProjection[16];
   uint32_t useMatrix;
+  /** Basis camera: distance in meters at which rays start (0: 10 finest cells). Matrices start at their near plane. */
+  float near;
 } DCGridCamera;
 
 typedef struct DCGridRenderSettings {
@@ -137,6 +139,8 @@ typedef struct DCGridRenderSettings {
   float emissionOpacity;
   uint32_t emissionRampCount;
   float emissionRamp[4][4];
+  /** Write color premultiplied by alpha (for compositing over a scene); otherwise straight. */
+  uint32_t premultiplied;
 } DCGridRenderSettings;
 
 void dcgridRenderSettingsDefaults(DCGridRenderSettings* settings);
@@ -151,11 +155,36 @@ void dcgridRendererDestroy(DCGridRenderer* renderer);
 int dcgridRendererIsReady(const DCGridRenderer* renderer);
 
 /**
- * Records and submits a render into `target` (rgba8unorm, 2D, with the storage binding usage). The
+ * Records and submits a render into `target` (rgba8unorm or rgba16float, 2D, with the storage binding usage). The
  * sun transmittance volume is recomputed after every step and when the sun moves.
  */
 DCGridResult dcgridRender(DCGridRenderer* renderer, const DCGridCamera* camera, const DCGridRenderSettings* settings,
                           WGPUTexture target);
+/** Where a render goes, for compositing with a scene the host draws (dcgridRenderTargets). */
+typedef struct DCGridRenderTargets {
+  /**
+   * The image: rgba8unorm, or rgba16float for HDR (colors above 1 kept for the host's tone mapping),
+   * 2D with the storage binding usage. Alpha is the coverage: 0 where only background shows.
+   */
+  WGPUTexture color;
+  /**
+   * Optional: the host's depth buffer (a depth format with the texture binding usage, any size: it
+   * is sampled at each pixel's position). Rays stop at the depth it holds, so the host's geometry
+   * hides the smoke behind it. Needs a matrix camera (DCGridCamera.useMatrix) whose projection wrote it.
+   */
+  WGPUTexture depth;
+  /**
+   * Optional: r32float with the storage binding usage, the color target's size. Receives the depth of
+   * the first opaque surface or the point where the smoke reaches half opacity: clip depth for a
+   * matrix camera (1 where nothing is hit), distance in meters for a basis camera (3.4e38).
+   */
+  WGPUTexture depthOut;
+} DCGridRenderTargets;
+
+/** dcgridRender with a depth input or output, or an HDR target. */
+DCGridResult dcgridRenderTargets(DCGridRenderer* renderer, const DCGridCamera* camera,
+                                 const DCGridRenderSettings* settings, const DCGridRenderTargets* targets);
+
 /** Recomputes the sun transmittance volume at the next render (otherwise it is reused until a step,
  * a sun move or a settings change). */
 void dcgridRendererInvalidate(DCGridRenderer* renderer);

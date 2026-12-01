@@ -24,6 +24,8 @@ struct ViewState {
   DCGridCamera camera{};
   DCGridRenderSettings settings{};
   std::array<uint32_t, 2> resolution{1, 1};
+  /** The render has a depth input and output (DCGridRenderTargets). */
+  bool hostDepth = false, depthOutput = false;
 };
 
 /** Scene inputs as the uniform sees them (Params.solidMask and the fields after it). */

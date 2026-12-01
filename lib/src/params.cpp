@@ -15,6 +15,33 @@ const StructLayout& paramsLayout() {
 }
 
 Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
+
+/** Projection × view of a matrix camera (the inverse of its matrix), column-major; zero otherwise. */
+std::array<float, 16> viewProjection(const DCGridCamera& c) {
+  std::array<float, 16> out{};
+  if (!c.useMatrix) return out;
+  // Gauss-Jordan on the row-major form [M | I]
+  double a[4][8];
+  for (int r = 0; r < 4; r++)
+    for (int k = 0; k < 8; k++) a[r][k] = k < 4 ? c.inverseViewProjection[4 * k + r] : (k - 4 == r);
+  for (int i = 0; i < 4; i++) {
+    int p = i;
+    for (int r = i + 1; r < 4; r++)
+      if (std::abs(a[r][i]) > std::abs(a[p][i])) p = r;
+    std::swap(a[i], a[p]);
+    if (a[i][i] == 0) return out;
+    const double d = a[i][i];
+    for (double& x : a[i]) x /= d;
+    for (int r = 0; r < 4; r++) {
+      if (r == i) continue;
+      const double f = a[r][i];
+      for (int k = 0; k < 8; k++) a[r][k] -= f * a[i][k];
+    }
+  }
+  for (int r = 0; r < 4; r++)
+    for (int k = 0; k < 4; k++) out[4 * k + r] = float(a[r][k + 4]);
+  return out;
+}
 }  // namespace
 
 size_t paramsSize() { return paramsLayout().size; }
@@ -141,8 +168,12 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
                                                       c.inverseViewProjection[12], c.inverseViewProjection[13],
                                                       c.inverseViewProjection[14], c.inverseViewProjection[15]}},
       {"cameraMatrix", c.useMatrix != 0},
-      // The basis camera's rays start 10 cells out (as in the CUDA version); a matrix's at its near plane
-      {"zNear", c.useMatrix ? 0.f : 10.f},
+      // The basis camera's rays start 10 cells out by default (as in the CUDA version); a matrix's at its near plane
+      {"zNear", c.useMatrix ? 0.f : c.near > 0 ? c.near / d.cellSize : 10.f},
+      {"hostDepth", view.hostDepth},
+      {"depthOutput", view.depthOutput},
+      {"premultiplied", r.premultiplied != 0},
+      {"viewProjection", viewProjection(c)},
       {"faceType", faceType},
       {"faceValue", faceValue},
       {"faceMapped", scene.faceMapped},

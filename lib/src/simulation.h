@@ -19,8 +19,8 @@ class Renderer {
   explicit Renderer(FluidSimulation& sim);
   bool ready() const;
   std::string error() const;
-  /** Records and submits a render into `target` (rgba8unorm, storage binding). */
-  void render(const DCGridCamera& camera, const DCGridRenderSettings& settings, WGPUTexture target);
+  /** Records and submits a render into the targets (dcgridRenderTargets). */
+  void render(const DCGridCamera& camera, const DCGridRenderSettings& settings, const DCGridRenderTargets& targets);
   bool busy();
   void invalidate() { lightVersion_ = ~0ull; }
 
@@ -38,6 +38,8 @@ class Renderer {
   // light_density samples the grid once per voxel into densityTexture_, then light_volume marches
   // towards the sun through that texture.
   Texture lightTexture_, densityTexture_;
+  /** Bound where a render has no such target: an 8-bit and an HDR image, a depth input and output. */
+  Texture noImage_, noHdr_, noDepth_, noDepthOut_;
   std::array<uint32_t, 3> lightSize_{};
   uint32_t lightFactor_ = 1, lightVoxels_ = 0;
   /** Simulation version and sun direction the light volume was computed for. */

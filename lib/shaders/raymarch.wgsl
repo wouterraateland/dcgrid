@@ -2,6 +2,10 @@
 // Requires the grid module to define sampleGrid(pos) -> Aux, densityAt, velocityAt, fluidityAt.
 
 @group(3) @binding(0) var outTex: texture_storage_2d<rgba8unorm, write>;
+// HDR target (render_hdr), the host's depth buffer and the depth output (Params.hostDepth, depthOutput)
+@group(3) @binding(7) var outHdr: texture_storage_2d<rgba16float, write>;
+@group(3) @binding(8) var hostDepthTex: texture_depth_2d;
+@group(3) @binding(9) var depthOut: texture_storage_2d<r32float, write>;
 // Sun transmittance volume, written by light_volume once per simulation step
 @group(3) @binding(1) var lightTex: texture_3d<f32>;
 @group(3) @binding(2) var lightSampler: sampler;
@@ -254,7 +258,9 @@ fn surfaceLights(p: vec3f, n: vec3f) -> vec3f {
   return l;
 }
 
-fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
+// dHost: where the host's geometry stops the ray (cells along it); hit: set to the distance of the
+// first opaque surface or of half opacity in the smoke (FLT_MAX for none)
+fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f, dHost: f32, hit: ptr<function, f32>) -> vec4f {
   let dir = safeDir(dirIn);
   let ambientInv = 1.0 - params.ambient;
   let floorIllumination = max(0.0, sunDir.y);
@@ -263,8 +269,9 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
   let sunDirInv = 1.0 / safeDir(sunDir);
 
   var color = vec4f(0.0);
-  var dSolid = FLT_MAX;
+  var dSolid = dHost;
   var renderable = R_NONE;
+  *hit = FLT_MAX;
   var illumination = 0.0;
 
   // Debug slice
@@ -315,6 +322,7 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
       var boxLo = vec3f(1.0);
       var boxHi = vec3f(0.0);
       for (var it = 0; it < 8192 && dCurrent < dMax && color.a <= .99; it++) {
+        if (color.a >= .5 && *hit == FLT_MAX) { *hit = dCurrent; }
         if (any(pos < boxLo) || any(pos >= boxHi)) {
           let box = emptySpace(pos);
           if (box.empty && all(pos >= box.lo) && all(pos < box.hi)) {
@@ -365,6 +373,8 @@ fn raymarch(origin: vec3f, dirIn: vec3f, sunDir: vec3f) -> vec4f {
 
   var pos = origin + dir * dSolid;
   let backgroundAlpha = densityToAlpha(1e-6, dSolid);
+  if (color.a >= .5 && *hit == FLT_MAX) { *hit = dSolid; }
+  if (renderable != R_NONE) { *hit = min(*hit, dSolid); }
 
   if (renderable == R_SCENE && isWeather()) {
     // Terrain, or a solid standing on it: lit by the weather's sun and sky
@@ -518,11 +528,22 @@ fn unproject(c: vec3f) -> vec3f {
   return h.xyz / h.w;
 }
 
-@compute @workgroup_size(8, 8)
-fn render(@builtin(global_invocation_id) gid: vec3u) {
+// The host's depth at a pixel to a distance along the ray (cells), FLT_MAX without a depth input
+fn hostDistance(gid: vec2u, near: vec3f, dir: vec3f) -> f32 {
+  if (params.hostDepth == 0u) { return FLT_MAX; }
+  let size = textureDimensions(hostDepthTex);
   let res = params.resolution;
-  if (gid.x >= res.x || gid.y >= res.y) { return; }
+  let texel = min(vec2u((vec2f(gid) + .5) * vec2f(size) / vec2f(res)), size - 1u);
+  let depth = textureLoad(hostDepthTex, texel, 0);
+  if (depth >= 1.0) { return FLT_MAX; }
+  let ndc = vec2f(2.0 * (f32(gid.x) + .5) / f32(res.x) - 1.0, 1.0 - 2.0 * (f32(gid.y) + .5) / f32(res.y));
+  return max(dot(unproject(vec3f(ndc, depth)) * params.rdx - near, dir), 0.0);
+}
 
+struct Shaded { color: vec4f, depth: f32 }
+
+fn shadePixel(gid: vec3u) -> Shaded {
+  let res = params.resolution;
   let cx = .5 * f32(res.x);
   let cy = .5 * f32(res.y);
   let s = params.fovScale / max(cx, cy);
@@ -532,23 +553,70 @@ fn render(@builtin(global_invocation_id) gid: vec3u) {
   let py = f32(res.y - 1u - gid.y);
 
   var acc = vec4f(0.0);
+  var hit = FLT_MAX;
+  var ray = vec3f(0.0);
+  var rayOrigin = origin;
   for (var sx = 0.0; sx < 1.0; sx += step) {
     for (var sy = 0.0; sy < 1.0; sy += step) {
+      var h = FLT_MAX;
       if (params.cameraMatrix != 0u) {
         // The subsample's point in clip space (pixel centers; rows top to bottom), unprojected at
         // the near and far planes
         let ndc = vec2f(2.0 * (f32(gid.x) + sx + .5 * step) / f32(res.x) - 1.0,
           1.0 - 2.0 * (f32(gid.y) + sy + .5 * step) / f32(res.y));
-        let near = unproject(vec3f(ndc, 0.0));
-        let far = unproject(vec3f(ndc, 1.0));
-        acc += raymarch(near * params.rdx, normalize(far - near), params.sunDir.xyz);
+        let near = unproject(vec3f(ndc, 0.0)) * params.rdx;
+        let far = unproject(vec3f(ndc, 1.0)) * params.rdx;
+        let dir = normalize(far - near);
+        acc += raymarch(near, dir, params.sunDir.xyz, hostDistance(gid.xy, near, dir), &h);
+        if (h < hit) {
+          hit = h;
+          ray = dir;
+          rayOrigin = near;
+        }
         continue;
       }
       let view = normalize(vec3f((f32(gid.x) + sx - cx) * s, (py + sy - cy) * s, 1.0));
       let dir = normalize(params.right.xyz * view.x + params.up.xyz * view.y + params.forward.xyz * view.z);
-      acc += raymarch(origin, dir, params.sunDir.xyz);
+      acc += raymarch(origin, dir, params.sunDir.xyz, FLT_MAX, &h);
+      if (h < hit) {
+        hit = h;
+        ray = dir;
+      }
     }
   }
   acc *= step * step;
-  textureStore(outTex, gid.xy, clamp(acc, vec4f(0.0), vec4f(1.0)));
+  var out = vec4f(max(acc.rgb, vec3f(0.0)), clamp(acc.a, 0.0, 1.0));
+  if (params.premultiplied != 0u) { out = vec4f(out.rgb * out.a, out.a); }
+  // Depth of the first hit: clip depth for a matrix camera, meters for a basis camera
+  var depth = select(FLT_MAX, 1.0, params.cameraMatrix != 0u);
+  if (hit < FLT_MAX) {
+    if (params.cameraMatrix != 0u) {
+      let p = (rayOrigin + ray * hit) * params.dx;
+      let m = params.viewProjection;
+      let c = m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3];
+      depth = clamp(c.z / c.w, 0.0, 1.0);
+    } else {
+      depth = hit * params.dx;
+    }
+  }
+  return Shaded(out, depth);
+}
+
+@compute @workgroup_size(8, 8)
+fn render(@builtin(global_invocation_id) gid: vec3u) {
+  let res = params.resolution;
+  if (gid.x >= res.x || gid.y >= res.y) { return; }
+  let r = shadePixel(gid);
+  textureStore(outTex, gid.xy, clamp(r.color, vec4f(0.0), vec4f(1.0)));
+  if (params.depthOutput != 0u) { textureStore(depthOut, gid.xy, vec4f(r.depth, 0.0, 0.0, 0.0)); }
+}
+
+// HDR target: colors above 1 are kept
+@compute @workgroup_size(8, 8)
+fn render_hdr(@builtin(global_invocation_id) gid: vec3u) {
+  let res = params.resolution;
+  if (gid.x >= res.x || gid.y >= res.y) { return; }
+  let r = shadePixel(gid);
+  textureStore(outHdr, gid.xy, r.color);
+  if (params.depthOutput != 0u) { textureStore(depthOut, gid.xy, vec4f(r.depth, 0.0, 0.0, 0.0)); }
 }

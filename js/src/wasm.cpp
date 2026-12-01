@@ -215,6 +215,7 @@ json settingsToJson(const DCGridRenderSettings& s) {
              }
              return out;
            }()},
+          {"premultiplied", s.premultiplied != 0},
           {"emissionField", EMISSION_FIELDS[std::min(s.emissionField, 5u)]},
           {"emissionOpacity", s.emissionOpacity},
           {"emissionRamp", [&] {
@@ -281,6 +282,7 @@ DCGridRenderSettings settingsFromJson(const json& j) {
       o.shadows = l.value("shadows", false) ? 1 : 0;
     }
   }
+  if (j.contains("premultiplied")) s.premultiplied = j["premultiplied"].get<bool>();
   if (j.contains("emissionField")) s.emissionField = lookup(EMISSION_FIELDS, j["emissionField"], "emission field");
   if (j.contains("emissionOpacity")) s.emissionOpacity = j["emissionOpacity"];
   if (j.contains("emissionRamp")) {
@@ -544,7 +546,7 @@ EMSCRIPTEN_KEEPALIVE DCGridRenderer* dcgridJsCreateRenderer(DCGridSimulation* si
 }
 
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRender(DCGridRenderer* renderer, const float* camera, const char* settings,
-                                                 WGPUTexture target) {
+                                                 WGPUTexture target, WGPUTexture depth, WGPUTexture depthOut) {
   return guarded([&] {
     DCGridCamera c;
     std::memcpy(c.eye, camera, 12);
@@ -555,8 +557,10 @@ EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsRender(DCGridRenderer* renderer, const
     std::memcpy(c.sunDirection, camera + 13, 12);
     std::memcpy(c.inverseViewProjection, camera + 16, 64);
     c.useMatrix = camera[32] != 0;
+    c.near = camera[33];
     const DCGridRenderSettings s = settingsFromJson(json::parse(settings));
-    return dcgridRender(renderer, &c, &s, target);
+    const DCGridRenderTargets targets{target, depth, depthOut};
+    return dcgridRenderTargets(renderer, &c, &s, &targets);
   });
 }
 

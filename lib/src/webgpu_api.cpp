@@ -223,7 +223,23 @@ DCGridResult dcgridRender(DCGridRenderer* renderer, const DCGridCamera* camera, 
     FluidSimulation& sim = webgpu(renderer->owner).sim();
     if (!sim.error().empty()) throw std::runtime_error(sim.error());
     if (!r.ready() || !sim.ready()) throw NotReady("The simulation or the render pipelines are not ready");
-    r.render(*camera, *settings, target);
+    DCGridRenderTargets targets{};
+    targets.color = target;
+    r.render(*camera, *settings, targets);
+  });
+}
+
+DCGridResult dcgridRenderTargets(DCGridRenderer* renderer, const DCGridCamera* camera, const DCGridRenderSettings* settings,
+                                 const DCGridRenderTargets* targets) {
+  return guard([&] {
+    if (!renderer || !camera || !settings || !targets || !targets->color)
+      throw std::invalid_argument("dcgridRenderTargets needs a renderer, camera, settings and a color target");
+    Renderer& r = *renderer->renderer;
+    if (!r.error().empty()) throw std::runtime_error("Render shader: " + r.error());
+    FluidSimulation& sim = webgpu(renderer->owner).sim();
+    if (!sim.error().empty()) throw std::runtime_error(sim.error());
+    if (!r.ready() || !sim.ready()) throw NotReady("The simulation or the render pipelines are not ready");
+    r.render(*camera, *settings, *targets);
   });
 }
 

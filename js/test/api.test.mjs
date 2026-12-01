@@ -676,6 +676,77 @@ test("renders from view-projection matrices", async () => {
   sim.destroy();
 });
 
+test("composites with a host's depth, in HDR and premultiplied", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene("Open plume");
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 20; i++) sim.step();
+  await sim.idle();
+  const W = 160, H = 90;
+  const basis = orbitCamera(sceneOrbit(scene.view));
+  const near = 100, far = 1e5;
+  const viewProjection = mul(perspective(basis.fovScale, (basis.fovScale * H) / W, near, far), viewOf(basis));
+  const camera = { inverseViewProjection: invert(viewProjection), sunDirection: basis.sunDirection };
+  const read = async (texture, bytesPerPixel) => {
+    const row = Math.ceil((bytesPerPixel * W) / 256) * 256;
+    const buffer = device.createBuffer({ size: row * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: row }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(buffer.getMappedRange()).slice();
+    const out = new Uint8Array(bytesPerPixel * W * H);
+    for (let y = 0; y < H; y++) out.set(bytes.subarray(y * row, y * row + bytesPerPixel * W), y * bytesPerPixel * W);
+    return out;
+  };
+  const target = (format) => device.createTexture({ size: [W, H], format, usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+  // A depth buffer cleared to a value, as if the host drew a wall at that depth
+  const depthAt = (value) => {
+    const texture = device.createTexture({ size: [W, H], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: texture.createView(), depthClearValue: value, depthLoadOp: "clear", depthStoreOp: "store" } }).end();
+    device.queue.submit([encoder.finish()]);
+    return texture;
+  };
+  const shot = async (settings, options = {}) => {
+    const t = target("rgba8unorm");
+    renderer.render(camera, { ...scene.render, ...settings }, t, options);
+    return read(t, 4);
+  };
+  const plain = await shot({});
+  const coverage = (px) => px.reduce((n, x, i) => n + (i % 4 === 3 && x > 0 ? 1 : 0), 0);
+  assert.deepEqual(await shot({}, { depth: depthAt(1) }), plain, "a depth buffer at the far plane hides nothing");
+  assert.equal(coverage(await shot({}, { depth: depthAt(0) })), 0, "one at the near plane hides everything");
+  // A wall through the orbit's target: half the plume in front of it
+  const z = sceneOrbit(scene.view).distance;
+  const wall = await shot({ solids: false }, { depth: depthAt((far / (far - near)) * (1 - near / z)) });
+  assert.ok(coverage(wall) > 0 && coverage(wall) < coverage(await shot({ solids: false })), "a wall in between hides what is behind it");
+
+  // Depth output: clip depth of the first hit, 1 where nothing is hit
+  const depthOut = target("r32float");
+  renderer.render(camera, scene.render, target("rgba8unorm"), { depthOut });
+  const depth = new Float32Array((await read(depthOut, 4)).buffer);
+  const hits = depth.filter((d) => d < 1);
+  assert.ok(hits.length > 1000 && hits.every((d) => d > 0) && depth.some((d) => d === 1), `depth written (${hits.length} hits)`);
+
+  // HDR: a glow brighter than 1 survives in rgba16float
+  const hdr = target("rgba16float");
+  renderer.render(camera, { ...scene.render, solids: false, emissionField: "density", emissionOpacity: 1, emissionRamp: [[0, 0, 0, 0], [8, 4, 1, 0.001]] }, hdr);
+  const halves = new Uint16Array((await read(hdr, 8)).buffer);
+  const half = (h) => (h & 0x7c00) === 0x7c00 ? Infinity : (h >> 15 ? -1 : 1) * (h & 0x7c00 ? 2 ** (((h >> 10) & 31) - 15) * (1 + (h & 1023) / 1024) : 2 ** -14 * ((h & 1023) / 1024));
+  let brightest = 0;
+  for (let i = 0; i < halves.length; i += 4) brightest = Math.max(brightest, half(halves[i]));
+  assert.ok(brightest > 1.5, `HDR keeps values above 1 (${brightest})`);
+
+  const pre = await shot({ premultiplied: true });
+  assert.ok(pre.every((x, i) => i % 4 === 3 || x <= pre[i - (i % 4) + 3] + 1), "premultiplied colors stay below alpha");
+  assert.throws(() => renderer.render(basis, scene.render, target("rgba8unorm"), { depth: depthAt(1) }), (e) => e.code === "invalid_argument");
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("renders a preset scene", async () => {
   const scene = dcgrid.describeScene(1, 64, { maxBlocks: 4000 });
   const sim = dcgrid.create(device, scene.desc);

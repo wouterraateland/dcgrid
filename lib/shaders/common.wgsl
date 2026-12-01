@@ -19,6 +19,12 @@ struct Params {
   inverseViewProjection: array<vec4f, 4>,
   cameraMatrix: u32,
   zNear: f32,
+  // Compositing: the host's depth bounds the rays; the depth of the first hit is written (clip depth
+  // through viewProjection for a matrix camera); output premultiplied by alpha
+  hostDepth: u32,
+  depthOutput: u32,
+  premultiplied: u32,
+  viewProjection: array<vec4f, 4>,
   // Grid tables (DCGrid only)
   maxNumBlocks: u32, levels: u32, sparseLevels: u32,
   levelOffsets: array<vec4u, 2>,

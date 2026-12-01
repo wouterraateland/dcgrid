@@ -16,6 +16,8 @@ DCGrid is an adaptive grid structure for memory-constrained fluid simulation on 
 
 ## Using the library
 
+The render module also composites into an engine's scene (its camera matrix and depth buffer, HDR output): see [examples/three](examples/three) for three.js.
+
 A simulation is a domain of cells, six boundary faces, up to 8 solids (signed distances in meters) and up to 4 density, velocity or scalar sources, and up to 4 extra scalar fields (several colored smokes, a dye, a temperature). Each volume fills a box placed in the domain (by default the whole domain), at any resolution with voxels on the box's corners. The adaptive grid refines where vorticity or density is highest, towards focus points, or where a score volume says, with the criteria weighted together if you like. WGSL hooks added at creation (`DCGridDesc.userCode`) can add a force field and a refinement score. Between steps you can change the time step, faces, the advection scheme (semi-Lagrangian or MacCormack), buoyancy (of the density, and of a temperature or other scalar field), density dissipation, vorticity confinement and the pressure solver's iteration counts.
 
 In JavaScript:

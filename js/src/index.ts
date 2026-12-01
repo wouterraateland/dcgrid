@@ -279,6 +279,8 @@ export interface BasisCamera {
   forward: Vec3;
   /** sin of half the field of view along the longer image side. */
   fovScale: number;
+  /** Distance in meters at which rays start (default: 10 finest cells). */
+  near?: number;
   /** Direction towards the sun (unit length). */
   sunDirection: Vec3;
 }
@@ -374,6 +376,26 @@ export interface RenderSettings {
   emissionField: "none" | "density" | ScalarField;
   emissionOpacity: number;
   emissionRamp: [number, number, number, number][];
+  /** Texture targets: color premultiplied by alpha, for compositing over a scene (otherwise straight). */
+  premultiplied: boolean;
+}
+
+/** Render options (Renderer.render). */
+export interface RenderOptions {
+  /** Canvas targets: the raymarched resolution as a fraction of the canvas (default 1). */
+  scale?: number;
+  /**
+   * Texture targets: your scene's depth buffer (a depth format with TEXTURE_BINDING, any size). Rays
+   * stop at your geometry, which then hides the smoke behind it. Needs a matrix camera with the
+   * projection that wrote it.
+   */
+  depth?: GPUTexture;
+  /**
+   * Texture targets: an r32float texture (STORAGE_BINDING, the target's size) that receives the depth
+   * of the first opaque surface or of half-opaque smoke: clip depth for a matrix camera (1 for none),
+   * meters for a basis camera.
+   */
+  depthOut?: GPUTexture;
 }
 
 export interface SceneInfo {
@@ -969,17 +991,19 @@ export class Renderer {
    * Records and submits a render. Settings not given take their defaults. Throws a "not_ready"
    * DCGridError until the simulation and the render pipelines are ready.
    *
-   * - A texture target (rgba8unorm with STORAGE_BINDING) receives the image with alpha: 0 where the
-   *   view sees only background. `backgroundColor` does not apply.
+   * - A texture target (rgba8unorm, or rgba16float for HDR, with STORAGE_BINDING) receives the image
+   *   with alpha: 0 where the view sees only background (`backgroundColor` does not apply);
+   *   `settings.premultiplied` premultiplies it. options.depth and depthOut composite with a scene.
    * - A canvas context (configured on the simulation's device) receives the image over
    *   `backgroundColor`, raymarched at `scale` times the canvas size (default 1) and scaled up.
    */
-  render(camera: Camera, settings: Partial<RenderSettings>, target: GPUTexture | GPUCanvasContext, options: { scale?: number } = {}): void {
+  render(camera: Camera, settings: Partial<RenderSettings>, target: GPUTexture | GPUCanvasContext, options: RenderOptions = {}): void {
     if ("getCurrentTexture" in target) {
       this.renderToCanvas(camera, settings, target, options.scale ?? 1);
       return;
     }
-    const c = new Float32Array(33);
+    const c = new Float32Array(34);
+    if ("near" in camera && camera.near) c[33] = camera.near;
     if ("inverseViewProjection" in camera) {
       if (camera.inverseViewProjection.length !== 16) throw new DCGridError("inverseViewProjection needs 16 numbers", "invalid_argument");
       c.set(camera.sunDirection, 13);
@@ -988,9 +1012,14 @@ export class Renderer {
     } else {
       c.set([...camera.eye, ...camera.right, ...camera.up, ...camera.forward, camera.fovScale, ...camera.sunDirection]);
     }
+    const device = this.sim.device;
+    const optional = <T>(texture: GPUTexture | undefined, f: (ptr: number) => T) =>
+      texture ? this.dcgrid.withTexture(texture, device, f) : f(0);
     const code = this.dcgrid.withFloats(c, (cam) =>
       this.dcgrid.withString(JSON.stringify(settings), (s) =>
-        this.dcgrid.withTexture(target, this.sim.device, (t) => this.m._dcgridJsRender(this.ptr, cam, s, t)),
+        this.dcgrid.withTexture(target, device, (t) =>
+          optional(options.depth, (d) => optional(options.depthOut, (o) => this.m._dcgridJsRender(this.ptr, cam, s, t, d, o))),
+        ),
       ),
     );
     this.dcgrid.check(code);

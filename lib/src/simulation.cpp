@@ -631,7 +631,15 @@ bool FluidSimulation::sampleField(DCGridField field, WGPUTexture target) {
 Renderer::Renderer(FluidSimulation& sim) : sim_(sim) {
   const GpuContext& ctx = sim.ctx_;
   renderLayout_ = createLayout(ctx, {storageTexture(0, WGPUTextureFormat_RGBA8Unorm, WGPUTextureViewDimension_2D),
-                                     sampledTexture(1, WGPUTextureViewDimension_3D), filteringSampler(2)});
+                                     sampledTexture(1, WGPUTextureViewDimension_3D), filteringSampler(2),
+                                     storageTexture(7, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_2D),
+                                     sampledTexture(8, WGPUTextureViewDimension_2D, WGPUTextureSampleType_Depth),
+                                     storageTexture(9, WGPUTextureFormat_R32Float, WGPUTextureViewDimension_2D)});
+  const WGPUExtent3D one = {1, 1, 1};
+  noImage_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA8Unorm, one, WGPUTextureUsage_StorageBinding);
+  noHdr_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_RGBA16Float, one, WGPUTextureUsage_StorageBinding);
+  noDepth_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_Depth32Float, one, WGPUTextureUsage_TextureBinding);
+  noDepthOut_ = Texture(ctx, WGPUTextureDimension_2D, WGPUTextureFormat_R32Float, one, WGPUTextureUsage_StorageBinding);
   lightLayout_ = createLayout(ctx, {storageTexture(3, WGPUTextureFormat_RGBA16Float, WGPUTextureViewDimension_3D),
                                     sampledTexture(5, WGPUTextureViewDimension_3D), filteringSampler(6)});
   densityLayout_ =
@@ -646,7 +654,9 @@ Renderer::Renderer(FluidSimulation& sim) : sim_(sim) {
         if (entry == "light_density") return density;
         return render;
       },
-      [](const std::string& entry) { return entry == "render" || entry == "light_volume" || entry == "light_density"; });
+      [](const std::string& entry) {
+        return entry == "render" || entry == "render_hdr" || entry == "light_volume" || entry == "light_density";
+      });
 
   WGPUSamplerDescriptor s = WGPU_SAMPLER_DESCRIPTOR_INIT;
   s.magFilter = WGPUFilterMode_Linear;
@@ -755,13 +765,34 @@ DCGridCamera domainCamera(const DCGridCamera& world, const DCGridRenderSettings&
 }
 }  // namespace
 
-void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSettings& settings, WGPUTexture target) {
+void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSettings& settings,
+                      const DCGridRenderTargets& targets) {
   const DCGridCamera camera = domainCamera(worldCamera, settings);
-  if (wgpuTextureGetFormat(target) != WGPUTextureFormat_RGBA8Unorm)
-    throw std::invalid_argument("Render targets must be rgba8unorm");
+  const WGPUTexture target = targets.color;
+  if (!target) throw std::invalid_argument("A render needs a color target");
+  const WGPUTextureFormat format = wgpuTextureGetFormat(target);
+  if (format != WGPUTextureFormat_RGBA8Unorm && format != WGPUTextureFormat_RGBA16Float)
+    throw std::invalid_argument("Render targets must be rgba8unorm or rgba16float");
+  const bool hdr = format == WGPUTextureFormat_RGBA16Float;
   if (!(wgpuTextureGetUsage(target) & WGPUTextureUsage_StorageBinding))
     throw std::invalid_argument("Render targets need the storage binding usage");
   const uint32_t w = wgpuTextureGetWidth(target), h = wgpuTextureGetHeight(target);
+  if (targets.depth) {
+    if (!camera.useMatrix) throw std::invalid_argument("A depth input needs a matrix camera (the projection that wrote it)");
+    const WGPUTextureFormat f = wgpuTextureGetFormat(targets.depth);
+    if (f != WGPUTextureFormat_Depth32Float && f != WGPUTextureFormat_Depth24Plus && f != WGPUTextureFormat_Depth16Unorm &&
+        f != WGPUTextureFormat_Depth24PlusStencil8 && f != WGPUTextureFormat_Depth32FloatStencil8)
+      throw std::invalid_argument("The depth input needs a depth format");
+    if (!(wgpuTextureGetUsage(targets.depth) & WGPUTextureUsage_TextureBinding))
+      throw std::invalid_argument("The depth input needs the texture binding usage");
+  }
+  if (targets.depthOut) {
+    if (wgpuTextureGetFormat(targets.depthOut) != WGPUTextureFormat_R32Float ||
+        !(wgpuTextureGetUsage(targets.depthOut) & WGPUTextureUsage_StorageBinding))
+      throw std::invalid_argument("The depth output must be r32float with the storage binding usage");
+    if (wgpuTextureGetWidth(targets.depthOut) != w || wgpuTextureGetHeight(targets.depthOut) != h)
+      throw std::invalid_argument("The depth output needs the color target's size");
+  }
   if (settings.lightResolution > 1024) throw std::invalid_argument("The light volume has at most 1024 voxels per axis");
   const uint32_t voxels = settings.lightResolution ? settings.lightResolution : 128;
   if (voxels != lightVoxels_) resizeLight(voxels);
@@ -774,6 +805,8 @@ void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSetting
   ViewState& view = sim_.view_;
   view.camera = camera;
   view.settings = domainLights(settings);
+  view.hostDepth = targets.depth != nullptr;
+  view.depthOutput = targets.depthOut != nullptr;
   view.resolution = {w, h};
   sim_.writeParams();
   auto& pipelines = build_->pipelines;
@@ -799,10 +832,22 @@ void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSetting
   }
   // Created per render: cheap, and never refers to a texture the caller has since replaced
   TextureView out(wgpuTextureCreateView(target, nullptr));
-  BindGroup group =
-      createGroup(sim_.ctx_, renderLayout_, {{0, out}, {1, lightTexture_.view}, {2, nullptr, sampler_}});
+  TextureView depthIn, depthOut;
+  if (targets.depth) {
+    WGPUTextureViewDescriptor d = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    d.aspect = WGPUTextureAspect_DepthOnly;
+    depthIn = TextureView(wgpuTextureCreateView(targets.depth, &d));
+  }
+  if (targets.depthOut) depthOut = TextureView(wgpuTextureCreateView(targets.depthOut, nullptr));
+  BindGroup group = createGroup(sim_.ctx_, renderLayout_,
+                                {{0, hdr ? noImage_.view : out.get()},
+                                 {1, lightTexture_.view},
+                                 {2, nullptr, sampler_},
+                                 {7, hdr ? out.get() : noHdr_.view},
+                                 {8, targets.depth ? depthIn.get() : noDepth_.view},
+                                 {9, targets.depthOut ? depthOut.get() : noDepthOut_.view}});
   ProfilePhase phase("raymarch");
-  runner.dispatch(pipelines.at("render"), sim_.group_, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {sim_.sceneGroup_, group},
-                  "render");
+  const char* entry = hdr ? "render_hdr" : "render";
+  runner.dispatch(pipelines.at(entry), sim_.group_, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {sim_.sceneGroup_, group}, entry);
   lastRender_ = runner.submit();
 }
