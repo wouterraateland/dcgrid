@@ -64,6 +64,7 @@ jobs:
         run: |
           npm install --no-save --install-links "$RUNNER_TEMP"/dcgrid-*.tgz webgpu@0.6.2 @types/node@22.20.5 @webgpu/types@0.1.64 typescript@5.9.3
           npm run build
+          python3 -m py_compile python/dcgrid_batch.py python/sweep.py
       - name: Build the three.js example against the packed package (examples/three/)
         working-directory: examples/three
         run: |
