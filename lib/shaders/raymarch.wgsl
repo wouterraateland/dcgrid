@@ -408,39 +408,40 @@ fn raymarchSegment(origin: vec3f, dir: vec3f, sunDir: vec3f, surface: Surface, d
   if (color.a >= .5 && *hit == FLT_MAX) { *hit = dSolid; }
   if (renderable != R_NONE) { *hit = min(*hit, dSolid); }
 
-  if (renderable == R_SCENE && isWeather()) {
-    // Terrain, or a solid standing on it: lit by the weather's sun and sky
-    let onSolid = params.solidMask != 0u && solidDistance(pos) < terrainSDF(pos);
-    let normal = select(terrainNormal(pos), sceneNormal(pos), onSolid);
-    var light = params.sunColor.rgb * max(0.0, dot(normal, sunDir));
-    if (params.renderShadows != 0u) { light *= lightmarchSurface(pos, sunDir, sunDirInv); }
-    light = params.ambientColor.rgb + (1.0 - params.ambient) * light + surfaceLights(pos, normal);
-    mixColor(light * select(terrainColor(pos), solidColorAt(pos), onSolid), 1.0 - backgroundAlpha, &color);
-    renderable = R_NONE;
-  }
-
-  if (renderable == R_SCENE) {
-    let normal = sceneNormal(pos);
-    illumination = max(0.0, dot(normal, sunDir));
-    if (params.renderShadows != 0u) {
-      illumination *= lightmarchSurface(pos, sunDir, sunDirInv);
+  // Surfaces: the terrain or a solid standing on it (weather, lit by its sun and sky), a solid, or the
+  // floor. Shaded in one place: the compiler inlines the shadow and light marches at every call
+  if (renderable == R_SCENE || renderable == R_FLOOR) {
+    var normal = vec3f(0.0, 1.0, 0.0);
+    var albedo: vec3f;
+    var sun: vec3f;
+    var ambient = vec3f(params.ambient);
+    var pattern = 1.0;
+    if (renderable == R_FLOOR) {
+      pos.y = 0.0;
+      albedo = params.floorColor.rgb;
+      sun = vec3f(floorIllumination);
+      // Checkerboard pattern
+      let gx = f32(params.gx);
+      if (params.floorPattern == 1u) { pattern = 1.0 + .1 * (abs(floor(pos.x / gx) + floor(pos.z / gx)) % 2.0); }
+    } else if (isWeather()) {
+      let onSolid = params.solidMask != 0u && solidDistance(pos) < terrainSDF(pos);
+      if (onSolid) {
+        normal = sceneNormal(pos);
+        albedo = solidColorAt(pos);
+      } else {
+        normal = terrainNormal(pos);
+        albedo = terrainColor(pos);
+      }
+      sun = params.sunColor.rgb * max(0.0, dot(normal, sunDir));
+      ambient = params.ambientColor.rgb;
+    } else {
+      normal = sceneNormal(pos);
+      albedo = solidColorAt(pos);
+      sun = vec3f(max(0.0, dot(normal, sunDir)));
     }
-    illumination = params.ambient + illumination * ambientInv;
-    mixColor((illumination + surfaceLights(pos, normal)) * solidColorAt(pos), 1.0 - backgroundAlpha, &color);
-  }
-
-  if (renderable == R_FLOOR) {
-    pos.y = 0.0;
-    illumination = floorIllumination;
-    if (params.renderShadows != 0u) {
-      illumination *= lightmarchSurface(pos, sunDir, sunDirInv);
-    }
-    illumination = params.ambient + illumination * ambientInv;
-    // Checkerboard pattern
-    let gx = f32(params.gx);
-    var floorLight = illumination + surfaceLights(pos, vec3f(0.0, 1.0, 0.0));
-    if (params.floorPattern == 1u) { floorLight *= 1.0 + .1 * (abs(floor(pos.x / gx) + floor(pos.z / gx)) % 2.0); }
-    mixColor(floorLight * params.floorColor.rgb, 1.0 - backgroundAlpha, &color);
+    if (params.renderShadows != 0u) { sun *= lightmarchSurface(pos, sunDir, sunDirInv); }
+    let light = (ambient + sun * ambientInv + surfaceLights(pos, normal)) * pattern;
+    mixColor(light * albedo, 1.0 - backgroundAlpha, &color);
   }
 
   if (renderable == R_DEBUG) {
@@ -630,6 +631,8 @@ fn shadePixel(gid: vec3u) -> Shaded {
   var hit = FLT_MAX;
   var ray = vec3f(0.0);
   var rayOrigin = origin;
+  // raymarch has a call per camera kind, each inlined by the compiler. One call for both would compile
+  // about 0.35 s faster (Apple M1) but rendered 6% slower: the basis camera's copy is specialized
   for (var sx = 0.0; sx < 1.0; sx += step) {
     for (var sy = 0.0; sy < 1.0; sy += step) {
       var h = FLT_MAX;
@@ -730,16 +733,12 @@ fn render_slabs(@builtin(global_invocation_id) gid: vec3u) {
       dir = safeDir(dir);
       let span = domainsSpan(origin, dir);
       let surface = findSurface(origin, dir, dHost);
-      if (span.x >= span.y) {
-        // No domain on this ray, only surfaces (the floor): behind everything
-        var h = FLT_MAX;
-        let c = raymarchSegment(origin, dir, params.sunDir.xyz, surface, 0.0, FLT_MAX, &h);
-        acc[slabs - 1u] += vec4f(max(c.rgb, vec3f(0.0)) * c.a, c.a);
-        continue;
-      }
+      // No domain on this ray, only surfaces (the floor): one segment, behind everything. One call
+      // site keeps the shader small (the compiler inlines raymarchSegment at every call)
+      let noDomain = span.x >= span.y;
       let length = (span.y - span.x) / f32(slabs);
-      for (var k = 0u; k < slabs; k++) {
-        let dStart = select(span.x + f32(k) * length, 0.0, k == 0u);
+      for (var k = select(0u, slabs - 1u, noDomain); k < slabs; k++) {
+        let dStart = select(span.x + f32(k) * length, 0.0, k == 0u || noDomain);
         let dEnd = select(span.x + f32(k + 1u) * length, FLT_MAX, k == slabs - 1u);
         var h = FLT_MAX;
         let c = raymarchSegment(origin, dir, params.sunDir.xyz, surface, dStart, dEnd, &h);

@@ -87,7 +87,7 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 
 | Target | Status | Notes |
 |---|---|---|
-| T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode` is still about 9 s cold (options 1 and 3 below) |
+| T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode`: 4.9–5.8 s cold (was 9.1–9.4 s), see option 3 below |
 
 ### T1 findings (2026-12-02)
 
@@ -98,7 +98,7 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 
 Options, cheapest first:
 
-1. **Compile render variants on first use.** About −3.5 s cold. Needs the renderer to report "not ready" (or busy) the first time an HDR or multi-simulation render is asked for, which changes behaviour callers see.
+1. **Compile render variants on first use.** About −3.5 s cold before option 3; now about −1.3 s (`render_hdr`) and −1 s (`render_slabs`). Needs the renderer to report "not ready" (or busy) the first time an HDR or multi-simulation render is asked for, which changes behaviour callers see.
 2. **Make the shader text independent of the size and budget.** *Done.* `M`, `NC`, `MIP2`, every region offset of `dcgrid_layout.json` and the uniform grid's `N` and `MIP` are upper-case fields of `Params`. New block budgets, resolutions and the uniform grid then build in 0.3–0.55 s (a whole `dcgrid --render` run with one step and one frame). Self-test, golden images (mean difference at most 0.001/255) and the 30 npm API tests pass. Step and render times did not change beyond noise (60 steps, 8 renders):
 
    | | Before: step / render ms | After: step / render ms |
@@ -106,5 +106,23 @@ Options, cheapest first:
    | Sphere, DCGrid 256 | 42.2 / 157.2 | 40.1 / 155.6 |
    | Sphere, uniform 128 | 23.7 / 48.9 | 16.4 / 43.9 |
    | Clouds, DCGrid 256 | 71.5 / 214.7 | 72.4 / 206.6 |
-3. **Make the raymarch kernel cheaper to compile.** Find what makes Metal take about 3 s per variant (inlined `sampleGrid` calls, light loops, weather fields), for example by compiling with features removed. Least certain, but the only option that helps the very first run.
-4. Not measured yet: cold compile time in Chrome (Chrome keeps its own persistent shader cache per site) and on D3D12 or Vulkan.
+3. **Make the raymarch kernel cheaper to compile.** *Done.* Metal inlines every function at every call, so what mattered was how many copies of the expensive functions each kernel holds, not what they do. Measured with a harness that compiles each entry point alone with a random constant in it, so the cache never hits (Dawn, M1, ms):
+
+   | Pipeline | Before | After |
+   |---|---:|---:|
+   | `render` | 2,900–3,350 | 1,330 |
+   | `render_hdr` | 2,900–3,230 | 1,270–1,300 |
+   | `render_slabs` | 2,560 | 980 |
+   | `light_volume`, `light_density`, `light_foreign` | 350, 220, 225 | unchanged |
+
+   What changed, all giving the same results (golden images within 0.002/255, self-test, 30 npm tests):
+   - `sceneNormal` took 12 inlined distance evaluations (6 `solidDistance`, 6 `sceneSDF`, each a loop over 8 solids through an 8-way texture switch); it now takes the six from one call in a loop. Knocking it out had saved 0.37 s, the solid loop 0.44 s.
+   - `sceneSDF` calls `solidDistance` once instead of in both its branches.
+   - The three surface cases (weather terrain, solid, floor) shade in one block, with one `lightmarchSurface` and one `surfaceLights`. The weather normal takes an `if` instead of a `select`, which evaluated both normals.
+   - `render_slabs` calls `raymarchSegment` once: a ray that misses every domain is a single last slab.
+
+   Tried and dropped: one `raymarch` call for both camera kinds in `shadePixel` saved another 0.35 s per variant, but rendered the sphere scene 6% slower in alternating runs (the basis camera's copy loses its constants), so `shadePixel` keeps two calls. A version of the normal loop without vector indexing at run time was no faster.
+
+   Renders, alternating old and new binaries: Sphere DCGrid 116–122 ms against 118–128 ms, Clouds 144 ms against 146–157 ms, uniform 41 ms against 44 ms. Cold library build (`--render` with one step, random constant in every kernel): 4.9–5.8 s against 9.1–9.4 s. What remains is about 2 s for the simulation kernels and the render variants, which compile one after another.
+4. **Simulation kernels** take about 2 s cold together; the same approach (counting inlined copies of `sampleGrid`, `initSample` and the solid distance) may apply.
+5. Not measured yet: cold compile time in Chrome (Chrome keeps its own persistent shader cache per site) and on D3D12 or Vulkan.

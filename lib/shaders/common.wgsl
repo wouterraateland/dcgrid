@@ -323,33 +323,43 @@ fn terrainSDF(p: vec3f) -> f32 {
   return select(above, max(outside, above), outside > 0.0);
 }
 
+// One call of solidDistance: the compiler inlines it, with its loop over the solids, at every call
 fn sceneSDF(p: vec3f) -> f32 {
-  if (isWeather()) {
-    let terrain = terrainSDF(p);
-    if (params.solidMask == 0u) { return terrain; }
-    return min(terrain, solidDistance(p));
+  let weather = isWeather();
+  var d = 1e9;
+  if (weather) { d = terrainSDF(p); }
+  if (params.solidMask != 0u) {
+    let solid = solidDistance(p);
+    d = select(solid, min(d, solid), weather);
   }
-  if (params.solidMask == 0u) { return 1e9; }
-  return solidDistance(p);
+  return d;
 }
 
+// Central differences of the scene's distance. The six distances come from one call site in a loop:
+// the compiler inlines the distance, with its loop over the solids, at every call.
 fn sceneNormal(p: vec3f) -> vec3f {
   let e = .5;
-  if (!isWeather()) {
+  let weather = isWeather();
+  var lo = p - e;
+  var hi = p + e;
+  var q = p;
+  if (!weather) {
     // Differences inside the domain only (one-sided at its faces): the solid volume ends there
     let g = domainSize();
-    let lo = clamp(p - e, vec3f(0.0), g);
-    let hi = clamp(p + e, vec3f(0.0), g);
-    let q = clamp(p, vec3f(0.0), g);
-    return normalize(vec3f(
-      (solidDistance(vec3f(hi.x, q.y, q.z)) - solidDistance(vec3f(lo.x, q.y, q.z))) / max(hi.x - lo.x, 1e-3),
-      (solidDistance(vec3f(q.x, hi.y, q.z)) - solidDistance(vec3f(q.x, lo.y, q.z))) / max(hi.y - lo.y, 1e-3),
-      (solidDistance(vec3f(q.x, q.y, hi.z)) - solidDistance(vec3f(q.x, q.y, lo.z))) / max(hi.z - lo.z, 1e-3)));
+    lo = clamp(lo, vec3f(0.0), g);
+    hi = clamp(hi, vec3f(0.0), g);
+    q = clamp(p, vec3f(0.0), g);
   }
-  return normalize(vec3f(
-    sceneSDF(p + vec3f(e, 0.0, 0.0)) - sceneSDF(p - vec3f(e, 0.0, 0.0)),
-    sceneSDF(p + vec3f(0.0, e, 0.0)) - sceneSDF(p - vec3f(0.0, e, 0.0)),
-    sceneSDF(p + vec3f(0.0, 0.0, e)) - sceneSDF(p - vec3f(0.0, 0.0, e))));
+  var d: array<f32, 6>;
+  for (var i = 0u; i < 6u; i++) {
+    let k = i / 2u;
+    var x = q;
+    x[k] = select(lo[k], hi[k], i % 2u == 0u);
+    d[i] = sceneSDF(x);
+  }
+  var n = vec3f(d[0] - d[1], d[2] - d[3], d[4] - d[5]);
+  if (!weather) { n /= max(hi - lo, vec3f(1e-3)); }
+  return normalize(n);
 }
 
 fn hasSolids() -> bool { return params.solidMask != 0u || isWeather(); }
