@@ -24,12 +24,14 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../lib ${CMAKE_CURRENT_BINARY_DIR}/
 add_executable(dcgrid_wasm src/wasm.cpp)
 set_target_properties(dcgrid_wasm PROPERTIES OUTPUT_NAME dcgrid SUFFIX .mjs)
 target_link_libraries(dcgrid_wasm PRIVATE dcgrid nlohmann_json::nlohmann_json)
+# The OpenVDB writer (vdb.h) is header-only
+target_include_directories(dcgrid_wasm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../lib/src)
 set(EXPORTS
   _malloc _free
   _dcgridJsInstance _dcgridJsLastError _dcgridJsCreate _dcgridJsDefaults _dcgridJsQueryLimits _dcgridJsDescribeScene _dcgridJsDesc
   _dcgridJsSetStepParams _dcgridJsStats _dcgridJsSetVolume _dcgridJsSetSlot _dcgridJsPlaceSlot _dcgridJsSetSlotTexture _dcgridJsUpdateSlot _dcgridJsSetTerrain _dcgridJsCreateRenderer _dcgridJsRender
   _dcgridJsReadField _dcgridJsReadStatus _dcgridJsReadData _dcgridJsReadLength _dcgridJsReadFree
-  _dcgridJsSetFields _dcgridJsSaveState _dcgridJsSaveStatus _dcgridJsSaveData _dcgridJsSaveLength _dcgridJsSaveFree _dcgridJsLoadState _dcgridJsRenderMulti
+  _dcgridJsSetFields _dcgridJsSaveState _dcgridJsSaveStatus _dcgridJsSaveData _dcgridJsSaveLength _dcgridJsSaveFree _dcgridJsLoadState _dcgridJsRenderMulti _dcgridJsEncodeVdb
   _dcgridDestroy _dcgridPoll _dcgridIsReady _dcgridGetStatus _dcgridReset _dcgridStep _dcgridStepsInFlight
   _dcgridSetInflowMap _dcgridSetSourceField _dcgridSampleFieldWebGPU _dcgridFlush _dcgridSceneCount _dcgridSceneName _dcgridSceneApply
   _dcgridRendererIsReady _dcgridRendererBusy _dcgridRendererInvalidate _dcgridRendererDestroy

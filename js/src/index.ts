@@ -667,7 +667,7 @@ export class DCGrid {
     const devicePtr = this.importDevice(device);
     const ptr = this.withString(JSON.stringify(desc), (s) => this.m._dcgridJsCreate(devicePtr, s));
     if (!ptr) throw this.error(1);
-    return new Simulation(this, ptr, devicePtr, device);
+    return new Simulation(this, ptr, devicePtr, device, desc.cellSize);
   }
 
   /** The index of a preset scene; throws an "invalid_argument" DCGridError for unknown ones. */
@@ -757,6 +757,7 @@ export class Simulation {
     /** @internal */ readonly ptr: number,
     /** @internal */ readonly device: number,
     /** The device the simulation records into. */ readonly gpuDevice: GPUDevice,
+    /** @internal */ private readonly cellSize: number,
   ) {}
 
   private get m() {
@@ -893,6 +894,14 @@ export class Simulation {
    */
   setInflowMap(face: FaceName, values: Float32Array | null): void {
     const f = FACE_NAMES.indexOf(face);
+    if (f < 0) throw new DCGridError(`Unknown face ${face}`, "invalid_argument");
+    if (values) {
+      const size = this.stats().size;
+      const cells = size.reduce((n, s, a) => (a === f >> 1 ? n : n * s), 1);
+      // The library reads 4 floats per cell whatever the array holds
+      if (values.length !== 4 * cells)
+        throw new DCGridError(`An inflow map of face ${face} holds 4 floats (velocity xyz, density) for each of its ${cells} cells: ${4 * cells} values, not ${values.length}`, "invalid_argument");
+    }
     this.dcgrid.check(this.dcgrid.withFloats(values, (p) => this.m._dcgridSetInflowMap(this.ptr, f, p)));
   }
 
@@ -972,6 +981,41 @@ export class Simulation {
       }
     } finally {
       this.m._dcgridJsReadFree(id);
+    }
+  }
+
+  /**
+   * Fields as an OpenVDB file (.vdb), a grid per field named after it, at `size` voxels (by default
+   * the grid's resolution): in meters in the domain's frame (y up), with voxel centers where readField
+   * samples. The velocity is a vec3s grid; densities, extra scalars, cloud, ice, ash and rain are fog
+   * volumes whose voxels of at most 1e-6 are inactive and left out. Opens in Blender (set the volume's
+   * clipping to 0 to see velocity where its x component is small) and other OpenVDB readers.
+   */
+  async exportVdb(fields: Field[], size?: [number, number, number]): Promise<Uint8Array> {
+    const volumes: Float32Array[] = [];
+    for (const field of fields) volumes.push(await this.readField(field, size));
+    const shape = size ?? this.stats().size;
+    const voxels = shape[0] * shape[1] * shape[2];
+    const json = fields.map((name, i) => ({ name, size: shape, stride: volumes[i].length / voxels }));
+    const pointers = this.m._malloc(4 * fields.length), length = this.m._malloc(4);
+    const data = volumes.map((v) => {
+      const ptr = this.m._malloc(v.byteLength);
+      this.m.HEAPF32.set(v, ptr >> 2);
+      return ptr;
+    });
+    try {
+      new Uint32Array(this.m.HEAPU8.buffer, pointers, fields.length).set(data);
+      const out = this.dcgrid.withString(JSON.stringify(json), (s) =>
+        this.m._dcgridJsEncodeVdb(this.ptr, this.cellSize, s, pointers, length),
+      );
+      if (!out) throw this.dcgrid.error(1);
+      const bytes = this.m.HEAPU8.slice(out, out + new Uint32Array(this.m.HEAPU8.buffer, length, 1)[0]);
+      this.m._free(out);
+      return bytes;
+    } finally {
+      for (const ptr of data) this.m._free(ptr);
+      this.m._free(pointers);
+      this.m._free(length);
     }
   }
 

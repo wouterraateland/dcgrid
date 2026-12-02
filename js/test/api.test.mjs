@@ -241,6 +241,37 @@ test("reads fields back to the CPU, weather fields too", async () => {
   await assert.rejects(pending, "destroying the simulation fails a pending read");
 });
 
+test("rejects inflow maps of the wrong length", async () => {
+  const sim = dcgrid.create(device, { size: [32, 16, 8], cellSize: 100, maxBlocks: 600, faces: { "-y": { type: "inflow" } } });
+  await sim.whenReady();
+  assert.throws(() => sim.setInflowMap("-y", new Float32Array(32 * 8)), (e) => e.code === "invalid_argument" && /1024 values/.test(e.message));
+  sim.setInflowMap("-y", new Float32Array(4 * 32 * 8));
+  assert.throws(() => sim.setInflowMap("-x", new Float32Array(4 * 16 * 8)), (e) => e.code === "invalid_argument" && /inflow faces/.test(e.message));
+  sim.destroy();
+});
+
+test("exports fields as an OpenVDB file", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { maxBlocks: 3000 });
+  const sim = dcgrid.create(device, scene.desc);
+  await sim.whenReady();
+  sim.applyScene("Open plume");
+  for (let i = 0; i < 20; i++) sim.step();
+  const bytes = await sim.exportVdb(["density", "velocity"], [32, 32, 32]);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(view.getUint32(0, true), 0x56444220, "the VDB magic number");
+  assert.equal(view.getUint32(8, true), 224, "file format version");
+  // Header (8 + 12 + 1 + 36 bytes), no file metadata, then the grid count and the first descriptor
+  assert.equal(view.getUint32(57, true), 0);
+  assert.equal(view.getInt32(61, true), 2, "a grid per field");
+  const text = new TextDecoder("latin1").decode(bytes);
+  for (const s of ["density", "Tree_float_5_4_3", "velocity", "Tree_vec3s_5_4_3", "fog volume", "ScaleTranslateMap"])
+    assert.ok(text.includes(s), s);
+  const empty = await sim.exportVdb([]);
+  assert.equal(new DataView(empty.buffer, empty.byteOffset).getInt32(61, true), 0, "no fields: no grids");
+  await assert.rejects(sim.exportVdb(["temperature"]), (e) => e.code === "invalid_argument");
+  sim.destroy();
+});
+
 test("continues from a saved state as the uninterrupted run, and takes initial fields", async () => {
   const scene = dcgrid.describeScene("Open plume", 64, { maxBlocks: 2000 });
   const create = async () => {

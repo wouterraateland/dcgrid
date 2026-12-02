@@ -241,4 +241,31 @@ inline std::vector<char> serialize(const std::vector<Grid>& grids, uint32_t comp
   return o.b;
 }
 
+/**
+ * A dcgrid field read back with dcgridReadField (`size` voxels, `stride` floats each, sampled at
+ * (i + 1/2) / size of the domain) as a grid in meters in the domain's frame (y up). Velocity becomes a
+ * vec3s grid; densities, extra scalars, cloud, ice, ash and rain are fog volumes whose voxels of at
+ * most 1e-6 are inactive.
+ */
+inline Grid fieldGrid(const std::string& name, const std::array<uint32_t, 3>& size, int stride, const float* data,
+                      const std::array<uint32_t, 3>& gridSize, double cellSize) {
+  static const char* fog[] = {"density", "scalar0", "scalar1", "scalar2", "scalar3", "cloud", "ice", "ash", "rain"};
+  Grid g;
+  g.name = name;
+  g.channels = stride == 1 ? 1 : 3;
+  g.stride = stride;
+  g.size = size;
+  g.data = data;
+  for (int a = 0; a < 3; a++) {
+    g.voxelSize[a] = double(gridSize[a]) * cellSize / size[a];
+    g.origin[a] = .5 * g.voxelSize[a];
+  }
+  for (const char* f : fog)
+    if (name == f) {
+      g.gridClass = "fog volume";
+      g.threshold = 1e-6f;
+    }
+  return g;
+}
+
 }  // namespace vdb

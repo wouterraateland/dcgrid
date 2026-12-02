@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <iostream>
 #include <map>
-#include <set>
 #include <memory>
 #include <thread>
 
@@ -95,34 +94,13 @@ HostField readField(const Device& gpu, Session& session, DCGridField field, cons
   return std::move(result.field);
 }
 
-/**
- * Writes fields as one OpenVDB file, a grid per field named after it, in meters in the domain's
- * coordinates (y up). Velocity is a vec3s grid; densities are fog volumes whose voxels of at most
- * 1e-6 are inactive.
- */
+/** Writes fields as one OpenVDB file, a grid per field named after it (vdb::fieldGrid). */
 void saveVdb(const std::vector<std::pair<std::string, HostField>>& fields, const DCGridStats& grid, float cellSize,
              const std::string& path) {
-  static const std::set<std::string> fog = {"density", "scalar0", "scalar1", "scalar2", "scalar3",
-                                            "cloud",   "ice",     "ash",     "rain"};
   std::vector<vdb::Grid> grids;
-  for (const auto& [name, f] : fields) {
-    vdb::Grid g;
-    g.name = name;
-    g.channels = f.channels == 1 ? 1 : 3;
-    g.stride = int(f.channels);
-    g.size = {f.size[0], f.size[1], f.size[2]};
-    g.data = f.data.data();
-    // readField samples voxel i at (i + 1/2) / size of the domain
-    for (int a = 0; a < 3; a++) {
-      g.voxelSize[a] = double(grid.size[a]) * cellSize / f.size[a];
-      g.origin[a] = .5 * g.voxelSize[a];
-    }
-    if (fog.count(name)) {
-      g.gridClass = "fog volume";
-      g.threshold = 1e-6f;
-    }
-    grids.push_back(g);
-  }
+  for (const auto& [name, f] : fields)
+    grids.push_back(vdb::fieldGrid(name, {f.size[0], f.size[1], f.size[2]}, int(f.channels), f.data.data(),
+                                   {grid.size[0], grid.size[1], grid.size[2]}, cellSize));
   const std::vector<char> bytes = vdb::serialize(grids, vdb::ACTIVE_MASK);
   FILE* file = std::fopen(path.c_str(), "wb");
   if (!file || std::fwrite(bytes.data(), 1, bytes.size(), file) != bytes.size()) throw std::runtime_error("Cannot write " + path);

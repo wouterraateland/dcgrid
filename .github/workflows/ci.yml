@@ -59,6 +59,11 @@ jobs:
           cd examples/basic
           npm install --no-save --install-links "$RUNNER_TEMP"/dcgrid-*.tgz @webgpu/types@0.1.64 typescript@5.9.3 vite@6.4.1
           npm run build
+      - name: Type-check the batch example against the packed package (examples/batch/)
+        working-directory: examples/batch
+        run: |
+          npm install --no-save --install-links "$RUNNER_TEMP"/dcgrid-*.tgz webgpu@0.6.2 @types/node@22.20.5 @webgpu/types@0.1.64 typescript@5.9.3
+          npm run build
       - name: Build the three.js example against the packed package (examples/three/)
         working-directory: examples/three
         run: |

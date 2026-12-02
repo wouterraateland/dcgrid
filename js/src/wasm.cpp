@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <nlohmann/json.hpp>
+
+#include "vdb.h"
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -682,6 +684,32 @@ EMSCRIPTEN_KEEPALIVE uint32_t dcgridJsSaveLength(uint32_t id) { return uint32_t(
 EMSCRIPTEN_KEEPALIVE void dcgridJsSaveFree(uint32_t id) { saves.erase(id); }
 EMSCRIPTEN_KEEPALIVE DCGridResult dcgridJsLoadState(DCGridSimulation* sim, const uint8_t* data, uint32_t size) {
   return dcgridLoadState(sim, data, size);
+}
+
+/**
+ * Fields read back with dcgridJsReadField as an OpenVDB file (vdb::fieldGrid): `fields` is JSON, per
+ * field {name, size, stride}, and `data` one pointer per field. Returns the bytes (malloc'd; the
+ * caller frees them) and their count in `length`, or null (see dcgridJsLastError).
+ */
+EMSCRIPTEN_KEEPALIVE uint8_t* dcgridJsEncodeVdb(DCGridSimulation* sim, double cellSize, const char* fields,
+                                                const float* const* data, uint32_t* length) {
+  uint8_t* out = nullptr;
+  guarded([&] {
+    DCGridStats stats{};
+    dcgridGetStats(sim, &stats);
+    std::vector<vdb::Grid> grids;
+    const json j = json::parse(fields);
+    for (size_t i = 0; i < j.size(); i++)
+      grids.push_back(vdb::fieldGrid(j[i].at("name"), j[i].at("size"), j[i].at("stride"), data[i],
+                                     {stats.size[0], stats.size[1], stats.size[2]}, cellSize));
+    const std::vector<char> bytes = vdb::serialize(grids, vdb::ACTIVE_MASK);
+    out = static_cast<uint8_t*>(std::malloc(bytes.size()));
+    if (!out) throw std::runtime_error("Out of memory for the OpenVDB file");
+    std::memcpy(out, bytes.data(), bytes.size());
+    *length = uint32_t(bytes.size());
+    return DCGRID_SUCCESS;
+  });
+  return out;
 }
 
 /** -1 while pending, then the result. */

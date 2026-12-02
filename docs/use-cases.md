@@ -87,7 +87,8 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 
 | Target | Status | Notes |
 |---|---|---|
-| T8 | prototype | `dcgrid --render --format vdb` writes OpenVDB files that Blender loads; see below |
+| T8 | prototype | `dcgrid --render --format vdb` and `sim.exportVdb()` in the npm package write OpenVDB files that Blender loads; see below |
+| T11 | met | [examples/batch](../examples/batch): randomized runs as NumPy or VDB, reproducible, with throughput; see below |
 | T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode`: 4.9–5.8 s cold (was 9.1–9.4 s), see option 3 below |
 
 ### T1 findings (2026-12-02)
@@ -143,5 +144,18 @@ Not done yet:
 
 1. **Smaller files:** half floats (OpenVDB's `_HalfFloat` grids) would halve them; velocity only where there is density is the usual choice for VFX; zlib compression needs zlib (OpenVDB's Blosc needs Blosc).
 2. **Houdini** has not opened a file (not installed here).
-3. **The npm package:** compiling the writer into the WebAssembly build would give `sim.exportVdb()` in the browser (T8 asks for the tool only).
+3. **The npm package:** *done.* `sim.exportVdb(fields, size?)` runs the same writer (`lib/src/vdb.h`) in the WebAssembly build; an npm test checks the file's header and grids, and Blender loads its files.
 4. **Axes and units:** y-up meters suit Houdini. Blender users rotate the object 90° about x and usually scale it down; an option for z-up or kilometers would save them that.
+
+### T11 findings (2026-12-02)
+
+- **[examples/batch](../examples/batch)** runs the npm package in Node on Dawn. It generates N scenes from seeds: a plume from an inflow disk or a source ball, up to three spheres, a crosswind, and random buoyancy, confinement, dissipation and advection. It writes each run's parameters (`meta.json`) and its fields as NumPy arrays, OpenVDB files or both, and reports steps per second, runs per minute and MiB written. CI type-checks it against the packed package.
+- **The adaptive grid makes runs depend on GPU timing when steps overlap.** It applies refinement scores when their readback arrives, so with two steps in flight the same seed gave total smoke mass differing by up to 5% between invocations, even one simulation at a time. Waiting for each step before the next makes runs exact: the same masses to six digits across invocations and with 1, 2 or 4 simulations at once. The example waits by default; `--overlap` opts out. The npm README says so under Behavior.
+- **Throughput (M1, 200 steps per run):** at 64³, waiting with 4 simulations at once reaches 662 steps/s, more than overlapping steps (573); at 128³, waiting with 2 at once reaches 105 steps/s against 119 overlapping.
+- **Found on the way:** `setInflowMap` read 4 floats per face cell whatever the array held, so a mask of one float per cell turned the plume into NaN. The TypeScript wrapper now rejects arrays of the wrong length (npm test). The C API cannot check the length and documents it.
+
+Next:
+
+1. **Timing-independent adaptation in the library:** apply scores a fixed number of steps after they were requested, waiting for a late readback. Overlapping steps would then be reproducible too, so `--overlap` would no longer be a trade-off.
+2. **Python:** ML users mostly drive data generation from Python. Bindings, or a CLI that takes a JSON scene list, would avoid the Node step.
+3. **Scenario variety:** weather scenes, moving solids and extra scalar fields are not in the example's generator yet.
