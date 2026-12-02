@@ -1,5 +1,7 @@
 #include "params.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -260,10 +262,21 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
                    {"hashTableSize", tables->hashTableSize},
                    {"hashTableOffset", tables->hashTableOffset}});
   }
-  static const std::vector<std::string> tableFields = {"maxNumBlocks",      "levels",          "sparseLevels",
-                                                       "levelOffsets",      "maxNumBlocksLevel", "fullBlocksLevel",
-                                                       "hashTableSize",     "hashTableOffset"};
-  return packStruct(paramsLayout(), values, tableFields);
+  if (tables)
+    for (const auto& [name, value] : tables->constants) values.insert({name, value});
+  // The grid tables, and the grid sizes (upper-case fields), are set by the grid that has them
+  static const std::vector<std::string> gridFields = [] {
+    std::vector<std::string> fields = {"maxNumBlocks",      "levels",          "sparseLevels",
+                                       "levelOffsets",      "maxNumBlocksLevel", "fullBlocksLevel",
+                                       "hashTableSize",     "hashTableOffset"};
+    auto upper = [](const std::string& name) {
+      return std::none_of(name.begin(), name.end(), [](char ch) { return std::islower((unsigned char)ch); });
+    };
+    for (const auto& f : paramsLayout().fields)
+      if (upper(f.name)) fields.push_back(f.name);
+    return fields;
+  }();
+  return packStruct(paramsLayout(), values, gridFields);
 }
 
 void placementRows(const DCGridPlacement& p, const DCGridDesc& d, float rows[12], float extent[4]) {

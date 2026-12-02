@@ -76,14 +76,14 @@ class BufferLayout {
   uint64_t offset(const std::string& name) const { return region(name).offset; }
   uint64_t size(const std::string& name) const { return region(name).size; }
   uint64_t words(const std::string& buffer) const;
-  /** WGSL constants for every region offset. */
-  std::string wgsl() const;
-
- private:
   struct Region {
     std::string name;
     uint64_t offset, size;
   };
+  /** Every region and part, in order. */
+  const std::vector<Region>& regions() const { return regions_; }
+
+ private:
   const Region& region(const std::string& name) const;
   std::vector<Region> regions_;
   std::unordered_map<std::string, uint64_t> words_;

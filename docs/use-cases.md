@@ -1,0 +1,110 @@
+# DCGrid use cases and targets
+
+Status: assessed 2026-12-02 on HEAD `9a0a571` (Apple M1). This lists who could use the library, how hard that is today, and measurable targets that would make each use case easy. [library-design.md](library-design.md) records how the library got here.
+
+## Baseline (2026-12-02)
+
+| Measure | Value | How |
+|---|---|---|
+| Self-test, golden images | all pass (7 of 7 renders identical) | `dcgrid --selftest`, `dcgrid --golden tests/golden` |
+| Step, sphere on DCGrid 256 (40k blocks) | 41 ms | `dcgrid --benchmark --steps 20 --renders 4` |
+| Step, sphere on the uniform grid 128 | 19.5 ms | same |
+| Step, clouds on DCGrid 256 | 69 ms | same |
+| Render 1280×720 (sphere DCGrid / uniform / clouds) | 129 / 46 / 145 ms | same |
+| Build, shaders cached (creation until simulation and renderer are ready) | 0.36–0.42 s | same, "build ms", second run |
+| Build, shaders not cached (first run of a shader text) | 9.3 s (simulation ready at 2.0 s, renderer at 8.7 s) | `dcgrid --render --scene Sphere --res 256 --blocks <unused> --steps 1` |
+
+Since the baseline, sizes no longer change the shader text, so the uncached case only happens once per library version or `userCode` (see T1 findings).
+| Platforms run | macOS (M1) native, Chrome | CI only builds Linux, Windows, CUDA |
+| Licence | GPL-3.0-only | |
+
+## Use cases
+
+Difficulty today: 🟢 easy, 🟡 moderate, 🔴 hard.
+
+| # | Use case | Today | Main blockers |
+|---|---|---|---|
+| 1 | Teaching and browser explainers (CFD, graphics, physics) | 🟢 | WebGPU browser coverage, laptop GPUs, startup time |
+| 2 | Graphics and simulation research | 🟢 | CUDA backend never run |
+| 3 | Synthetic training data (smoke datasets, neural surrogates) | 🟢–🟡 | Batch scripting left to the user |
+| 4 | Generative art, installations, web visuals | 🟢–🟡 | GPL for client work, startup time, frame rate |
+| 5 | Offline VFX and motion design | 🟡 | No OpenVDB export or DCC plug-in, basic renderer |
+| 6 | Wildfire and weather storytelling | 🟡 | No DEM loader or georeferencing, no forecast input, weather not validated |
+| 7 | Qualitative wind and smoke previews for architecture and cities | 🟡 | No mesh → signed distance conversion |
+| 8 | Web games and three.js scenes | 🟡–🔴 | Frame cost, startup time, GPL |
+| 9 | Native game engines (Unity, Unreal, Godot) | 🔴 | Needs a WebGPU device the engines don't expose, GPL |
+| 10 | XR | 🔴 | 72–90 Hz frame budget |
+| 11 | Engineering CFD (ventilation, fire safety, drag) | 🔴 not a fit | No viscosity or turbulence model, no pressure or force output, unchecked solver accuracy, no validation |
+
+## Targets
+
+Each target has a measure, so it is either met or not. Targets marked **(cross-cutting)** move several use cases.
+
+### Startup and speed (1, 4, 8, 10)
+
+- **T1 Build under 1 s (cross-cutting).** From `create` until the simulation and its renderer are ready, every benchmark configuration, native on M1 and in Chrome, **with the shader cache cold**. Baseline 9.3 s cold, 0.4 s warm.
+- **T2 Real-time profile.** A documented configuration (for example a 128³ adaptive grid and half-resolution rendering) that steps and renders in under 16 ms per frame on M1, and under 33 ms on a mid-range laptop GPU (an Intel Iris Xe or similar).
+- **T3 Game budget.** A 64³ smoke volume composited into three.js costs under 4 ms of GPU time per frame on M1.
+- **T4 Benchmarks off the M1.** The benchmark table includes at least one Windows/NVIDIA and one Linux machine.
+
+### Platforms and confidence (cross-cutting)
+
+- **T5 Browsers.** The demo and `npm test` checks run in Chrome, Safari and Firefox (the versions that ship WebGPU), and the results are recorded here.
+- **T6 CUDA runs.** `dcgrid_cuda --headless` and the self-test checks for the CUDA backend run on an NVIDIA GPU, and golden images match the WebGPU backend within the tolerance.
+- **T7 GPU tests in CI.** Self-test and golden images run automatically on a machine with a GPU (a self-hosted or GPU runner), not only by hand.
+
+### Pipelines in and out (3, 5, 6, 7)
+
+- **T8 OpenVDB export.** `dcgrid --render --fields ... --vdb` writes density, temperature and velocity grids that open in Blender and Houdini.
+- **T9 Mesh to solid.** A helper (C API and npm) turns a triangle mesh into a signed distance volume for `setSolid`, under 1 s for 100k triangles at 128³.
+- **T10 Terrain from elevation data.** Load a GeoTIFF heightmap (or a documented conversion path) into `setTerrain`, with the domain's position given in map coordinates.
+- **T11 Batch generation.** An example script that produces N varied runs (randomised sources, solids, winds) as NumPy or VDB files, with throughput reported.
+
+### Physics (6, 7, 11)
+
+- **T12 Pressure output.** `readField("pressure")` and the net force and torque on each solid.
+- **T13 Solver accuracy reported.** After projection, the remaining divergence (max and RMS) is reported per step and documented for the default iteration counts; an option iterates until a tolerance.
+- **T14 Validation cases.** At least two standard cases compared against reference data and documented: a buoyant plume (rise height against an empirical plume model) and flow past a sphere or cylinder (drag or shedding frequency). Results here, whatever they show.
+
+### Engines (8, 9)
+
+- **T15 Native engine route.** One working integration path into a native engine: sharing a Dawn device with an engine's D3D12, Vulkan or Metal device, or exporting the rendered texture through a shared handle. A minimal sample proves it.
+
+### Licence (4, 8, 9)
+
+- **T16 Licence decision.** Decide between staying GPL-3.0-only, a dual licence (GPL plus commercial) or a permissive licence, and record the decision in library-design.md. This is a decision, not engineering work.
+
+## Order
+
+1. T1 (startup): it affects every interactive use case and has a single cause to find.
+2. T2, T4, T5: know how fast it is on the hardware people have.
+3. T8, T9: the cheapest way to open up offline graphics and architecture.
+4. T6, T7: confidence beyond the M1.
+5. T12–T14: only if engineering-adjacent use (6, 7) becomes a goal.
+6. T15, T16: only if games become a goal.
+
+## Progress
+
+| Target | Status | Notes |
+|---|---|---|
+| T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode` is still about 9 s cold (options 1 and 3 below) |
+
+### T1 findings (2026-12-02)
+
+- **The time is Metal's shader compiler on a cache miss.** Pipelines are ready in 70 ms when macOS's Metal cache (`$(getconf DARWIN_USER_CACHE_DIR)com.apple.metal`) already holds them. The 6.4–9.7 s first measured came from the first benchmark run after the shaders changed in `9a0a571`.
+- **Cache misses are common.** `AdaptiveGrid::gridSource()` writes `M` (the block budget), `MIP2` and every buffer offset of `dcgrid_layout.json` into the WGSL as constants. So every block budget, scalar count, weather on or off, terrain size and `userCode` is a different shader text and compiles from scratch. So do the first run of every library version, and in the demo every change of grid size or block budget.
+- **Where the cold time goes (Sphere, DCGrid 256, M1):** about 50 simulation kernels together take 1.8–2.0 s. Each of the three raymarch variants (`render`, `render_hdr`, `render_slabs`) takes about 3 s, and they finish one after another (at 5.0, 5.4 and 8.0 s), so compiles appear to run serially.
+- **Experiment: compile only `render` up front** (`render_hdr` and `render_slabs` on first use): renderer ready at 5.0 s instead of 8.7 s, 6.0 s in total instead of 9.3 s. Reverted; not yet a change.
+
+Options, cheapest first:
+
+1. **Compile render variants on first use.** About −3.5 s cold. Needs the renderer to report "not ready" (or busy) the first time an HDR or multi-simulation render is asked for, which changes behaviour callers see.
+2. **Make the shader text independent of the size and budget.** *Done.* `M`, `NC`, `MIP2`, every region offset of `dcgrid_layout.json` and the uniform grid's `N` and `MIP` are upper-case fields of `Params`. New block budgets, resolutions and the uniform grid then build in 0.3–0.55 s (a whole `dcgrid --render` run with one step and one frame). Self-test, golden images (mean difference at most 0.001/255) and the 30 npm API tests pass. Step and render times did not change beyond noise (60 steps, 8 renders):
+
+   | | Before: step / render ms | After: step / render ms |
+   |---|---:|---:|
+   | Sphere, DCGrid 256 | 42.2 / 157.2 | 40.1 / 155.6 |
+   | Sphere, uniform 128 | 23.7 / 48.9 | 16.4 / 43.9 |
+   | Clouds, DCGrid 256 | 71.5 / 214.7 | 72.4 / 206.6 |
+3. **Make the raymarch kernel cheaper to compile.** Find what makes Metal take about 3 s per variant (inlined `sampleGrid` calls, light loops, weather fields), for example by compiling with features removed. Least certain, but the only option that helps the very first run.
+4. Not measured yet: cold compile time in Chrome (Chrome keeps its own persistent shader cache per site) and on D3D12 or Vulkan.

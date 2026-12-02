@@ -5,9 +5,9 @@
 @group(0) @binding(5) var<storage, read_write> hashTbl: array<u32>;
 
 fn parentIndex(b: u32) -> u32 { return links[b]; }
-fn childIndex(s: u32) -> u32 { return links[CHILD + s]; }
-fn blockFlags(b: u32) -> u32 { return links[FLAGS + b]; }
-fn blockLoads(l: u32) -> u32 { return links[LOADS + l]; }
+fn childIndex(s: u32) -> u32 { return links[params.CHILD + s]; }
+fn blockFlags(b: u32) -> u32 { return links[params.FLAGS + b]; }
+fn blockLoads(l: u32) -> u32 { return links[params.LOADS + l]; }
 
 // Returns (found, value)
 fn hashFind(key: u32, level: u32) -> vec2u {
@@ -17,7 +17,7 @@ fn hashFind(key: u32, level: u32) -> vec2u {
   let slot0 = slot;
   loop {
     let k = hashTbl[o + slot];
-    if (k == key) { return vec2u(1u, hashTbl[HT + o + slot]); }
+    if (k == key) { return vec2u(1u, hashTbl[params.HASH_VALUES + o + slot]); }
     if (k == HASH_EMPTY) { break; }
     slot = (slot + 127u) % size;
     if (slot == slot0) { break; }
@@ -55,7 +55,7 @@ fn getBlockIndexDeep(posIn: vec3i, levelIn: u32) -> Deep {
 @compute @workgroup_size(64)
 fn init_apron_indices(@builtin(global_invocation_id) gid: vec3u) {
   let blockIndex = gid.x;
-  if (blockIndex >= M) { return; }
+  if (blockIndex >= params.M) { return; }
   let base = blockIndex * AV;
   for (var i = 0u; i < AV; i++) { apron[base + i] = NOT_FOUND; }
 
@@ -96,7 +96,7 @@ fn activate_level(@builtin(global_invocation_id) gid: vec3u) {
   if (level >= 1u && level - 1u >= params.sparseLevels) {
     for (var b = 0u; b < 8u; b++) {
       let d = vec3i(i32((b / 4u) % 2u), i32((b / 2u) % 2u), i32(b % 2u));
-      links[CHILD + 8u * blockIndex + b] = getBlockIndex(2 * pos + BW * d, level - 1u);
+      links[params.CHILD + 8u * blockIndex + b] = getBlockIndex(2 * pos + BW * d, level - 1u);
     }
   }
 
@@ -136,7 +136,7 @@ fn activate_level(@builtin(global_invocation_id) gid: vec3u) {
         let cellIndex = apron[apronAt(blockIndex, i, j, k)];
         cellData[cellIndex] = 0.0;
         setVelocity(cellIndex, vec3f(0.0));
-        cellData[FLUID + cellIndex] = getCellFluidity(p.x, p.y, p.z, scale);
+        cellData[params.FLUID + cellIndex] = getCellFluidity(p.x, p.y, p.z, scale);
         if (isWeather()) {
           for (var f = 0u; f < W_FIELDS; f++) { wSet(f, cellIndex, 0.0); }
           wSet(W_T, cellIndex, defaultTemperature((f32(p.y) + .5) * f32(scale) * params.dx));
@@ -153,7 +153,7 @@ fn refresh_apron_indices(
   @builtin(local_invocation_index) apronIndex: u32
 ) {
   let blockIndex = wgLinear(wid, nwg);
-  if (blockIndex >= M) { return; }
+  if (blockIndex >= params.M) { return; }
   let bp = blockPos[blockIndex];
   if (bp.w == INACTIVE) { return; }
 
@@ -202,7 +202,7 @@ struct Cell { valid: bool, blockIndex: u32, cellIndex: u32, subblockIndex: u32, 
 fn makeCell(blockIndex: u32, lid: u32) -> Cell {
   var c: Cell;
   c.valid = false;
-  if (blockIndex >= M) { return c; }
+  if (blockIndex >= params.M) { return c; }
   let bp = blockPos[blockIndex];
   if (bp.w == INACTIVE) { return c; }
   c.valid = true;
@@ -226,7 +226,7 @@ fn useCellLevel(wid: vec3u, nwg: vec3u, lid: u32, level: u32) -> Cell {
   let local = wgLinear(wid, nwg);
   if (local >= maxBlocksLevel(level)) { return c; }
   let blockIndex = levelOffset(level) + local;
-  if (blockIndex >= M || u32(blockPos[blockIndex].w) != level) { return c; }
+  if (blockIndex >= params.M || u32(blockPos[blockIndex].w) != level) { return c; }
   return makeCell(blockIndex, lid);
 }
 
@@ -292,7 +292,7 @@ fn initSample(pos: vec3f) -> Sample {
     let wx = select(D.x, d.x, o.x == 1);
     let wy = select(D.y, d.y, o.y == 1);
     let wz = select(D.z, d.z, o.z == 1);
-    s.w[k] = cellData[FLUID + s.i[k]] * wx * wy * wz;
+    s.w[k] = cellData[params.FLUID + s.i[k]] * wx * wy * wz;
   }
   s.wAcc = 0.0;
   for (var k = 0; k < 8; k++) { s.wAcc += s.w[k]; }
@@ -328,7 +328,7 @@ fn advectDensity(pos: vec3f) -> f32 {
 fn update_fluidity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let c = useCell(wid, nwg, lid);
   if (!c.valid) { return; }
-  cellData[FLUID + c.cellIndex] = getCellFluidity(c.pos.x, c.pos.y, c.pos.z, 1 << c.level);
+  cellData[params.FLUID + c.cellIndex] = getCellFluidity(c.pos.x, c.pos.y, c.pos.z, 1 << c.level);
 }
 
 // Source volumes: density and velocity rates per second at each cell's center
@@ -341,7 +341,7 @@ fn apply_sources(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg
   let s = sourceAt(c.pos.x, c.pos.y, c.pos.z, scale);
   cellData[i] += params.dt * s.density;
   setVelocity(i, velocityAt(i) + params.dt * s.velocity);
-  for (var k = 0u; k < params.scalarCount; k++) { cellData[SCALARS + k * NC + i] += params.dt * s.scalars[k]; }
+  for (var k = 0u; k < params.scalarCount; k++) { cellData[params.SCALARS + k * params.NC + i] += params.dt * s.scalars[k]; }
 }
 
 @compute @workgroup_size(64)
@@ -354,7 +354,7 @@ fn advect_velocity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) n
     let back = (vec3f(c.pos) + .5) * scale - velocityAt(c.cellIndex) * params.dt * params.rdx;
     v = advectVelocity(back);
   }
-  let b = TEMP + 3u * c.cellIndex;
+  let b = params.TEMP + 3u * c.cellIndex;
   cellData[b] = v.x;
   cellData[b + 1u] = v.y;
   cellData[b + 2u] = v.z;
@@ -370,7 +370,7 @@ fn advect_density(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
     let back = (vec3f(c.pos) + .5) * scale - velocityAt(c.cellIndex) * params.dt * params.rdx;
     q = advectDensity(back) * params.densityDecay;
   }
-  cellData[TEMP + c.cellIndex] = q;
+  cellData[params.TEMP + c.cellIndex] = q;
 }
 
 // Buoyancy of the density and the extra scalar fields
@@ -400,7 +400,7 @@ fn advect_scalars(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   let c = useCell(wid, nwg, lid);
   if (!c.valid) { return; }
   if (childIndex(c.subblockIndex) != NOT_FOUND) {
-    for (var f = 0u; f < args.b; f++) { cellData[TEMP + f * NC + c.cellIndex] = 0.0; }
+    for (var f = 0u; f < args.b; f++) { cellData[params.TEMP + f * params.NC + c.cellIndex] = 0.0; }
     return;
   }
   let scale = f32(1 << c.level);
@@ -415,7 +415,7 @@ fn advect_scalars(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
         q += scalarBndCond(scalarAt(k, s.i[j]), k, p.x, p.y, p.z, s.scale) * s.w[j];
       }
     }
-    cellData[TEMP + f * NC + c.cellIndex] = q * params.scalarDecay[k];
+    cellData[params.TEMP + f * params.NC + c.cellIndex] = q * params.scalarDecay[k];
   }
 }
 
@@ -442,7 +442,7 @@ fn interpolateField(s: Sample, f: u32, fromTemp: bool) -> f32 {
   var q = 0.0;
   for (var k = 0u; k < 8u; k++) {
     let p = s.x0.xyz + cornerOffset(k);
-    let v = select(fieldAt(f, s.i[k]), cellData[TEMP + s.i[k]], fromTemp);
+    let v = select(fieldAt(f, s.i[k]), cellData[params.TEMP + s.i[k]], fromTemp);
     q += fieldBndCond(v, f, p.x, p.y, p.z, s.scale) * s.w[k];
   }
   return q;
@@ -458,7 +458,7 @@ fn maccormack_forward(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups
     let s = initSample(cellCenter(c) - velocityAt(c.cellIndex) * params.dt * params.rdx);
     if (s.wAcc >= 1e-6) { q = interpolateField(s, args.a, false); }
   }
-  cellData[TEMP + c.cellIndex] = q;
+  cellData[params.TEMP + c.cellIndex] = q;
 }
 
 // args.a: field. The error estimate is half the difference between the field and the forward result
@@ -471,7 +471,7 @@ fn maccormack_correct(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups
   if (childIndex(c.subblockIndex) == NOT_FOUND) {
     let f = args.a;
     let travel = velocityAt(c.cellIndex) * params.dt * params.rdx;
-    let forward = cellData[TEMP + c.cellIndex];
+    let forward = cellData[params.TEMP + c.cellIndex];
     q = forward;
     let back = initSample(cellCenter(c) - travel);
     let ahead = initSample(cellCenter(c) + travel);
@@ -491,11 +491,11 @@ fn maccormack_correct(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups
     }
     q *= fieldDecay(f);
   }
-  cellData[TEMP + NC + c.cellIndex] = q;
+  cellData[params.TEMP + params.NC + c.cellIndex] = q;
 }
 
 fn tempVelocity(i: u32) -> vec3f {
-  let b = TEMP + 3u * i;
+  let b = params.TEMP + 3u * i;
   return vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);
 }
 
@@ -534,9 +534,9 @@ fn maccormack_velocity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroup
 fn calc_divergence(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let c = useCell(wid, nwg, lid);
   if (!c.valid) { return; }
-  cellData[PRES + c.cellIndex] = 0.0;
-  cellData[TPRES + c.cellIndex] = 0.0;
-  cellData[DIV + c.cellIndex] = 0.0;
+  cellData[params.PRES + c.cellIndex] = 0.0;
+  cellData[params.TPRES + c.cellIndex] = 0.0;
+  cellData[params.DIV + c.cellIndex] = 0.0;
   if (childIndex(c.subblockIndex) != NOT_FOUND) { return; }
 
   let scale = 1 << c.level;
@@ -570,7 +570,7 @@ fn calc_divergence(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) n
   let fb = fluidityAt(ib);
   let ff = fluidityAt(jf);
   let alpha = .5 * params.rdx / f32(scale);
-  cellData[DIV + c.cellIndex] = alpha * (
+  cellData[params.DIV + c.cellIndex] = alpha * (
     fr * vr.x + solidFlux(fr, o.x + 1, o.y, o.z, scale).x - fl * vl.x - solidFlux(fl, o.x - 1, o.y, o.z, scale).x +
     fu * vu.y + solidFlux(fu, o.x, o.y + 1, o.z, scale).y - fd * vd.y - solidFlux(fd, o.x, o.y - 1, o.z, scale).y +
     ff * vf.z + solidFlux(ff, o.x, o.y, o.z + 1, scale).z - fb * vb.z - solidFlux(fb, o.x, o.y, o.z - 1, scale).z);
@@ -583,7 +583,7 @@ fn apply_pressure(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   if (childIndex(c.subblockIndex) != NOT_FOUND) { return; }
 
   let alpha = .5 * params.rdx / f32(1 << c.level);
-  let p = cellData[PRES + c.cellIndex];
+  let p = cellData[params.PRES + c.cellIndex];
   let il = neighbor(c, -AA);
   let ir = neighbor(c, AA);
   let id = neighbor(c, -AW);
@@ -591,9 +591,9 @@ fn apply_pressure(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   let ib = neighbor(c, -1);
   let jf = neighbor(c, 1);
   var v = velocityAt(c.cellIndex);
-  v.x -= alpha * (fluidityAt(ir) * (cellData[PRES + ir] - p) + fluidityAt(il) * (p - cellData[PRES + il]));
-  v.y -= alpha * (fluidityAt(iu) * (cellData[PRES + iu] - p) + fluidityAt(id) * (p - cellData[PRES + id]));
-  v.z -= alpha * (fluidityAt(jf) * (cellData[PRES + jf] - p) + fluidityAt(ib) * (p - cellData[PRES + ib]));
+  v.x -= alpha * (fluidityAt(ir) * (cellData[params.PRES + ir] - p) + fluidityAt(il) * (p - cellData[params.PRES + il]));
+  v.y -= alpha * (fluidityAt(iu) * (cellData[params.PRES + iu] - p) + fluidityAt(id) * (p - cellData[params.PRES + id]));
+  v.z -= alpha * (fluidityAt(jf) * (cellData[params.PRES + jf] - p) + fluidityAt(ib) * (p - cellData[params.PRES + ib]));
   setVelocity(c.cellIndex, v);
 }
 
@@ -605,14 +605,14 @@ fn jacobi(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u
   let level = args.a;
   let c = useCellLevel(wid, nwg, lid, level);
   if (!c.valid) { return; }
-  let src = select(PRES, TPRES, args.b == 1u);
-  let dst = select(TPRES, PRES, args.b == 1u);
+  let src = select(params.PRES, params.TPRES, args.b == 1u);
+  let dst = select(params.TPRES, params.PRES, args.b == 1u);
   let blockScale = f32(1 << level);
   let alpha = blockScale * blockScale * params.dx * params.dx;
   let sum = cellData[src + neighbor(c, -AA)] + cellData[src + neighbor(c, AA)] +
     cellData[src + neighbor(c, -AW)] + cellData[src + neighbor(c, AW)] +
     cellData[src + neighbor(c, -1)] + cellData[src + neighbor(c, 1)];
-  cellData[dst + c.cellIndex] = (sum - alpha * cellData[DIV + c.cellIndex]) / 6.0;
+  cellData[dst + c.cellIndex] = (sum - alpha * cellData[params.DIV + c.cellIndex]) / 6.0;
 }
 
 struct ParentStencil { i: array<u32, 8>, valid: bool }
@@ -655,7 +655,7 @@ fn prolongate(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: v
   if (!c.valid) { return; }
   let s = parentStencil(c);
   if (!s.valid) { return; }
-  cellData[PRES + c.cellIndex] = prolongScalar(s, PRES);
+  cellData[params.PRES + c.cellIndex] = prolongScalar(s, params.PRES);
 }
 
 // args.a = level, args.b = 0: velocity, 1: scalar field at offset args.c, 2: vector field at offset
@@ -723,14 +723,14 @@ fn calc_vorticity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   let vb = fluidityAt(ib) * velocityAt(ib);
   let vf = fluidityAt(jf) * velocityAt(jf);
   let w = alpha * vec3f((vu.z - vd.z) - (vf.y - vb.y), (vf.x - vb.x) - (vr.z - vl.z), (vr.y - vl.y) - (vu.x - vd.x));
-  let b = TEMP + 3u * c.cellIndex;
+  let b = params.TEMP + 3u * c.cellIndex;
   cellData[b] = w.x;
   cellData[b + 1u] = w.y;
   cellData[b + 2u] = w.z;
 }
 
 fn vorticityLength(i: u32) -> f32 {
-  let b = TEMP + 3u * i;
+  let b = params.TEMP + 3u * i;
   return length(vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]));
 }
 
@@ -744,7 +744,7 @@ fn apply_vorticity(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) n
     vorticityLength(neighbor(c, AW)) - vorticityLength(neighbor(c, -AW)),
     vorticityLength(neighbor(c, 1)) - vorticityLength(neighbor(c, -1)));
   grad /= length(grad) + 1e-6;
-  let b = TEMP + 3u * c.cellIndex;
+  let b = params.TEMP + 3u * c.cellIndex;
   let w = vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);
   setVelocity(c.cellIndex, velocityAt(c.cellIndex) + cross(grad, w) * params.vortConfinement * params.dt);
 }
@@ -763,7 +763,7 @@ fn cellScore(criterion: u32, cellIndex: u32) -> f32 {
     }
     return cellData[cellIndex] / params.densityScale;
   }
-  let b = TEMP + 3u * cellIndex;
+  let b = params.TEMP + 3u * cellIndex;
   return length(vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]));
 }
 
@@ -793,7 +793,7 @@ fn criterionScore(criterion: u32, subblockIndex: u32, bp: vec4i) -> f32 {
 fn calc_subblock_scores(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let subblockIndex = wgLinear(wid, nwg) * 64u + lid;
   let blockIndex = subblockIndex / 8u;
-  if (blockIndex >= M) { return; }
+  if (blockIndex >= params.M) { return; }
   let bp = blockPos[blockIndex];
   if (bp.w == INACTIVE || childIndex(subblockIndex) != NOT_FOUND || levelBlocked(u32(bp.w))) {
     scores[subblockIndex] = -FLT_MAX;
@@ -823,8 +823,8 @@ fn calc_subblock_scores(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgrou
 @compute @workgroup_size(64)
 fn accumulate_subblock_scores(@builtin(global_invocation_id) gid: vec3u) {
   let blockIndex = gid.x;
-  if (blockIndex >= M) { return; }
-  scores[BLOCK_SCORES + blockIndex] = -FLT_MAX;
+  if (blockIndex >= params.M) { return; }
+  scores[params.BLOCK_SCORES + blockIndex] = -FLT_MAX;
   let bp = blockPos[blockIndex];
   if (bp.w == INACTIVE || levelBlocked(u32(bp.w))) { return; }
   // Blocks with refined subblocks (negative scores) cannot move
@@ -834,7 +834,7 @@ fn accumulate_subblock_scores(@builtin(global_invocation_id) gid: vec3u) {
     if (s < 0.0) { return; }
     sum += s;
   }
-  scores[BLOCK_SCORES + blockIndex] = .125 * sum;
+  scores[params.BLOCK_SCORES + blockIndex] = .125 * sum;
 }
 
 // args.a = level, args.b = number of touched blocks. One workgroup per touched block.
@@ -842,8 +842,8 @@ fn accumulate_subblock_scores(@builtin(global_invocation_id) gid: vec3u) {
 fn propagate_values(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let t = wgLinear(wid, nwg);
   if (t >= args.b) { return; }
-  let blockIndex = work[TOUCHED + t];
-  if (blockIndex >= M || u32(blockPos[blockIndex].w) != args.a) { return; }
+  let blockIndex = work[params.TOUCHED + t];
+  if (blockIndex >= params.M || u32(blockPos[blockIndex].w) != args.a) { return; }
   let c = makeCell(blockIndex, lid);
   if (!c.valid) { return; }
   let s = parentStencil(c);
@@ -854,30 +854,27 @@ fn propagate_values(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) 
   var w = array<f32, 8>(27.0, 9.0, 9.0, 9.0, 3.0, 3.0, 3.0, 1.0);
   for (var k = 0u; k < 8u; k++) { v += w[k] * velocityAt(s.i[k]); }
   setVelocity(c.cellIndex, v / 64.0);
-  cellData[FLUID + c.cellIndex] = getCellFluidity(c.pos.x, c.pos.y, c.pos.z, 1 << c.level);
+  cellData[params.FLUID + c.cellIndex] = getCellFluidity(c.pos.x, c.pos.y, c.pos.z, 1 << c.level);
   if (isWeather()) {
-    for (var f = 0u; f < W_FIELDS; f++) { wSet(f, c.cellIndex, prolongScalar(s, W0 + f * NC)); }
+    for (var f = 0u; f < W_FIELDS; f++) { wSet(f, c.cellIndex, prolongScalar(s, params.W0 + f * params.NC)); }
   }
   for (var k = 0u; k < params.scalarCount; k++) {
-    cellData[SCALARS + k * NC + c.cellIndex] = prolongScalar(s, SCALARS + k * NC);
+    cellData[params.SCALARS + k * params.NC + c.cellIndex] = prolongScalar(s, params.SCALARS + k * params.NC);
   }
 }
 
 @compute @workgroup_size(64)
 fn fill_hash(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let i = wgLinear(wid, nwg) * 64u + lid;
-  if (i < 2u * HT) { hashTbl[i] = HASH_EMPTY; }
+  if (i < 2u * params.HASH_VALUES) { hashTbl[i] = HASH_EMPTY; }
 }
 
 // ---------------------------------------------------------------- empty-space skipping
 //
 // Per block, an upper bound on the extinction any sample resolving to that block, or to a block
 // below it in the hierarchy, can see. Stored in the temporary cell data, which is free between
-// steps: EXT_OWN holds the bound over a block's own cells, EXT_MAX the bound over its own cells,
-// its apron and all its descendants.
-
-const EXT_OWN: u32 = TEMP;
-const EXT_MAX: u32 = TEMP + M;
+// steps: from params.TEMP, the bound over a block's own cells; from params.TEMP + params.M, the
+// bound over its own cells, its apron and all its descendants.
 
 // Extinction bound of one cell, matching what sampleGrid and shading turn into density
 fn cellExtinction(i: u32) -> f32 {
@@ -896,29 +893,29 @@ var<workgroup> extinctionScratch: array<f32, 64>;
 fn block_extinction(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let blockIndex = wgLinear(wid, nwg);
   var e = 0.0;
-  if (blockIndex < M && blockPos[blockIndex].w != INACTIVE) { e = cellExtinction(blockIndex * BV + lid); }
+  if (blockIndex < params.M && blockPos[blockIndex].w != INACTIVE) { e = cellExtinction(blockIndex * BV + lid); }
   extinctionScratch[lid] = e;
   workgroupBarrier();
   for (var s = 32u; s > 0u; s >>= 1u) {
     if (lid < s) { extinctionScratch[lid] = max(extinctionScratch[lid], extinctionScratch[lid + s]); }
     workgroupBarrier();
   }
-  if (lid == 0u && blockIndex < M) { cellData[EXT_OWN + blockIndex] = extinctionScratch[0]; }
+  if (lid == 0u && blockIndex < params.M) { cellData[params.TEMP + blockIndex] = extinctionScratch[0]; }
 }
 
 // One thread per block: include the blocks the apron reads from (trilinear support)
 @compute @workgroup_size(64)
 fn block_extinction_apron(@builtin(global_invocation_id) gid: vec3u) {
   let blockIndex = gid.x;
-  if (blockIndex >= M) { return; }
-  var e = cellData[EXT_OWN + blockIndex];
+  if (blockIndex >= params.M) { return; }
+  var e = cellData[params.TEMP + blockIndex];
   if (blockPos[blockIndex].w != INACTIVE) {
     for (var i = 0u; i < AV; i++) {
       let c = apron[blockIndex * AV + i];
-      if (c != NOT_FOUND) { e = max(e, cellData[EXT_OWN + c / BV]); }
+      if (c != NOT_FOUND) { e = max(e, cellData[params.TEMP + c / BV]); }
     }
   }
-  cellData[EXT_MAX + blockIndex] = e;
+  cellData[(params.TEMP + params.M) + blockIndex] = e;
 }
 
 // args.a = level >= 1: fold the (final) bounds of the children at level - 1 into their parents
@@ -928,12 +925,12 @@ fn block_extinction_up(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= maxBlocksLevel(level)) { return; }
   let blockIndex = levelOffset(level) + gid.x;
   if (u32(blockPos[blockIndex].w) != level) { return; }
-  var e = cellData[EXT_MAX + blockIndex];
+  var e = cellData[(params.TEMP + params.M) + blockIndex];
   for (var s = 0u; s < 8u; s++) {
     let child = childIndex(8u * blockIndex + s);
-    if (child != NOT_FOUND) { e = max(e, cellData[EXT_MAX + child]); }
+    if (child != NOT_FOUND) { e = max(e, cellData[(params.TEMP + params.M) + child]); }
   }
-  cellData[EXT_MAX + blockIndex] = e;
+  cellData[(params.TEMP + params.M) + blockIndex] = e;
 }
 
 fn blockBox(blockIndex: u32) -> EmptyBox {
@@ -946,7 +943,7 @@ fn blockBox(blockIndex: u32) -> EmptyBox {
 // The finest block at pos, or, if it is empty, its largest empty ancestor
 fn emptySpace(pos: vec3f) -> EmptyBox {
   var b = getBlockIndexDeep(clampPos(vec3i(floor(pos))), 0u).index;
-  if (cellData[EXT_MAX + b] > EMPTY_EPS) {
+  if (cellData[(params.TEMP + params.M) + b] > EMPTY_EPS) {
     var box = blockBox(b);
     box.empty = false;
     return box;
@@ -955,7 +952,7 @@ fn emptySpace(pos: vec3f) -> EmptyBox {
     let parentSubblock = parentIndex(b);
     if (parentSubblock == NOT_FOUND) { break; }
     let parent = parentSubblock / 8u;
-    if (cellData[EXT_MAX + parent] > EMPTY_EPS) { break; }
+    if (cellData[(params.TEMP + params.M) + parent] > EMPTY_EPS) { break; }
     b = parent;
   }
   return blockBox(b);

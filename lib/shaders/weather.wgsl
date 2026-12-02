@@ -158,7 +158,7 @@ fn advect_quantities(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups)
   let first = args.a;
   let count = args.b;
   if (childIndex(c.subblockIndex) != NOT_FOUND) {
-    for (var f = 0u; f < count; f++) { cellData[TEMP + f * NC + c.cellIndex] = 0.0; }
+    for (var f = 0u; f < count; f++) { cellData[params.TEMP + f * params.NC + c.cellIndex] = 0.0; }
     return;
   }
   let scale = f32(1 << c.level);
@@ -174,7 +174,7 @@ fn advect_quantities(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups)
         q += quantityBndCond(wGet(field, s.i[k]), field, s.x0.xyz + cornerOffset(k), s.scale) * s.w[k];
       }
     }
-    cellData[TEMP + f * NC + c.cellIndex] = q;
+    cellData[params.TEMP + f * params.NC + c.cellIndex] = q;
   }
 }
 
@@ -188,14 +188,14 @@ fn calc_precipitation_transport(@builtin(workgroup_id) wid: vec3u, @builtin(num_
   let rain = wGet(W_RAIN, c.cellIndex);
   var delta = -rain;
   if (c.pos.y * scale < params.gy - 1) { delta = wGet(W_RAIN, neighbor(c, AW)) - rain; }
-  cellData[TEMP + c.cellIndex] = delta * alpha;
+  cellData[params.TEMP + c.cellIndex] = delta * alpha;
 }
 
 @compute @workgroup_size(64)
 fn apply_precipitation_transport(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let c = useCell(wid, nwg, lid);
   if (!c.valid) { return; }
-  wSet(W_RAIN, c.cellIndex, wGet(W_RAIN, c.cellIndex) + cellData[TEMP + c.cellIndex]);
+  wSet(W_RAIN, c.cellIndex, wGet(W_RAIN, c.cellIndex) + cellData[params.TEMP + c.cellIndex]);
 }
 
 // applyStateTransitions (warm, ice-only and Bergeron zones, rain autoconversion and accretion)

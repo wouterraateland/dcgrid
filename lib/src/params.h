@@ -6,6 +6,8 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
+#include <utility>
 #include <vector>
 
 using Vec3 = std::array<float, 3>;
@@ -17,6 +19,8 @@ struct GridTables {
   uint32_t maxNumBlocks = 0, levels = 0, sparseLevels = 0;
   std::array<uint32_t, MAX_LEVELS> levelOffsets{}, maxNumBlocksLevel{}, fullBlocksLevel{}, hashTableSize{},
       hashTableOffset{};
+  /** Values of the upper-case Params fields (sizes and buffer offsets) this grid uses; the others stay zero. */
+  std::vector<std::pair<std::string, uint32_t>> constants;
 };
 
 /** Camera, render settings and target size (render module). */

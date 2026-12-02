@@ -132,6 +132,15 @@ AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
   L_.emplace(nlohmann::json::parse(embeddedFile("dcgrid_layout.json")),
              std::unordered_map<std::string, uint64_t>{{"M", M}, {"NC", M * BV}, {"SNC", desc.scalarCount * M * BV}},
              weather_);
+  // Sizes and offsets reach the shaders through Params, so the shader text does not depend on them
+  auto constant = [&](const std::string& name, uint64_t value) {
+    if (value > UINT32_MAX) throw std::invalid_argument("The grid is too large: " + name + " exceeds 32 bits");
+    tables_.constants.emplace_back(name, uint32_t(value));
+  };
+  constant("M", M);
+  constant("NC", M * BV);
+  constant("MIP2", mip2_);
+  for (const auto& r : L_->regions()) constant(r.name, r.offset);
   auto storage = [&](const char* buffer) { return storageBuffer(ctx, 4 * L_->words(buffer), buffer); };
   cellData_ = storage("cellData");
   surface_ = storageBuffer(ctx, 4 * (weather_ ? uint64_t(S_FIELDS) * mip2_ : 4), "surface");
@@ -146,17 +155,14 @@ AdaptiveGrid::AdaptiveGrid(const GpuContext& ctx, const DCGridDesc& desc)
 }
 
 std::string AdaptiveGrid::gridSource() const {
-  return "const M: u32 = " + std::to_string(M_) + "u;\nconst MIP2: u32 = " + std::to_string(mip2_) + "u;\n" +
-         L_->wgsl() + embeddedFile("common.wgsl") + "\n" + embeddedFile("dcgrid_common.wgsl") + "\n" +
+  return embeddedFile("common.wgsl") + "\n" + embeddedFile("dcgrid_common.wgsl") + "\n" +
          embeddedFile("dcgrid.wgsl") + "\n" + embeddedFile("weather.wgsl") + "\n" + userSource();
 }
 
 void AdaptiveGrid::build() {
   auto layout = [this](const std::string&) -> WGPUPipelineLayout { return computeLayout_; };
   builds_.push_back(createComputePipelines(ctx_, gridSource(), "dcgrid", layout));
-  const std::string prefix = "const M: u32 = " + std::to_string(M_) + "u;\nconst MIP2: u32 = " + std::to_string(mip2_) +
-                             "u;\n" + L_->wgsl() + embeddedFile("common.wgsl") + "\n" +
-                             embeddedFile("dcgrid_common.wgsl") + "\n";
+  const std::string prefix = embeddedFile("common.wgsl") + "\n" + embeddedFile("dcgrid_common.wgsl") + "\n";
   builds_.push_back(createComputePipelines(ctx_, prefix + embeddedFile("dcgrid_atomic.wgsl"), "dcgrid_atomic", layout));
 }
 

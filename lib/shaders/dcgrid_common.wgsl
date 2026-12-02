@@ -1,4 +1,4 @@
-// Port of dcgrid.h / dcgrid_utils.cuh. Constant M (max blocks) is injected.
+// Port of dcgrid.h / dcgrid_utils.cuh. Sizes are in params (M: max blocks, NC: M × BV cells).
 // All indices are u32 (size_t in CUDA); NOT_FOUND replaces SIZE_MAX.
 
 const BW: i32 = 4;
@@ -13,12 +13,10 @@ const INACTIVE: i32 = 255;
 const BLOCK_MOVED: u32 = 1u;
 const BLOCK_REFINED: u32 = 2u;
 
-const NC: u32 = M * BV;
-// Offsets into the storage buffers (DENSITY, VEL, FLUID, TEMP, DIV, PRES, TPRES, W0, CHILD, FLAGS,
-// HASH_VALUES, FREE, BLOCK_SCORES, DEST, TOUCHED, ...) are injected by the host from
-// dcgrid_layout.json, which also sizes the buffers.
-// Hash table size per level array: keys [0, HT), values [HT, 2HT)
-const HT: u32 = HASH_VALUES;
+// Offsets into the storage buffers (params.VEL, FLUID, TEMP, DIV, PRES, TPRES, W0, CHILD, FLAGS,
+// HASH_VALUES, FREE, BLOCK_SCORES, DEST, TOUCHED, ...) come from dcgrid_layout.json, which also sizes
+// the buffers. They are uniforms, not constants, so the shader text is the same for every size.
+// Hash tables of all levels: keys [0, HASH_VALUES), values [HASH_VALUES, 2 HASH_VALUES)
 
 @group(0) @binding(1) var<storage, read_write> cellData: array<f32>;
 @group(0) @binding(2) var<storage, read_write> apron: array<u32>;
@@ -35,14 +33,14 @@ fn hashSize(l: u32) -> u32 { return params.hashTableSize[l / 4u][l % 4u]; }
 fn hashOffset(l: u32) -> u32 { return params.hashTableOffset[l / 4u][l % 4u]; }
 
 fn densityAt(i: u32) -> f32 { return cellData[i]; }
-fn fluidityAt(i: u32) -> f32 { return cellData[FLUID + i]; }
-fn scalarAt(k: u32, i: u32) -> f32 { return cellData[SCALARS + k * NC + i]; }
+fn fluidityAt(i: u32) -> f32 { return cellData[params.FLUID + i]; }
+fn scalarAt(k: u32, i: u32) -> f32 { return cellData[params.SCALARS + k * params.NC + i]; }
 fn velocityAt(i: u32) -> vec3f {
-  let b = VEL + 3u * i;
+  let b = params.VEL + 3u * i;
   return vec3f(cellData[b], cellData[b + 1u], cellData[b + 2u]);
 }
 fn setVelocity(i: u32, v: vec3f) {
-  let b = VEL + 3u * i;
+  let b = params.VEL + 3u * i;
   cellData[b] = v.x;
   cellData[b + 1u] = v.y;
   cellData[b + 2u] = v.z;
@@ -91,7 +89,7 @@ fn spread(v: i32, offset: u32) -> u32 {
 fn localCellIndex(p: vec3i) -> u32 { return spread(p.x, 2u) + spread(p.y, 1u) + spread(p.z, 0u); }
 
 // ---------------------------------------------------------------- weather scenes
-// Constant MIP2 (cells in a gx × gz mip pyramid) is injected.
+// params.MIP2: cells in a gx × gz mip pyramid.
 
 // Weather cell fields, W_FIELDS arrays of NC floats from W0 (see dcgrid_layout.json)
 const W_T: u32 = 0u; // potential temperature [K]
@@ -102,8 +100,8 @@ const W_ASH: u32 = 4u;
 const W_RAIN: u32 = 5u;
 const W_FIELDS: u32 = 6u;
 
-fn wGet(f: u32, i: u32) -> f32 { return cellData[W0 + f * NC + i]; }
-fn wSet(f: u32, i: u32, v: f32) { cellData[W0 + f * NC + i] = v; }
+fn wGet(f: u32, i: u32) -> f32 { return cellData[params.W0 + f * params.NC + i]; }
+fn wSet(f: u32, i: u32, v: f32) { cellData[params.W0 + f * params.NC + i] = v; }
 
 // Surface (2D) fields, each a gx × gz mip pyramid
 const S_HEIGHT: u32 = 0u; // terrain height [m] (mipmapped)
@@ -139,8 +137,8 @@ fn mip2Idx(x: i32, z: i32, scale: i32) -> u32 {
   return offset + u32(zc * w + xc);
 }
 
-fn sGet(f: u32, i: u32) -> f32 { return surface[f * MIP2 + i]; }
-fn sSet(f: u32, i: u32, v: f32) { surface[f * MIP2 + i] = v; }
+fn sGet(f: u32, i: u32) -> f32 { return surface[f * params.MIP2 + i]; }
+fn sSet(f: u32, i: u32, v: f32) { surface[f * params.MIP2 + i] = v; }
 
 fn idx2(x: i32, z: i32) -> u32 { return u32(z * params.gx + x); }
 

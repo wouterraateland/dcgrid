@@ -32,16 +32,16 @@ fn insertBlock(position: vec3i, level: u32) -> u32 {
   loop {
     let prev = claimKey(o + slot, key);
     if (prev == key) {
-      return atomicLoad(&hashTbl[HT + o + slot]);
+      return atomicLoad(&hashTbl[params.HASH_VALUES + o + slot]);
     }
     if (prev == HASH_EMPTY) {
-      let allocated = atomicAdd(&links[LOADS + level], 1u);
+      let allocated = atomicAdd(&links[params.LOADS + level], 1u);
       if (allocated >= maxBlocksLevel(level)) {
-        atomicSub(&links[LOADS + level], 1u);
+        atomicSub(&links[params.LOADS + level], 1u);
         return NOT_FOUND;
       }
-      let blockIndex = atomicLoad(&links[FREE + levelOffset(level) + allocated]);
-      atomicStore(&hashTbl[HT + o + slot], blockIndex);
+      let blockIndex = atomicLoad(&links[params.FREE + levelOffset(level) + allocated]);
+      atomicStore(&hashTbl[params.HASH_VALUES + o + slot], blockIndex);
       blockPos[blockIndex] = vec4i(position, i32(level));
       return blockIndex;
     }
@@ -56,10 +56,10 @@ fn insertBlock(position: vec3i, level: u32) -> u32 {
 fn refine_subblocks(@builtin(global_invocation_id) gid: vec3u) {
   let rank = gid.x;
   if (rank >= args.a) { return; }
-  let touched = TOUCHED + args.b + rank;
+  let touched = params.TOUCHED + args.b + rank;
   work[touched] = NOT_FOUND;
 
-  let subblockIndex = work[DEST + rank];
+  let subblockIndex = work[params.DEST + rank];
   if (subblockIndex == NOT_FOUND) { return; }
 
   let parentBlockIndex = subblockIndex / 8u;
@@ -71,9 +71,9 @@ fn refine_subblocks(@builtin(global_invocation_id) gid: vec3u) {
   if (childBlockIndex == NOT_FOUND) { return; }
 
   atomicStore(&links[childBlockIndex], subblockIndex);
-  atomicStore(&links[CHILD + subblockIndex], childBlockIndex);
-  atomicOr(&links[FLAGS + parentBlockIndex], BLOCK_REFINED);
-  atomicOr(&links[FLAGS + childBlockIndex], BLOCK_MOVED);
+  atomicStore(&links[params.CHILD + subblockIndex], childBlockIndex);
+  atomicOr(&links[params.FLAGS + parentBlockIndex], BLOCK_REFINED);
+  atomicOr(&links[params.FLAGS + childBlockIndex], BLOCK_MOVED);
 
   work[touched] = childBlockIndex;
 }
@@ -81,7 +81,7 @@ fn refine_subblocks(@builtin(global_invocation_id) gid: vec3u) {
 @compute @workgroup_size(64)
 fn refill_hash_table(@builtin(global_invocation_id) gid: vec3u) {
   let blockIndex = gid.x;
-  if (blockIndex >= M) { return; }
+  if (blockIndex >= params.M) { return; }
   let bp = blockPos[blockIndex];
   if (bp.w == INACTIVE) { return; }
 
@@ -94,7 +94,7 @@ fn refill_hash_table(@builtin(global_invocation_id) gid: vec3u) {
   loop {
     let prev = claimKey(o + slot, key);
     if (prev == HASH_EMPTY || prev == key) {
-      atomicStore(&hashTbl[HT + o + slot], blockIndex);
+      atomicStore(&hashTbl[params.HASH_VALUES + o + slot], blockIndex);
       return;
     }
     slot = (slot + 127u) % size;
@@ -111,11 +111,11 @@ fn move_blocks(@builtin(global_invocation_id) gid: vec3u) {
 
   // Activate previous parent subblock
   let prevParentSubblockIndex = atomicLoad(&links[blockIndex]);
-  atomicStore(&links[CHILD + prevParentSubblockIndex], NOT_FOUND);
+  atomicStore(&links[params.CHILD + prevParentSubblockIndex], NOT_FOUND);
 
   // Move block
-  let nextParentSubblockIndex = work[DEST + i];
-  atomicStore(&links[CHILD + nextParentSubblockIndex], blockIndex);
+  let nextParentSubblockIndex = work[params.DEST + i];
+  atomicStore(&links[params.CHILD + nextParentSubblockIndex], blockIndex);
   atomicStore(&links[blockIndex], nextParentSubblockIndex);
 
   let nextParentBlockIndex = nextParentSubblockIndex / 8u;
@@ -125,6 +125,6 @@ fn move_blocks(@builtin(global_invocation_id) gid: vec3u) {
     i32(nextParentSubblockIndex % 2u));
   let level = blockPos[blockIndex].w;
   blockPos[blockIndex] = vec4i(2 * blockPos[nextParentBlockIndex].xyz + BW * d, level);
-  atomicOr(&links[FLAGS + blockIndex], BLOCK_MOVED);
-  atomicOr(&links[FLAGS + nextParentBlockIndex], BLOCK_REFINED);
+  atomicOr(&links[params.FLAGS + blockIndex], BLOCK_MOVED);
+  atomicOr(&links[params.FLAGS + nextParentBlockIndex], BLOCK_REFINED);
 }

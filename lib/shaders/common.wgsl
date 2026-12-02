@@ -118,6 +118,19 @@ struct Params {
   sourceField: vec4u,
   // Values the user's hooks read (userParam)
   user: array<vec4f, 4>,
+  // Grid sizes, in params rather than constants so that the shader text, and with it the compiled
+  // shaders a driver caches, does not depend on the size or block budget. Upper-case fields are set
+  // by the grid that uses them and are zero otherwise. DCGrid: max blocks, M × BV cells, cells of
+  // the weather surface's mip pyramid, and the offset of every region of dcgrid_layout.json (words)
+  M: u32, NC: u32, MIP2: u32,
+  DENSITY: u32, VEL: u32, FLUID: u32, TEMP: u32, DIV: u32, PRES: u32, TPRES: u32, W0: u32, SCALARS: u32,
+  APRON: u32, BLOCK_POS: u32,
+  PARENT: u32, CHILD: u32, FLAGS: u32, LOADS: u32, FREE: u32,
+  HASH_KEYS: u32, HASH_VALUES: u32,
+  SUBBLOCK_SCORES: u32, BLOCK_SCORES: u32,
+  MOVE: u32, DEST: u32, TOUCHED: u32,
+  // Uniform grid: cells, and cells including the mipmaps
+  N: u32, MIP: u32,
 }
 
 // Scene input (@group(2)): solid signed distances in meters (negative inside), source rates per

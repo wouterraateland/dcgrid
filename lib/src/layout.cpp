@@ -193,9 +193,3 @@ const BufferLayout::Region& BufferLayout::region(const std::string& name) const 
     if (r.name == name) return r;
   throw std::runtime_error("Unknown region " + name);
 }
-
-std::string BufferLayout::wgsl() const {
-  std::string out;
-  for (const auto& r : regions_) out += "const " + r.name + ": u32 = " + std::to_string(r.offset) + "u;\n";
-  return out;
-}

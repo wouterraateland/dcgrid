@@ -14,7 +14,7 @@ fn set_fields(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: v
 @compute @workgroup_size(64)
 fn add_field_scores(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nwg: vec3u, @builtin(local_invocation_index) lid: u32) {
   let subblockIndex = wgLinear(wid, nwg) * 64u + lid;
-  if (subblockIndex >= 8u * M || scores[subblockIndex] == -FLT_MAX) { return; }
+  if (subblockIndex >= 8u * params.M || scores[subblockIndex] == -FLT_MAX) { return; }
   let bp = blockPos[subblockIndex / 8u];
   let scale = 1 << u32(bp.w);
   var score = 0.0;

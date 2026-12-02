@@ -27,6 +27,7 @@ Decisions made while building it:
 | Renderer | A separate module (`dcgrid/render.h`) whose pipelines compile on first use; the core only compiles simulation kernels |
 | JS binding | A C shim that takes JSON for descriptions and settings, so the TypeScript wrapper never mirrors struct layouts |
 | CUDA | Ready at creation, synchronous adaptation as in the original; volumes as CUDA textures, inflow maps in device memory |
+| Grid sizes in shaders | Uniforms (upper-case `Params` fields), not constants written into the WGSL: each size or block budget made new shader text, which Metal compiled from scratch in about 9 s on M1. Same step and render times |
 
 ## Architecture
 

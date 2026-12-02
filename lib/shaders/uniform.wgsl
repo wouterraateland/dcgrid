@@ -1,4 +1,4 @@
-// Port of uniformgrid/*.cu. Constants N (cells) and MIP (cells incl. mipmaps) are injected.
+// Port of uniformgrid/*.cu. Sizes are in params: N (cells) and MIP (cells incl. mipmaps).
 
 @group(0) @binding(1) var<storage, read_write> density: array<f32>;
 @group(0) @binding(2) var<storage, read_write> velocity: array<f32>;
@@ -11,7 +11,7 @@
 
 fn densityAt(i: u32) -> f32 { return density[i]; }
 fn fluidityAt(i: u32) -> f32 { return fluidity[i]; }
-fn scalarAt(k: u32, i: u32) -> f32 { return scalars[k * N + i]; }
+fn scalarAt(k: u32, i: u32) -> f32 { return scalars[k * params.N + i]; }
 fn velocityAt(i: u32) -> vec3f { return vec3f(velocity[3u * i], velocity[3u * i + 1u], velocity[3u * i + 2u]); }
 
 fn idx3(x: i32, y: i32, z: i32) -> u32 { return u32((z * params.gy + y) * params.gx + x); }
@@ -114,7 +114,7 @@ fn apply_sources(@builtin(global_invocation_id) g: vec3u) {
   let i = idx3(p.x, p.y, p.z);
   let s = sourceAt(p.x, p.y, p.z, 1);
   density[i] += params.dt * s.density;
-  for (var k = 0u; k < params.scalarCount; k++) { scalars[k * N + i] += params.dt * s.scalars[k]; }
+  for (var k = 0u; k < params.scalarCount; k++) { scalars[k * params.N + i] += params.dt * s.scalars[k]; }
   let v = params.dt * s.velocity;
   velocity[3u * i] += v.x;
   velocity[3u * i + 1u] += v.y;
@@ -178,10 +178,10 @@ fn advect_scalars(@builtin(global_invocation_id) g: vec3u) {
     if (s.wAcc >= 1e-6) {
       for (var j = 0u; j < 8u; j++) {
         let o = cornerOffset(j);
-        q += scalarBndCond(scalars[k * N + s.i[j]], k, s.x0 + o.x, s.y0 + o.y, s.z0 + o.z, 1) * s.w[j];
+        q += scalarBndCond(scalars[k * params.N + s.i[j]], k, s.x0 + o.x, s.y0 + o.y, s.z0 + o.z, 1) * s.w[j];
       }
     }
-    temp[f * N + idx] = q * params.scalarDecay[k];
+    temp[f * params.N + idx] = q * params.scalarDecay[k];
   }
 }
 
@@ -197,7 +197,7 @@ fn allFluid(s: Sample) -> bool { return s.wAcc > .999; }
 
 fn fieldAt(f: u32, i: u32) -> f32 {
   if (f == 0u) { return density[i]; }
-  return scalars[(f - 1u) * N + i];
+  return scalars[(f - 1u) * params.N + i];
 }
 
 fn interpolateField(s: Sample, f: u32, fromTemp: bool) -> f32 {
@@ -248,7 +248,7 @@ fn maccormack_correct(@builtin(global_invocation_id) g: vec3u) {
     let corrected = forward + .5 * (fieldAt(f, idx) - interpolateField(ahead, f, true));
     q = select(corrected, forward, corrected < lo || corrected > hi);
   }
-  temp[N + idx] = q * fieldDecay(f);
+  temp[params.N + idx] = q * fieldDecay(f);
 }
 
 // Reads the velocity of its own cell only, so it can write it in place
@@ -317,7 +317,7 @@ fn calc_divergence(@builtin(global_invocation_id) g: vec3u) {
   let fu = fluidity[iu];
   let fb = fluidity[ib];
   let ff = fluidity[jf];
-  temp[MIP + idx] = .5 * params.rdx *
+  temp[params.MIP + idx] = .5 * params.rdx *
     (fr * vr.x + solidFlux(fr, x + 1, y, z, 1).x - fl * vl.x - solidFlux(fl, x - 1, y, z, 1).x +
      fu * vu.y + solidFlux(fu, x, y + 1, z, 1).y - fd * vd.y - solidFlux(fd, x, y - 1, z, 1).y +
      ff * vf.z + solidFlux(ff, x, y, z + 1, 1).z - fb * vb.z - solidFlux(fb, x, y, z - 1, 1).z);
@@ -384,11 +384,11 @@ fn restrict_divergence(@builtin(global_invocation_id) g: vec3u) {
 
   pressure[idx] = 0.0;
   temp[idx] = 0.0;
-  temp[MIP + idx] = .125 * (
-    temp[MIP + i000] + temp[MIP + i000 + 1u] +
-    temp[MIP + i000 + w] + temp[MIP + i000 + w + 1u] +
-    temp[MIP + i000 + w * h] + temp[MIP + i000 + w * h + 1u] +
-    temp[MIP + i000 + w * h + w] + temp[MIP + i000 + w * h + w + 1u]);
+  temp[params.MIP + idx] = .125 * (
+    temp[params.MIP + i000] + temp[params.MIP + i000 + 1u] +
+    temp[params.MIP + i000 + w] + temp[params.MIP + i000 + w + 1u] +
+    temp[params.MIP + i000 + w * h] + temp[params.MIP + i000 + w * h + 1u] +
+    temp[params.MIP + i000 + w * h + w] + temp[params.MIP + i000 + w * h + w + 1u]);
 }
 
 fn readP(i: u32, fromTemp: bool) -> f32 {
@@ -421,7 +421,7 @@ fn jacobi(@builtin(global_invocation_id) g: vec3u) {
   let pb = readP(select(idx, idx - uwh, z > 0), fromTemp);
   let pf = readP(select(idx, idx + uwh, z < d - 1), fromTemp);
 
-  let result = (pl + pr + pd + pu + pb + pf - alpha * temp[MIP + idx]) / 6.0;
+  let result = (pl + pr + pd + pu + pb + pf - alpha * temp[params.MIP + idx]) / 6.0;
   if (fromTemp) { pressure[idx] = result; } else { temp[idx] = result; }
 }
 

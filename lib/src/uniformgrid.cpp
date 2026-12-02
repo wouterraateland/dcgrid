@@ -18,6 +18,8 @@ UniformGrid::UniformGrid(const GpuContext& ctx, const DCGridDesc& desc)
     : FluidSimulation(ctx, desc, 6), gx_(int(desc.size[0])), gy_(int(desc.size[1])), gz_(int(desc.size[2])) {
   numCells_ = uint32_t(gx_ * gy_ * gz_);
   numMipCells_ = mipmapCells(gx_, gy_, gz_);
+  // Through Params, so the shader text does not depend on the size
+  tables_.constants = {{"N", numCells_}, {"MIP", numMipCells_}};
   const int minDim = std::min({gx_, gy_, gz_});
   int cellSize = 2;
   mipmapLevels_ = 1;
@@ -40,8 +42,7 @@ UniformGrid::UniformGrid(const GpuContext& ctx, const DCGridDesc& desc)
 }
 
 std::string UniformGrid::gridSource() const {
-  return "const N: u32 = " + std::to_string(numCells_) + "u;\nconst MIP: u32 = " + std::to_string(numMipCells_) +
-         "u;\n" + embeddedFile("common.wgsl") + "\n" + embeddedFile("uniform.wgsl") + "\n" + userSource();
+  return embeddedFile("common.wgsl") + "\n" + embeddedFile("uniform.wgsl") + "\n" + userSource();
 }
 
 void UniformGrid::build() {
