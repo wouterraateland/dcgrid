@@ -230,3 +230,9 @@ Buoyancy acts on that temperature before advection carries the heat away, which 
 - **Wildfire:** a column rises over the burn scar, ringed by a glowing front. The smoke is denser than before (the old code reset smoke near the ground every step), and over the cooled burn it stays low.
 - **Clouds over mountains:** forms its cloud on the upwind side of the main peak and along the ridge, as the README image shows. It forms as ice: the reference atmosphere is below freezing above sea level.
 - **Golden images:** both weather scenes' are updated; the other five are unchanged.
+
+**Velocity inside solids (fixed 2026-12-02):**
+- **The problem:** cells that solids fill completely (fluidity 0) kept whatever advection wrote into them, because the projection and the sampling weight every cell by its fluidity and leave these alone. The flow wasn't affected, but readbacks, `sampleField`, VDB export, checkpoints and the velocity debug view showed up to 45 m/s inside the wildfire's terrain and 124 m/s inside the sphere obstacle (99th percentile 102 m/s).
+- **The fix:** `apply_pressure` now sets these cells to the velocity of the solid they lie in (zero in still solids and the terrain, the rigid motion in moving solids), on both grids.
+- **Checks:** they read zero (an npm test checks a still and a moving solid). The golden images match within tolerance: the vorticity used for refinement scores and confinement now sees zero inside solids, which moves a few pixels.
+- **Partly solid cells** keep their fluid part's velocity, which follows the flow around them.

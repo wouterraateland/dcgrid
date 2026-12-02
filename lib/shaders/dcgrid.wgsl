@@ -596,6 +596,8 @@ fn apply_pressure(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   v.x -= alpha * (fluidityAt(ir) * (cellData[params.PRES + ir] - p) + fluidityAt(il) * (p - cellData[params.PRES + il]));
   v.y -= alpha * (fluidityAt(iu) * (cellData[params.PRES + iu] - p) + fluidityAt(id) * (p - cellData[params.PRES + id]));
   v.z -= alpha * (fluidityAt(jf) * (cellData[params.PRES + jf] - p) + fluidityAt(ib) * (p - cellData[params.PRES + ib]));
+  // Cells without fluid move with their solid
+  if (fluidityAt(c.cellIndex) < 1e-6) { v = solidCellVelocity((vec3f(c.pos) + .5) * f32(1 << c.level)); }
   setVelocity(c.cellIndex, v);
 }
 

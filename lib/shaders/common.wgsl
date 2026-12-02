@@ -307,6 +307,15 @@ fn solidVelocity(p: vec3f) -> vec3f {
   return params.solidMotion[m].xyz + cross(params.solidMotion[m + 1u].xyz, arm);
 }
 
+// Velocity of a cell that solids fill completely (no fluid), p its center in finest cells: the
+// motion of the solid it lies in, zero in a still solid or the terrain. The projection leaves these
+// cells alone (everything weights a cell by its fluidity), so without it they kept whatever
+// advection wrote into them, and readbacks and exports showed it.
+fn solidCellVelocity(p: vec3f) -> vec3f {
+  if (params.movingSolidMask == 0u || params.solidMask == 0u || solidDistance(p) > 0.0) { return vec3f(0.0); }
+  return solidVelocity(p);
+}
+
 // What a neighbor cell (x, y, z) of fluidity f at a level of cell size `scale` adds to the flux
 // through the face between it and a cell, besides f × its fluid velocity: the velocity of the
 // solid that fills the rest of it. Zero unless a solid moves.

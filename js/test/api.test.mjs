@@ -329,6 +329,34 @@ test("continues from a saved state as the uninterrupted run, and takes initial f
   a.destroy();
 });
 
+test("cells inside solids move with them", async () => {
+  // A ball in a 100 m/s jet: advection used to leave the jet's speed in the ball's cells
+  const scene = dcgrid.describeScene("Sphere obstacle", 64, { maxBlocks: 3000 });
+  const sim = dcgrid.create(device, scene.desc);
+  await sim.whenReady();
+  sim.applyScene("Sphere obstacle");
+  for (let i = 0; i < 20; i++) sim.step();
+  const [v, f] = await Promise.all([sim.readField("velocity"), sim.readField("fluidity")]);
+  let solid = 0, fastest = 0;
+  for (let i = 0; i < f.length; i++)
+    if (f[i] === 0) { solid++; fastest = Math.max(fastest, Math.hypot(v[4 * i], v[4 * i + 1], v[4 * i + 2])); }
+  assert.ok(solid > 100, `cells inside the ball (${solid})`);
+  assert.equal(fastest, 0, "no velocity inside a still solid");
+  sim.destroy();
+
+  // A moving cube: its cells take its velocity
+  const moving = dcgrid.create(device, { size: [32, 32, 32], cellSize: 100, maxBlocks: 600 });
+  await moving.whenReady();
+  const n = 5, cube = new Float32Array(n ** 3).fill(-200);
+  moving.setSolid(0, { size: [n, n, n], data: cube }, { center: [1600, 1600, 1600], size: [800, 800, 800], velocity: [10, 0, 0] });
+  moving.step();
+  const mv = await moving.readField("velocity"), mf = await moving.readField("fluidity");
+  const centre = (16 * 32 + 16) * 32 + 16;
+  assert.equal(mf[centre], 0);
+  assert.ok(Math.abs(mv[4 * centre] - 10) < 1e-4 && mv[4 * centre + 1] === 0, `the cube's velocity (${mv[4 * centre]})`);
+  moving.destroy();
+});
+
 test("places solids and sources", async () => {
   const sim = dcgrid.create(device, { size: [64, 64, 64], cellSize: 100, grid: "uniform", dt: 1 });
   await sim.whenReady();

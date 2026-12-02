@@ -477,6 +477,13 @@ fn apply_pressure(@builtin(global_invocation_id) g: vec3u) {
   velocity[3u * idx] -= alpha * (fluidity[ir] * (pressure[ir] - p) + fluidity[il] * (p - pressure[il]));
   velocity[3u * idx + 1u] -= alpha * (fluidity[iu] * (pressure[iu] - p) + fluidity[id] * (p - pressure[id]));
   velocity[3u * idx + 2u] -= alpha * (fluidity[jf] * (pressure[jf] - p) + fluidity[ib] * (p - pressure[ib]));
+  // Cells without fluid move with their solid
+  if (fluidity[idx] < 1e-6) {
+    let v = solidCellVelocity(vec3f(f32(x), f32(y), f32(z)) + .5);
+    velocity[3u * idx] = v.x;
+    velocity[3u * idx + 1u] = v.y;
+    velocity[3u * idx + 2u] = v.z;
+  }
 }
 
 // Raymarch sampling (sampleCoarse / samplePrecise)
