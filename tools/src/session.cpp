@@ -24,6 +24,7 @@ Session::Session(const Device& gpu, const SessionOptions& options) : gpu_(gpu), 
   desc.maxBlocks = options.blocks;
   desc.criterion = options.criterion;
   check(dcgridSceneDescribe(options.scene, options.resolution, &desc, &view_));
+  cellSize_ = desc.cellSize;
   check(dcgridCreateWebGPU(gpu.instance, gpu.device, &desc, &sim_));
   check(dcgridSceneApply(sim_, options.scene));
   if (!options.solids) check(dcgridSetSolids(sim_, nullptr));

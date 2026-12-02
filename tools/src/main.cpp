@@ -664,7 +664,8 @@ void usage() {
       "       dcgrid --benchmark [--profile] [--steps n] [--renders n] [--cooldown s] [--config i] [--dump dir]\n"
       "       dcgrid --render [--scene name|i] [--grid dcgrid|uniform] [--res d] [--blocks n] [--steps n]\n"
       "                       [--every n] [--out dir] [--size WxH] [--fields density,velocity,...]\n"
-      "                       [--field-size WxHxD]   also write fields as NumPy arrays (.npy) with each frame\n");
+      "                       [--field-size WxHxD]   also write fields as NumPy arrays (.npy) with each frame\n"
+      "                       [--format npy|vdb]     or as one OpenVDB file (.vdb) per frame\n");
 }
 
 }  // namespace
@@ -722,7 +723,9 @@ int main(int argc, char** argv) {
             if (end > start) render.fields.push_back(value.substr(start, end - start));
             start = end + 1;
           }
-        } else if (key == "--field-size")
+        } else if (key == "--format")
+          render.format = value;
+        else if (key == "--field-size")
           std::sscanf(value.c_str(), "%ux%ux%u", &render.fieldSize[0], &render.fieldSize[1], &render.fieldSize[2]);
         else {
           std::fprintf(stderr, "Unknown option %s\n", key.c_str());

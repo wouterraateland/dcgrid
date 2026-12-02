@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <iostream>
 #include <map>
+#include <set>
 #include <memory>
 #include <thread>
 
@@ -20,6 +21,7 @@
 #include "camera.h"
 #include "device.h"
 #include "session.h"
+#include "vdb.h"
 
 #ifdef __APPLE__
 #include <objc/message.h>
@@ -58,20 +60,31 @@ void saveNpy(const DCGridHostVolume& v, const std::string& path) {
   std::fclose(f);
 }
 
+/** A field read back to the CPU. */
+struct HostField {
+  uint32_t size[3] = {0, 0, 0};
+  uint32_t channels = 0;
+  std::vector<float> data;
+  DCGridHostVolume volume() const { return {{size[0], size[1], size[2]}, channels, data.data()}; }
+};
+
 /** Reads a field back (dcgridReadField), polling until it arrives. */
-void writeField(const Device& gpu, Session& session, DCGridField field, const uint32_t size[3], const std::string& path) {
+HostField readField(const Device& gpu, Session& session, DCGridField field, const uint32_t size[3]) {
   struct Result {
     bool done = false;
     DCGridResult status = DCGRID_SUCCESS;
-    std::string path;
-  } result{false, DCGRID_SUCCESS, path};
+    HostField field;
+  } result;
   check(dcgridReadField(
       session.sim(), field, size,
       [](DCGridResult status, const DCGridHostVolume* volume, void* userdata) {
         auto& r = *static_cast<Result*>(userdata);
         r.done = true;
         r.status = status;
-        if (volume) saveNpy(*volume, r.path);
+        if (!volume) return;
+        std::copy(volume->size, volume->size + 3, r.field.size);
+        r.field.channels = volume->channels;
+        r.field.data.assign(volume->data, volume->data + size_t(volume->channels) * volume->size[0] * volume->size[1] * volume->size[2]);
       },
       &result));
   waitUntil(gpu.ctx, [&] {
@@ -79,6 +92,41 @@ void writeField(const Device& gpu, Session& session, DCGridField field, const ui
     return result.done;
   });
   if (result.status != DCGRID_SUCCESS) throw std::runtime_error("Reading a field back failed");
+  return std::move(result.field);
+}
+
+/**
+ * Writes fields as one OpenVDB file, a grid per field named after it, in meters in the domain's
+ * coordinates (y up). Velocity is a vec3s grid; densities are fog volumes whose voxels of at most
+ * 1e-6 are inactive.
+ */
+void saveVdb(const std::vector<std::pair<std::string, HostField>>& fields, const DCGridStats& grid, float cellSize,
+             const std::string& path) {
+  static const std::set<std::string> fog = {"density", "scalar0", "scalar1", "scalar2", "scalar3",
+                                            "cloud",   "ice",     "ash",     "rain"};
+  std::vector<vdb::Grid> grids;
+  for (const auto& [name, f] : fields) {
+    vdb::Grid g;
+    g.name = name;
+    g.channels = f.channels == 1 ? 1 : 3;
+    g.stride = int(f.channels);
+    g.size = {f.size[0], f.size[1], f.size[2]};
+    g.data = f.data.data();
+    // readField samples voxel i at (i + 1/2) / size of the domain
+    for (int a = 0; a < 3; a++) {
+      g.voxelSize[a] = double(grid.size[a]) * cellSize / f.size[a];
+      g.origin[a] = .5 * g.voxelSize[a];
+    }
+    if (fog.count(name)) {
+      g.gridClass = "fog volume";
+      g.threshold = 1e-6f;
+    }
+    grids.push_back(g);
+  }
+  const std::vector<char> bytes = vdb::serialize(grids, vdb::ACTIVE_MASK);
+  FILE* file = std::fopen(path.c_str(), "wb");
+  if (!file || std::fwrite(bytes.data(), 1, bytes.size(), file) != bytes.size()) throw std::runtime_error("Cannot write " + path);
+  std::fclose(file);
 }
 double seconds(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double>(b - a).count(); }
 
@@ -454,6 +502,7 @@ int runRender(const RenderOptions& options) {
   for (int a = 0; a < 3; a++)
     fieldSize[a] = options.fieldSize[a] ? options.fieldSize[a] : std::max(1u, grid.size[a] * std::min(longest, 256u) / longest);
   for (const std::string& f : options.fields) fieldByName(f);
+  if (options.format != "npy" && options.format != "vdb") throw std::invalid_argument("--format is npy or vdb");
 
   double stepSeconds = 0, renderSeconds = 0;
   int frames = 0;
@@ -470,9 +519,16 @@ int runRender(const RenderOptions& options) {
       char name[32];
       std::snprintf(name, sizeof name, "%05d.png", i);
       savePng(ctx, out, (std::filesystem::path(options.out) / name).string());
-      for (const std::string& f : options.fields) {
-        std::snprintf(name, sizeof name, "%05d_", i);
-        writeField(gpu, *session, fieldByName(f), fieldSize, (std::filesystem::path(options.out) / (name + f + ".npy")).string());
+      std::vector<std::pair<std::string, HostField>> fields;
+      for (const std::string& f : options.fields) fields.emplace_back(f, readField(gpu, *session, fieldByName(f), fieldSize));
+      if (options.format == "vdb" && !fields.empty()) {
+        std::snprintf(name, sizeof name, "%05d.vdb", i);
+        saveVdb(fields, grid, session->cellSize(), (std::filesystem::path(options.out) / name).string());
+      } else {
+        for (const auto& [f, field] : fields) {
+          std::snprintf(name, sizeof name, "%05d_", i);
+          saveNpy(field.volume(), (std::filesystem::path(options.out) / (name + f + ".npy")).string());
+        }
       }
       frames++;
     }

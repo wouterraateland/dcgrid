@@ -48,6 +48,8 @@ class Session {
   DCGridRenderer* renderer() const { return renderer_; }
   const SessionOptions& options() const { return options_; }
   const DCGridSceneView& view() const { return view_; }
+  /** Edge length of the finest cells in meters. */
+  float cellSize() const { return cellSize_; }
   DCGridRenderSettings settings;
   DCGridStepParams stepParams{};
 
@@ -55,6 +57,7 @@ class Session {
   const Device& gpu_;
   SessionOptions options_;
   DCGridSceneView view_{};
+  float cellSize_ = 0;
   DCGridSimulation* sim_ = nullptr;
   DCGridRenderer* renderer_ = nullptr;
 };

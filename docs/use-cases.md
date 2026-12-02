@@ -87,6 +87,7 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 
 | Target | Status | Notes |
 |---|---|---|
+| T8 | prototype | `dcgrid --render --format vdb` writes OpenVDB files that Blender loads; see below |
 | T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode`: 4.9–5.8 s cold (was 9.1–9.4 s), see option 3 below |
 
 ### T1 findings (2026-12-02)
@@ -126,3 +127,21 @@ Options, cheapest first:
    Renders, alternating old and new binaries: Sphere DCGrid 116–122 ms against 118–128 ms, Clouds 144 ms against 146–157 ms, uniform 41 ms against 44 ms. Cold library build (`--render` with one step, random constant in every kernel): 4.9–5.8 s against 9.1–9.4 s. What remains is about 2 s for the simulation kernels and the render variants, which compile one after another.
 4. **Simulation kernels** take about 2 s cold together; the same approach (counting inlined copies of `sampleGrid`, `initSample` and the solid distance) may apply.
 5. Not measured yet: cold compile time in Chrome (Chrome keeps its own persistent shader cache per site) and on D3D12 or Vulkan.
+
+### T8 findings (2026-12-02)
+
+- **A writer without dependencies** ([tools/src/vdb.h](../tools/src/vdb.h), about 250 lines) writes `float` and `vec3s` grids as standard 5-4-3 trees (what OpenVDB calls FloatGrid and Vec3SGrid) from the dense volumes `readField` returns. Voxels at most a threshold (1e-6 for densities) are inactive. Leaves without active voxels are left out, and leaves store only their active values (OpenVDB's active-mask compression). Linking OpenVDB instead would bring TBB and more into every build, and could not run in the browser; this header could be compiled into the WebAssembly package as it is.
+- **In the tool:** `dcgrid --render --fields density,velocity,... --format vdb` writes one `.vdb` per frame with a grid per field, named after it. Coordinates are meters in the domain's frame (y up), with voxel centers where `readField` samples. Velocity is a vec3s grid; densities, extra scalars, cloud, ice, ash and rain are fog volumes.
+- **Checked with OpenVDB in Blender 4.2** (no OpenVDB reader is installable here: no Python wheel, and Blender's Mantaflow crashes when baking headless, so there is no reference file):
+  - Every file loads without errors, with the right grid names, types and channels, with and without active-mask compression.
+  - An asymmetric box of density turned into a mesh (Volume to Mesh) has the expected extent on every axis. Blender places it half a voxel further along each axis than OpenVDB's convention (voxel centers at index × size + translation), as it does for all VDB files.
+  - Velocity components: halves set to (1, 0, 0), (0, 1, 0) and (0, 0, 1) render as red, green and blue with an emission shader reading the attribute. **Blender's volume clipping (default 0.001) culls space by a vector grid's first component**, so where velocity has no x component it looked empty until `clipping` was set to 0.
+  - The sphere plume after 60 steps renders in Cycles with the shape of the library's own render.
+- **Sizes:** sphere scene at 128 × 256 × 128 with density and velocity: 52 MB, nearly all velocity (dense, 12 bytes per voxel). Clouds at 128 with five fields: 17.7 MB (the same fields as `.npy`: 32 MB).
+
+Not done yet:
+
+1. **Smaller files:** half floats (OpenVDB's `_HalfFloat` grids) would halve them; velocity only where there is density is the usual choice for VFX; zlib compression needs zlib (OpenVDB's Blosc needs Blosc).
+2. **Houdini** has not opened a file (not installed here).
+3. **The npm package:** compiling the writer into the WebAssembly build would give `sim.exportVdb()` in the browser (T8 asks for the tool only).
+4. **Axes and units:** y-up meters suit Houdini. Blender users rotate the object 90° about x and usually scale it down; an option for z-up or kilometers would save them that.

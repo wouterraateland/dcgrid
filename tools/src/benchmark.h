@@ -33,8 +33,10 @@ struct RenderOptions {
   int every = 10;
   std::string out = "frames";
   uint32_t width = 1280, height = 720;
-  /** Fields written with each frame as NumPy arrays (density, velocity, temperature, ...). */
+  /** Fields written with each frame (density, velocity, temperature, ...). */
   std::vector<std::string> fields;
+  /** "npy": a NumPy array per field; "vdb": one OpenVDB file per frame with a grid per field. */
+  std::string format = "npy";
   /** Texels per axis of the written fields (0: the grid's cells, at most 256 along the longest axis). */
   uint32_t fieldSize[3] = {0, 0, 0};
 };

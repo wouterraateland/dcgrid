@@ -102,6 +102,7 @@ The window has the same scenes, settings and controls as the browser. Other mode
 ```sh
 ./tools/build/dcgrid --render --scene "Clouds" --steps 300 --every 10 --out frames   # PNG frames
 ./tools/build/dcgrid --render --scene Wildfire --fields density,temperature,velocity  # and fields as NumPy arrays
+./tools/build/dcgrid --render --scene Wildfire --fields density,temperature,velocity --format vdb  # or OpenVDB files
 ./tools/build/dcgrid --benchmark            # step and render times per configuration
 ./tools/build/dcgrid --benchmark --profile  # GPU time per kernel (timestamp queries) and CPU timers
 ./tools/build/dcgrid --check                # check the device and the params layout
