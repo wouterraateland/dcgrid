@@ -422,7 +422,8 @@ export interface RenderOptions {
 export interface SceneInfo {
   desc: Required<SimulationDesc>;
   /** Domain extent in units of 10 km and an orbit camera (yaw, pitch in radians; zoom). */
-  view: { shape: Vec3; yaw: number; pitch: number; zoom: number };
+  /** The domain: `shape` in units of `extent` meters (the length `resolution` cells span; 10 km for most scenes). */
+  view: { shape: Vec3; extent: number; yaw: number; pitch: number; zoom: number };
   render: RenderSettings;
 }
 
@@ -470,7 +471,7 @@ export function orbitCamera(orbit: Orbit, options: { fov?: number; sunDirection?
 
 /** The orbit that frames a preset scene (`SceneInfo.view`), for a field of view of 100°. */
 export function sceneOrbit(view: SceneInfo["view"]): Orbit {
-  const domain = view.shape.map((s) => s * 10000) as Vec3; // meters
+  const domain = view.shape.map((s) => s * view.extent) as Vec3; // meters
   return {
     target: [domain[0] / 2, domain[1] / 2, domain[2] / 2],
     distance: (view.zoom * Math.max(domain[0], domain[1])) / Math.sin((50 * Math.PI) / 180),
@@ -652,8 +653,9 @@ export class DCGrid {
   }
 
   /**
-   * A preset scene (index or name) at `resolution` cells per 10 km. `base` keeps grid, maxBlocks, criterion and
-   * densityScale (other settings come from the scene).
+   * A preset scene (index or name) at `resolution` cells per the scene's reference length (10 km for
+   * most). Every field of `base` overrides the scene's; objects such as `faces` and `weather` merge
+   * field by field, so `{ weather: { ignite: false } }` keeps the rest of the scene's weather.
    */
   describeScene(scene: SceneRef, resolution: number, base: Partial<SimulationDesc> = {}): SceneInfo {
     const index = this.sceneIndex(scene);

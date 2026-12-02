@@ -139,7 +139,9 @@ fn activate_level(@builtin(global_invocation_id) gid: vec3u) {
         cellData[params.FLUID + cellIndex] = getCellFluidity(p.x, p.y, p.z, scale);
         if (isWeather()) {
           for (var f = 0u; f < W_FIELDS; f++) { wSet(f, cellIndex, 0.0); }
-          wSet(W_T, cellIndex, defaultTemperature((f32(p.y) + .5) * f32(scale) * params.dx));
+          let altitude = (f32(p.y) + .5) * f32(scale) * params.dx;
+          wSet(W_T, cellIndex, defaultTemperature(altitude));
+          wSet(W_VAPOR, cellIndex, defaultVapor(altitude));
         }
       }
     }
@@ -759,7 +761,7 @@ fn cellScore(criterion: u32, cellIndex: u32) -> f32 {
   if (criterion == CRITERION_SMOKE) {
     if (isWeather()) {
       return 1e3 * (wGet(W_CLOUD, cellIndex) + wGet(W_ICE, cellIndex) + wGet(W_RAIN, cellIndex)) +
-        1e2 * wGet(W_ASH, cellIndex) + cellData[cellIndex] / params.densityScale;
+        3e2 * SMOKE_DENSITY_RATE * wGet(W_ASH, cellIndex) + cellData[cellIndex] / params.densityScale;
     }
     return cellData[cellIndex] / params.densityScale;
   }
@@ -974,7 +976,7 @@ fn sampleGridMode(pos: vec3f, trilinear: bool) -> Aux {
     let i = BV * r.index + localCellIndex(r.pos % BW);
     for (var k = 0u; k < 8u; k++) { aux.ci[k] = i; }
     aux.density = cellData[i];
-    if (isWeather()) { weatherSample(&aux); }
+    if (isWeather()) { weatherSample(&aux, pos); }
     return aux;
   }
 
@@ -985,13 +987,15 @@ fn sampleGridMode(pos: vec3f, trilinear: bool) -> Aux {
   aux.fraction = st.d;
   aux.ci = st.i;
   aux.density = interpDensity(aux);
-  if (isWeather()) { weatherSample(&aux); }
+  if (isWeather()) { weatherSample(&aux, pos); }
   return aux;
 }
 
 const CLOUD_DENSITY_RATE: f32 = 1.8;
-const SMOKE_DENSITY_RATE: f32 = .3;
-const FIRE_DENSITY_RATE: f32 = 3.0;
+// Smoke (ash, kg/m³): the mass extinction coefficient of wildfire smoke, about 3-5 m²/g (mostly
+// organic, gray); fire glows ten times as strongly where the air is hot
+const SMOKE_DENSITY_RATE: f32 = 3.5e3;
+const FIRE_DENSITY_RATE: f32 = 3.5e4;
 const PRECIPITATION_DENSITY_RATE: f32 = .1;
 
 fn interpWeather(aux: Aux, field: u32) -> f32 {
@@ -1000,15 +1004,19 @@ fn interpWeather(aux: Aux, field: u32) -> f32 {
   return trilerp(aux.fraction, c);
 }
 
-// Extinction densities for the weather scenes; aux.density is what blocks sunlight (fire does not).
-// Smoke from sources (the density field) shades as in smoke scenes.
-fn weatherSample(aux: ptr<function, Aux>) {
+// Extinction densities for the weather scenes at pos (finest cells); aux.density is what blocks
+// sunlight (fire does not). Smoke from sources (the density field) shades as in smoke scenes.
+fn weatherSample(aux: ptr<function, Aux>, pos: vec3f) {
   let a = *aux;
   (*aux).smoke = max(a.density, 0.0);
   let cloud = CLOUD_DENSITY_RATE * (interpWeather(a, W_CLOUD) + interpWeather(a, W_ICE));
   let ashAmount = interpWeather(a, W_ASH);
   let smoke = SMOKE_DENSITY_RATE * ashAmount;
-  let fire = FIRE_DENSITY_RATE * ashAmount * smoothstep(323.15, 523.15, interpWeather(a, W_T));
+  // Flames are thinner than a cell: near the ground they glow at the burning ground's temperature,
+  // fading into the air's over the surface layer
+  let aboveGround = max(0.0, pos.y * params.dx - sBilinear(S_HEIGHT, pos.x, pos.z));
+  let flameT = mix(interpWeather(a, W_T), sBilinear(S_T, pos.x, pos.z), exp(-aboveGround / SURFACE_DIFFUSION_HEIGHT));
+  let fire = FIRE_DENSITY_RATE * ashAmount * smoothstep(323.15, 523.15, flameT);
   let rain = PRECIPITATION_DENSITY_RATE * interpWeather(a, W_RAIN);
   (*aux).weather = max(vec4f(cloud, smoke, fire, rain), vec4f(0.0));
   (*aux).density = max(cloud + smoke + rain, 0.0) + (*aux).smoke;

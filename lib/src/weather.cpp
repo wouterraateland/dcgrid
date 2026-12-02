@@ -98,7 +98,9 @@ TerrainMaps resampleTerrain(const DCGridTerrainMap& map, int gx, int gz) {
   return {resample(map.height), resample(map.fuel), resample(map.humidity), resample(map.heat)};
 }
 
-std::vector<float> buildSurface(const DCGridWeatherDesc& w, int gx, int gz, int d, const TerrainMaps* custom) {
+std::vector<float> buildSurface(const DCGridWeatherDesc& w, int gx, int gz, float cellSize, const TerrainMaps* custom) {
+  // The mountains' noise is laid out in cells of a 128-cell 10 km grid (78 m): fixed in meters
+  const int d = int(std::lround(10000 / cellSize));
   const int mip = mipmapCells2d(gx, gz);
   std::vector<float> data(size_t(S_FIELDS) * mip);
   auto field = [&](int f) { return data.data() + size_t(f) * mip; };
@@ -112,7 +114,8 @@ std::vector<float> buildSurface(const DCGridWeatherDesc& w, int gx, int gz, int 
     std::copy(custom->height.begin(), custom->height.end(), height);
   } else if (!mountain) {
     for (int z = 0; z < gz; z++)
-      for (int x = 0; x < gx; x++) height[z * gx + x] = float(1000 * (1 - std::cos((x * 3.14) / gx)));
+      // Rising by a fifth of the domain's width (2 km over 10 km)
+      for (int x = 0; x < gx; x++) height[z * gx + x] = float(0.1 * gx * cellSize * (1 - std::cos((x * 3.14) / gx)));
   } else {
     const double w128 = gx * f128;
     const double h128 = gz * f128;
@@ -165,9 +168,10 @@ std::vector<float> buildSurface(const DCGridWeatherDesc& w, int gx, int gz, int 
       temperature[i] = 273.15f - 0.0065f * height[i] + w.emitHeat * groundHeat[i];
       humidity[i] = w.emitRelativeHumidity * groundHumidity[i];
       if (w.ignite) {
-        // Ignition on the lower slope of the hill
-        double dx = ((x + 0.5) * f128 - 0.25 * gx * f128) * 4;
-        double dz = (z + 0.5) * f128 - 0.5 * gz * f128;
+        // Ignition on the lower slope of the hill, an ellipse of a fixed share of the domain
+        const double r128 = 128.0 / gx;
+        double dx = ((x + 0.5) * r128 - 0.25 * gx * r128) * 2;
+        double dz = (z + 0.5) * r128 - 0.5 * gz * r128;
         if (dx * dx + dz * dz <= 64) temperature[i] = 273.15f + 200;
       }
     }

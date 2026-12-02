@@ -179,7 +179,12 @@ typedef struct DCGridWeatherDesc {
   uint32_t ignite;
   /** Wind through the sides in m/s (x, z). */
   float wind[2];
+  /** How much warmer than the air the ground is, in kelvin (a factor on the ground heat map). */
   float emitHeat;
+  /**
+   * Relative humidity of the ground, and of the ambient air: the air starts with it up to 3 km
+   * (drier above) and brings it in through open faces.
+   */
   float emitRelativeHumidity;
 } DCGridWeatherDesc;
 
@@ -515,15 +520,17 @@ uint32_t dcgridSceneCount(void);
 const char* dcgridSceneName(uint32_t scene);
 
 typedef struct DCGridSceneView {
-  /** Domain extent in units of 10 km. */
+  /** Domain size in units of `extent`. */
   float shape[3];
+  /** Meters per unit of `shape`: the length `resolution` cells span (10 km for most scenes). */
+  float extent;
   /** Orbit camera: yaw and pitch in radians, zoom relative to the domain. */
   float yaw, pitch, zoom;
 } DCGridSceneView;
 
 /**
- * Description of a preset scene with `resolution` cells per 10 km (the grid is shape × resolution
- * cells). Keeps desc->grid and desc->maxBlocks. Weather scenes fill a DCGridWeatherDesc in
+ * Description of a preset scene with `resolution` cells per view->extent meters (10 km for most
+ * scenes; the grid is shape × resolution cells). Keeps desc->grid and desc->maxBlocks. Weather scenes fill a DCGridWeatherDesc in
  * desc->nextInChain, or point it at one the library owns (constant: copy it to change it); other
  * scenes leave the chain empty.
  */

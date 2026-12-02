@@ -141,7 +141,9 @@ DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc
     d.criterion = desc->criterion;
     d.densityScale = desc->densityScale;
     for (int i = 0; i < 3; i++) d.size[i] = uint32_t(std::lround(float(s.at("shape")[i]) * float(resolution)));
-    d.cellSize = 10000.f / float(resolution);
+    // The scene's length per unit of its shape: 10 km unless it says otherwise
+    const float extent = s.value("extent", 10000.f);
+    d.cellSize = extent / float(resolution);
     if (s.contains("dt")) d.dt = s["dt"];
     for (int i = 0; i < 4; i++) d.focus[i] = s.at("focus")[i];
     if (s.contains("faces"))
@@ -186,6 +188,7 @@ DCGridResult dcgridSceneDescribe(uint32_t scene, uint32_t resolution, DCGridDesc
     *desc = d;
     if (view) {
       for (int i = 0; i < 3; i++) view->shape[i] = s.at("shape")[i];
+      view->extent = extent;
       const json& c = s.at("camera");
       view->yaw = c.at("yaw");
       view->pitch = c.at("pitch");

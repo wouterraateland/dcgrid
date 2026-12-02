@@ -167,7 +167,7 @@ void AdaptiveGrid::build() {
 }
 
 std::vector<float> AdaptiveGrid::surface() const {
-  return buildSurface(weatherInit_, size_[0], size_[2], int(std::lround(10000 / desc_.cellSize)),
+  return buildSurface(weatherInit_, size_[0], size_[2], desc_.cellSize,
                       terrain_ ? &*terrain_ : nullptr);
 }
 

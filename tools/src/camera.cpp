@@ -24,7 +24,7 @@ void copy(const Vec3& v, float* out) { std::copy(v.begin(), v.end(), out); }
 }  // namespace
 
 OrbitCamera frameScene(const DCGridSceneView& view) {
-  const Vec3 domain = {view.shape[0] * 10000.f, view.shape[1] * 10000.f, view.shape[2] * 10000.f};  // meters
+  const Vec3 domain = {view.shape[0] * view.extent, view.shape[1] * view.extent, view.shape[2] * view.extent};  // meters
   OrbitCamera c;
   c.target = {domain[0] / 2, domain[1] / 2, domain[2] / 2};
   c.distance = view.zoom * std::max(domain[0], domain[1]) / std::sin(50 * DEG);

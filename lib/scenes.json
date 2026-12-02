@@ -36,6 +36,7 @@
   },
   {
     "name": "Wildfire",
+    "extent": 5000,
     "shape": [1, 1, 1],
     "dt": 1,
     "faces": {
@@ -78,7 +79,7 @@
       "ignite": false,
       "wind": [5, 0],
       "emitHeat": 4,
-      "emitRelativeHumidity": 0.7
+      "emitRelativeHumidity": 0.85
     },
     "vorticityConfinement": 2,
     "focus": [0.5, 0.2, 0.5, 0],

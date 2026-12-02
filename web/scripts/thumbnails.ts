@@ -19,7 +19,7 @@ const dcgrid = await DCGrid.load();
 
 const W = 320, H = 200;
 /** Steps before the picture, per preset (the default is 150). */
-const PRESET_STEPS: Record<string, number> = { "wildfire": 400, "clouds-over-mountains": 400 };
+const PRESET_STEPS: Record<string, number> = { "wildfire": 200, "clouds-over-mountains": 400 };
 /** Frames before the picture, per showcase scene (the default is 240). */
 const SHOWCASE_FRAMES: Record<string, number> = { "smoke-through-a-knot": 700, "spinning-propeller": 1400, "smoke-ring": 90 };
 

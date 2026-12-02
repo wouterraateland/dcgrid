@@ -20,7 +20,7 @@ const preset = dcgrid.describeScene("Open plume", 64);
 const sim = dcgrid.create(device, preset.desc);
 sim.applyScene("Open plume");
 const smoke = sim.createRenderer();
-const domain = preset.view.shape.map((s) => s * 10000) as [number, number, number];
+const domain = preset.view.shape.map((s) => s * preset.view.extent) as [number, number, number];
 
 // three.js on the same device; it draws into a render target, so its canvas stays offscreen
 const three = new THREE.WebGPURenderer({ device, canvas: document.createElement("canvas") });

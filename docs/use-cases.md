@@ -159,3 +159,74 @@ Followed up:
 1. **Timing-independent adaptation: deferred.** Scores describe the topology they were computed on, so a readback requested in step N must be applied before any other adaptation. With a lag of one step, that means waiting for it, which the example already does. Overlapping steps and exact results together would need adapting every other step on a fixed two-step lag, which changes the dynamics, for at most 13% more throughput (128³, two simulations at once; waiting already wins at 64³). Not worth the library change unless interactive use needs exact runs.
 2. **Python: a helper, not bindings.** [examples/batch/python/dcgrid_batch.py](../examples/batch/python/dcgrid_batch.py) writes scenes as JSON, runs the example with `--scenes`, and loads the fields as memory-mapped numpy arrays; [sweep.py](../examples/batch/python/sweep.py) runs a crosswind sweep written in Python, where the smoke's centre moves downwind with the wind (1.9 km at 0 m/s, 4.1 km at 20–40 m/s, where it starts leaving through the outflow face). It still needs Node. Real Python bindings (a native module on the C API with Dawn, built as wheels per platform) are a project of their own.
 3. **Scenario variety: done.** Plumes now carry heat in a temperature field half the time and have moving spheres; weather runs vary the wildfire and clouds presets' wind, heat, humidity and ignition. `--scenes` replays a run's meta.json exactly (checked: the same density as the generated run, and the moving solids move and bounce). Wildfire runs at 64³ reach 260–400 m/s updrafts, which is worth a look at the preset's physics at low resolution.
+
+### Wildfire check (2026-12-02)
+
+The batch example's wildfire runs reached updrafts of 260–400 m/s. In real fire plumes they are about 10–30 m/s, up to about 50 m/s in extreme fires.
+
+**What it looks like:** the preset renders plausibly. After 120 s a dark smoke column about 1–2 km tall rises from the burn scar (blobby at 64³, detailed at 256³). The extreme speeds barely move the smoke: they sit in the ground cell layer, against the floor.
+
+**Measured** (Wildfire preset, M1; scripts in the session's scratchpad):
+
+| | 64³ (156 m cells) | 128³ (78 m) | 256³ (39 m) |
+|---|---:|---:|---:|
+| Fastest updraft, 20–120 s | 257–303 m/s | 133–362 m/s | 119–198 m/s |
+| Hottest air | 377–397 K, about 105 K above ambient | same | same |
+
+- **Not converging with the time step:** at dt 1, 0.5 and 0.25 s the fastest updraft after 60 s is 300, 350 and 470–560 m/s. On flat ground it is 150–170 m/s at every dt (the hill roughly doubles it).
+- **The fastest air is in the ground row:** on flat ground after 10 s, up to 92 m/s straight up in the bottom cell layer, against 16–21 m/s one layer up, and most of the kinetic energy is in that layer. A real buoyant plume speeds up with height.
+- **Ruled out:** vorticity confinement (the preset's 10 m/s; off changes nothing), pressure-solver iterations (4–8× more changes nothing), the wind, and the core solver. A heated plume without the weather extension gains 70–94% of its buoyancy work as kinetic energy, with a thick heat source, a one-cell heat layer on the floor, and heat above a solid floor slab, on both grids.
+
+**Likely cause:** `apply_emission` (weather.wgsl) sets the air of each ground cell to the ground's temperature every step, weighted by how much of an 18 m layer above the ground the cell holds, which is all of it for cells 39–156 m tall. So the heating:
+- ignores the cell's size (a 156 m column takes the full ground temperature at once, where a fire releasing 50 kW/m² heats it by about 0.3 K/s);
+- is applied per step rather than per second, so smaller steps heat harder;
+- pins the ground row hot, where the collocated pressure projection (a cell's divergence uses only its neighbours' velocities) removes little of the vertical velocity next to the floor.
+
+Buoyancy acts on that temperature before advection carries the heat away, which is why a budget from the temperatures read after each step (about 380 K) undercounts the forcing.
+
+**Experiment (reverted):** scaling the heating by the 18 m layer's share of the cell's height roughly halved the speeds (64³: 115–150 m/s; 256³: 90–120 m/s) without fixing them.
+
+**Proposed fix:** heat the air from a heat flux (W/m², from the burning fuel) per second of simulated time: dT/dt = flux / (ρ c_p × cell height). Bound the flux by measured fire intensities (about 10–100 kW/m²), then check that updrafts converge with dt and resolution and land in the 10–50 m/s range. This changes the weather model, so the golden images for the weather scenes will change.
+
+**Also found in weather.wgsl:**
+- `R_GAS` is 8.134; the gas constant is 8.314 J/(mol·K), which looks like swapped digits. It enters the dry-air gas constant and the heat capacity.
+- `LATENT` is 438 kJ/kg; water's latent heat of vaporisation is about 2,500 kJ/kg. Both come from the original weather code.
+- In the npm package, `describeScene`'s third argument is a base that the preset's values overwrite: overrides placed there (vorticity confinement, weather settings) are silently dropped. Override the returned `desc` instead.
+
+**Fixed (2026-12-02):**
+
+- **Constants:** `R_GAS` is 8.314 J/(mol·K). Latent heats are 2,501 kJ/kg for vaporization, 2,834 for sublimation and 334 for fusion, each used for its own phase change (one 438 kJ/kg value served all three).
+- **Ground-air exchange as fluxes** (`apply_emission`). Each flux is spread over the cells of the 18 m surface layer by their share, divided by their height, so every grid gets the same heat per square metre and second. The surface layer's e-folding length no longer has dt in it.
+  - **The ground's own warmth and moisture:** a bulk transfer law, flux = ρ c_p u (T_ground − T_air) with u = 0.05 m/s, about 240 W/m² over ground 4 K warmer than the air. It's integrated exactly over dt and converted to the potential temperature the air holds.
+  - **The fire:** heats the air by its combustion heat. Burned fuel × 18.78 MJ/kg × a convective fraction of 0.7 gives about 250 kW/m² where the model's fuel burns at its full rate. Measured flaming-zone intensities are about 0.1–1 MW/m².
+  - **Smoke:** ash is a concentration in kg/m³, with a particulate yield of 0.5% of the burned fuel (grass fires: about 0.5–1%). The renderer uses a mass extinction coefficient of 3.5 m²/g (wildfire smoke: about 3–5).
+- **Ambient humidity:** the air starts with relative humidity `emitRelativeHumidity` up to 3 km (drier above) and brings it in through open faces. It used to start dry, so clouds formed only from vapor that the ground's instant saturation added.
+- **Flames** glow near the ground at the burning ground's temperature, fading into the air's over the surface layer (rendering only): flames are thinner than a cell.
+- **Scene dimensions:**
+  - **Per-scene `extent`:** in `scenes.json` (and `DCGridSceneView.extent`): the length `resolution` cells span. The wildfire is 5 km instead of 10, so its physically sized plume fills the frame much as the old one did. (At 2.5 km, the smoke filled the domain within 300 steps.)
+  - **Hill and ignition:** the hill rises by a fifth of the domain's width, and the ignition ellipse is a fixed share of the domain, half as elongated as before (four cells wide at 64³).
+  - **Clouds over mountains:** humidity 0.85 instead of 0.7, since the ground no longer saturates the air instantly.
+  - **Thumbnail:** the demo's wildfire thumbnail is taken at step 200.
+- **`describeScene(scene, resolution, base)`** in the npm package merges `base` over the scene as a JSON merge patch (npm test).
+
+**After the fix** (wildfire at 5 km; fastest updraft in fluid cells, leaving out cells mostly inside the terrain, where velocity is not constrained):
+
+| | t = 100 s | 200 s | 300 s |
+|---|---:|---:|---:|
+| 64³ (78 m cells), dt 1 | 12 m/s | 38 m/s | 32 m/s |
+| 128³ (39 m) | 29 m/s | 29 m/s | 31 m/s |
+| 256³ (20 m) | 36 m/s | 32 m/s | 40 m/s |
+
+| Fastest updraft after 120 s | dt 1 | dt 0.5 | dt 0.25 |
+|---|---:|---:|---:|
+| 64³ | 19 m/s | 13 m/s | 10 m/s |
+| 128³ | 29 m/s | 18 m/s | 15 m/s |
+
+- Before the fix: 120–560 m/s, growing as the step shrank.
+- Now every value is within the 10–50 m/s of real fire plumes, and the three resolutions agree from 100 s on.
+- Smaller steps still give somewhat weaker updrafts (about 2× from dt 1 to 0.25). This fits the extra smoothing of more semi-Lagrangian steps and the surface model's fire spread, which also steps with dt; it is not the earlier runaway.
+
+**Look:**
+- **Wildfire:** a column rises over the burn scar, ringed by a glowing front. The smoke is denser than before (the old code reset smoke near the ground every step), and over the cooled burn it stays low.
+- **Clouds over mountains:** forms its cloud on the upwind side of the main peak and along the ridge, as the README image shows. It forms as ice: the reference atmosphere is below freezing above sea level.
+- **Golden images:** both weather scenes' are updated; the other five are unchanged.

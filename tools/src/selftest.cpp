@@ -402,7 +402,7 @@ void testWeatherScene(const Device& gpu) {
     expect(ws.wind[0] == 10, "without it the weather settings stay");
   }
   const uint32_t n = 32;
-  const float cell = 10000.f / 64;  // meters
+  const float cell = desc.cellSize;  // meters (the scene's extent / 64)
   Texture scalar = fieldTexture(ctx, n, WGPUTextureFormat_R32Float);
   Texture vector = fieldTexture(ctx, n, WGPUTextureFormat_RGBA32Float);
   auto at = [&](const std::vector<float>& v, uint32_t channels, float fx, float fy, float fz) {

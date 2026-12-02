@@ -3,12 +3,16 @@
 // Snow and graupel are left out: all their rates are zero in the original parameters.
 
 // Physical constants (namespace Weather)
-const R_GAS: f32 = 8.134;
+// Gas constant (J/(mol K)); the original code had 8.134
+const R_GAS: f32 = 8.314;
 const GRAVITY: f32 = 9.81;
 const M_W: f32 = 18.02e-3;
 const M_AIR: f32 = 28.96e-3;
-const RD: f32 = 8.134 / 28.96e-3;
-const LATENT: f32 = 438e3;
+const RD: f32 = R_GAS / M_AIR;
+// Latent heats (J/kg) of vaporization, sublimation and fusion; the original code used 438e3 for all three
+const LATENT_VAPORIZATION: f32 = 2.501e6;
+const LATENT_SUBLIMATION: f32 = 2.834e6;
+const LATENT_FUSION: f32 = 3.34e5;
 const GAMMA_L: f32 = 1.4;
 const GAMMA_V: f32 = 1.33;
 
@@ -36,7 +40,19 @@ const FUEL_MASS_RATE: f32 = .562963;
 const FUEL_CALORIFIC_VALUE: f32 = 18777.775391;
 const FUEL_HEAT_TRANSFER_WET: f32 = 3e-4;
 const FUEL_HEAT_TRANSFER_DRY: f32 = 1.5e-4;
-const MASS_TO_ASH_RATE: f32 = .0006;
+// Smoke yield: particulate mass per burned fuel mass (measured emission factors for grass and
+// savanna fires are about 0.5-1%)
+const MASS_TO_ASH_RATE: f32 = .005;
+// Bulk transfer velocity (m/s) of heat and vapor between the ground and the air: a flux of
+// rho c_p u (T_ground - T_air), about 240 W/m² over ground 4 K warmer than the air
+const SURFACE_EXCHANGE_VELOCITY: f32 = .05;
+// A fire heats the air by the heat its fuel releases (J/kg; FUEL_CALORIFIC_VALUE is the same in
+// kJ/kg), of which about 70% is carried off by the hot gases and the rest radiated: about 250 kW/m²
+// where fuel burns at FUEL_MASS_LOSS_RATE
+const COMBUSTION_HEAT: f32 = 18.78e6;
+const CONVECTIVE_FRACTION: f32 = .7;
+// Heat capacity of air at constant pressure, J/(kg K)
+const CP_AIR: f32 = 1005.0;
 const HEAT_TO_TEMPERATURE: f32 = .888889;
 const RAIN_TERMINAL_VELOCITY: f32 = 10.0;
 const RAIN_ALPHA_AUTOCONVERSION: f32 = .4;
@@ -86,6 +102,22 @@ fn potentialTemperature(absolute: f32, altitude: f32, vapor: f32) -> f32 {
 
 fn defaultTemperature(altitude: f32) -> f32 { return potentialTemperature(ISAT(altitude), altitude, 0.0); }
 
+// The ambient air's vapor: relative humidity emitRelativeHumidity up to AMBIENT_HUMIDITY_HEIGHT
+// (about the lower troposphere's), falling off over 1.5 km above, at the ambient temperature. The
+// air starts with it and brings it in through open faces (it started dry, so clouds formed only
+// from vapor the ground had added)
+const AMBIENT_HUMIDITY_HEIGHT: f32 = 3000.0;
+fn defaultVapor(altitude: f32) -> f32 {
+  let rh = emitRelativeHumidity() * exp(-max(0.0, altitude - AMBIENT_HUMIDITY_HEIGHT) / 1500.0);
+  return rh * qvs(ISAT(altitude), ISAp(altitude));
+}
+
+fn defaultQuantity(field: u32, altitude: f32) -> f32 {
+  if (field == W_T) { return defaultTemperature(altitude); }
+  if (field == W_VAPOR) { return defaultVapor(altitude); }
+  return 0.0;
+}
+
 fn calcRadiativeCooling(thermal: f32, ambient: f32) -> f32 {
   let dT = thermal - ambient;
   let dT2 = dT * dT;
@@ -102,12 +134,12 @@ fn calcBuoyancy(temperature: f32, vapor: f32, cloud: f32, altitude: f32) -> f32 
 // Timestep independent diffusion
 fn calcDiffusionAlpha(strength: f32) -> f32 { return 1.0 - exp(-strength * params.dt); }
 
-// Diffusion strength with the ground over [0, SURFACE_DIFFUSION_HEIGHT]
-fn calcDiffusionStrength(x: i32, y: i32, z: i32, scale: i32) -> f32 {
-  let alpha = 1.0 / (SURFACE_DIFFUSION_HEIGHT * params.dt);
+// The share of the ground's fluxes a cell receives: its part of a layer that falls off as
+// exp(-height / SURFACE_DIFFUSION_HEIGHT) above the ground (the shares of a column add up to 1)
+fn surfaceLayerShare(x: i32, y: i32, z: i32, scale: i32) -> f32 {
   let h = sGet(S_HEIGHT, mip2Idx(x, z, scale));
   let dy = f32(y * scale) * params.dx - h;
-  return exp(-max(0.0, dy) * alpha) - exp(-max(0.0, dy + f32(scale) * params.dx) * alpha);
+  return exp(-max(0.0, dy) / SURFACE_DIFFUSION_HEIGHT) - exp(-max(0.0, dy + f32(scale) * params.dx) / SURFACE_DIFFUSION_HEIGHT);
 }
 
 fn cellAltitude(c: Cell) -> f32 { return (f32(c.pos.y) + .5) * f32(1 << c.level) * params.dx; }
@@ -123,13 +155,31 @@ fn apply_emission(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
   if (isOutside(p.x, p.y, p.z, scale)) { return; }
 
   let m = mip2Idx(p.x, p.z, scale);
+  let share = surfaceLayerShare(p.x, p.y, p.z, scale);
+  if (share <= 0.0) { return; }
   let altitude = cellAltitude(c);
-  let q_vs = qvs(ISAT(altitude) + emitHeat() * sGet(S_GHEAT, m), ISAp(altitude));
-  let strength = calcDiffusionStrength(p.x, p.y, p.z, scale);
+  let ground = sGet(S_HEIGHT, m);
   let i = c.cellIndex;
-  wSet(W_T, i, wGet(W_T, i) + (sGet(S_T, m) - wGet(W_T, i)) * strength);
-  wSet(W_VAPOR, i, wGet(W_VAPOR, i) + (sGet(S_HUM, m) * q_vs - wGet(W_VAPOR, i)) * strength);
-  wSet(W_ASH, i, wGet(W_ASH, i) + (sGet(S_ASH, m) - wGet(W_ASH, i)) * strength);
+  let vapor = wGet(W_VAPOR, i);
+  // Fluxes into the cell spread over its height: heat and vapor by the bulk transfer law, which
+  // relaxes the cell towards the ground's values at the rate u × share / height (integrated exactly
+  // over the step), so a fine and a coarse grid get the same heat per square meter and second
+  let height = f32(scale) * params.dx;
+  let relax = 1.0 - exp(-SURFACE_EXCHANGE_VELOCITY * share / height * params.dt);
+  // The ground's own warmth (not the fire's, which comes from its combustion heat below), as the
+  // potential temperature the air holds
+  let warmGround = ISAT(ground) + emitHeat() * sGet(S_GHEAT, m);
+  var temperature = wGet(W_T, i) + (potentialTemperature(warmGround, ground, vapor) - wGet(W_T, i)) * relax;
+  let q_vs = qvs(ISAT(altitude) + emitHeat() * sGet(S_GHEAT, m), ISAp(altitude));
+  wSet(W_VAPOR, i, vapor + (sGet(S_HUM, m) * q_vs - vapor) * relax);
+  // The fuel this step burned per square meter (S_ASH: its smoke, kg per finest surface cell)
+  let burned = sGet(S_ASH, m) / MASS_TO_ASH_RATE / (params.dx * params.dx);
+  // Its convective heat, spread over the layer like the other fluxes, in the air's density
+  let density = ISAp(altitude) / (RD * ISAT(altitude));
+  temperature += CONVECTIVE_FRACTION * COMBUSTION_HEAT * burned * share / (density * CP_AIR * height);
+  wSet(W_T, i, temperature);
+  // Smoke as a concentration in kg/m³
+  wSet(W_ASH, i, wGet(W_ASH, i) + burned * MASS_TO_ASH_RATE * share / height);
 }
 
 @compute @workgroup_size(64)
@@ -143,10 +193,7 @@ fn apply_buoyancy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw
 }
 
 fn quantityBndCond(q: f32, field: u32, p: vec3i, scale: i32) -> f32 {
-  if (isOutside(p.x, p.y, p.z, scale)) {
-    if (field == W_T) { return defaultTemperature((f32(p.y) + .5) * f32(scale) * params.dx); }
-    return 0.0;
-  }
+  if (isOutside(p.x, p.y, p.z, scale)) { return defaultQuantity(field, (f32(p.y) + .5) * f32(scale) * params.dx); }
   return q;
 }
 
@@ -168,7 +215,7 @@ fn advect_quantities(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups)
     let field = first + f;
     var q = 0.0;
     if (s.wAcc < 1e-6) {
-      if (field == W_T) { q = defaultTemperature(back.y * params.dx); }
+      q = defaultQuantity(field, back.y * params.dx);
     } else {
       for (var k = 0u; k < 8u; k++) {
         q += quantityBndCond(wGet(field, s.i[k]), field, s.x0.xyz + cornerOffset(k), s.scale) * s.w[k];
@@ -268,7 +315,8 @@ fn apply_state_transitions(@builtin(workgroup_id) wid: vec3u, @builtin(num_workg
   let xv = calcXi(vapor);
   let gTh = gammaThermal(xv);
   let cpTh = gTh * R_GAS / (airMass(xv) * (gTh - 1.0));
-  temperature -= LATENT / cpTh * (calcXiAbs(totalVaporized) + calcXiAbs(totalSublimated) + calcXiAbs(totalMelted));
+  temperature -= (LATENT_VAPORIZATION * calcXiAbs(totalVaporized) + LATENT_SUBLIMATION * calcXiAbs(totalSublimated) +
+                  LATENT_FUSION * calcXiAbs(totalMelted)) / cpTh;
   temperature += calcRadiativeCooling(tThermal, tAir);
 
   wSet(W_T, i, temperature);

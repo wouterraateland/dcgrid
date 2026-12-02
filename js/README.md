@@ -56,7 +56,7 @@ Instead of a `Volume`, `setSolid` and `setSource` take a 3D `GPUTexture` of your
 
 In weather scenes (`weather` in the description) the terrain joins the solids, and faces and sources apply as in other scenes: a density source adds smoke. `wind` faces let the weather's horizontal wind blow through; the preset weather scenes use them on the four sides. `sim.setTerrain({ size: [nx, nz], height, fuel?, humidity?, heat? })` replaces the procedural terrain with heights in meters (and optional factors on the ground maps); `null` brings it back.
 
-`dcgrid.describeScene(scene, resolution)` and `sim.applyScene(scene)` load the five preset scenes of the demo by index or by name (`dcgrid.scenes`: sphere obstacle, open plume, wind over hills, wildfire, clouds over mountains; the last two use the weather extension). A preset scene's inflow maps follow later changes to their faces' velocity and density in `sim.setStepParams`; maps you set with `setInflowMap` are kept as given.
+`dcgrid.describeScene(scene, resolution, base?)` and `sim.applyScene(scene)` load the five preset scenes of the demo by index or by name. `resolution` is cells per `view.extent` meters (10 km for most scenes, 5 km for the wildfire); every field of `base` overrides the scene's, and objects such as `faces` and `weather` merge field by field, so `{ weather: { ignite: false } }` keeps the rest of the scene's weather. The scenes are, in order (`dcgrid.scenes`): sphere obstacle, open plume, wind over hills, wildfire and clouds over mountains; the last two use the weather extension. A preset scene's inflow maps follow later changes to their faces' velocity and density in `sim.setStepParams`; maps you set with `setInflowMap` are kept as given.
 
 ## Physics
 

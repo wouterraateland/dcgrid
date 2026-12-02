@@ -412,21 +412,27 @@ EMSCRIPTEN_KEEPALIVE char* dcgridJsDefaults() {
   return toJs({{"desc", descToJson(d)}, {"render", settingsToJson(s)}});
 }
 
-/** {desc, view, render} of a preset scene, or null. `base` keeps grid, maxBlocks, criterion. */
+/**
+ * {desc, view, render} of a preset scene, or null. Every field of `base` overrides the scene's
+ * (objects such as faces and weather merge field by field, as a JSON merge patch).
+ */
 EMSCRIPTEN_KEEPALIVE char* dcgridJsDescribeScene(uint32_t scene, uint32_t resolution, const char* base) {
   char* out = nullptr;
   guarded([&] {
+    const json overrides = json::parse(base);
     // Without "weather" in base, weather scenes chain the library's struct
     DCGridWeatherDesc weather;
-    DCGridDesc d = descFromJson(json::parse(base), weather);
+    DCGridDesc d = descFromJson(overrides, weather);
     DCGridSceneView view;
     const DCGridResult r = dcgridSceneDescribe(scene, resolution, &d, &view);
     if (r != DCGRID_SUCCESS) return r;
     DCGridRenderSettings s;
     dcgridRenderSettingsDefaults(&s);
     dcgridSceneRenderSettings(scene, &s);
-    out = toJs({{"desc", descToJson(d)},
-                {"view", {{"shape", array(view.shape)}, {"yaw", view.yaw}, {"pitch", view.pitch}, {"zoom", view.zoom}}},
+    json desc = descToJson(d);
+    desc.merge_patch(overrides);
+    out = toJs({{"desc", desc},
+                {"view", {{"shape", array(view.shape)}, {"extent", view.extent}, {"yaw", view.yaw}, {"pitch", view.pitch}, {"zoom", view.zoom}}},
                 {"render", settingsToJson(s)}});
     return DCGRID_SUCCESS;
   });

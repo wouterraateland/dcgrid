@@ -49,6 +49,18 @@ test("finds scenes by name", () => {
   assert.throws(() => dcgrid.describeScene(99, 64), (e) => e.code === "invalid_argument");
 });
 
+test("overrides a scene's settings with the base description", () => {
+  const preset = dcgrid.describeScene("Wildfire", 64).desc;
+  const desc = dcgrid.describeScene("Wildfire", 64, { vorticityConfinement: 0, maxBlocks: 1234, weather: { ignite: false }, faces: { "+y": { type: "outflow" } } }).desc;
+  assert.equal(desc.vorticityConfinement, 0);
+  assert.equal(desc.maxBlocks, 1234);
+  assert.equal(desc.weather.ignite, false);
+  assert.deepEqual(desc.weather.wind, preset.weather.wind, "the rest of the weather is the scene's");
+  assert.equal(desc.faces["+y"].type, "outflow");
+  assert.equal(desc.faces["-x"].type, preset.faces["-x"].type, "the other faces are the scene's");
+  assert.deepEqual(desc.size, preset.size);
+});
+
 test("frames a scene with an orbit camera", () => {
   const orbit = sceneOrbit(dcgrid.describeScene(0, 64).view);
   const camera = orbitCamera(orbit);
@@ -213,7 +225,8 @@ test("reads fields back to the CPU, weather fields too", async () => {
   await sim.whenReady();
   sim.applyScene("Wildfire");
   assert.equal((await early).length, 512, "a read before the simulation is ready waits for it");
-  for (let i = 0; i < 10; i++) sim.step();
+  // The ground heats the air by a heat flux: tens of seconds for the fire to show
+  for (let i = 0; i < 30; i++) sim.step();
   const n = 32;
   const [density, velocity, temperature] = await Promise.all([
     sim.readField("density", [n, n, n]),
