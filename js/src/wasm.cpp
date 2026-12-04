@@ -185,6 +185,8 @@ json settingsToJson(const DCGridRenderSettings& s) {
           {"precise", s.precise != 0},
           {"antialiasing", s.antialiasing},
           {"shadowSamples", s.shadowSamples},
+          {"raymarchStep", s.raymarchStep},
+          {"sampleLightVolume", s.sampleLightVolume != 0},
           {"ambient", s.ambient},
           {"backgroundColor", array(s.backgroundColor)},
           {"floorColor", array(s.floorColor)},
@@ -247,6 +249,8 @@ DCGridRenderSettings settingsFromJson(const json& j) {
   if (j.contains("precise")) s.precise = j["precise"].get<bool>();
   if (j.contains("antialiasing")) s.antialiasing = j["antialiasing"];
   if (j.contains("shadowSamples")) s.shadowSamples = j["shadowSamples"];
+  if (j.contains("raymarchStep")) s.raymarchStep = j["raymarchStep"];
+  if (j.contains("sampleLightVolume")) s.sampleLightVolume = j["sampleLightVolume"].get<bool>();
   if (j.contains("ambient")) s.ambient = j["ambient"];
   readArray(j, "backgroundColor", s.backgroundColor);
   readArray(j, "floorColor", s.floorColor);

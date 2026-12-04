@@ -105,6 +105,7 @@ The window has the same scenes, settings and controls as the browser. Other mode
 ./tools/build/dcgrid --render --scene Wildfire --fields density,temperature,velocity --format vdb  # or OpenVDB files
 ./tools/build/dcgrid --benchmark            # step and render times per configuration
 ./tools/build/dcgrid --benchmark --profile  # GPU time per kernel (timestamp queries) and CPU timers
+./tools/build/dcgrid --realtime --res 128 --blocks 8000 --size 640x360 --step 1 --from-light 1  # frame times
 ./tools/build/dcgrid --check                # check the device and the params layout
 ./tools/build/dcgrid --selftest             # check the C API numerically on both grids
 ./tools/build/dcgrid --golden tests/golden  # compare preset renders with the reference images

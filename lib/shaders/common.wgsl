@@ -9,6 +9,8 @@ struct Params {
   densityDecay: f32,
   renderSolids: u32, renderShadows: u32, renderPrecise: u32, renderChannel: u32,
   aaSamples: f32, ambient: f32, shadowSamples: u32,
+  // Raymarch step length in cells of the level sampled last; raymarch the light volume's density
+  raymarchStep: f32, sampleLightVolume: u32,
   backgroundColor: vec4f, floorColor: vec4f, smokeColor: vec4f,
   // Solid color: solidColor at the floor, blending to solidColorTop.rgb at solidColorTop.w × gy
   // (no blend when w = 0)

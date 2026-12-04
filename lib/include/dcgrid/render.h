@@ -91,6 +91,18 @@ typedef struct DCGridRenderSettings {
   /** Samples per pixel along each axis. */
   uint32_t antialiasing;
   uint32_t shadowSamples;
+  /**
+   * Raymarch step length in cells of the level sampled last (0: 0.5, half a cell). Longer steps cost
+   * proportionally less and blur thin smoke features; 1 to 2 suit real-time use.
+   */
+  float raymarchStep;
+  /**
+   * Raymarch the light volume's density (lightResolution voxels along the longest axis, hardware
+   * filtered) instead of the grid: on the adaptive grid several times cheaper, at the light volume's
+   * resolution. Smoke only: extra scalar fields shade with the smoke's color and nothing glows; weather
+   * scenes always sample the grid.
+   */
+  uint32_t sampleLightVolume;
   float ambient;
   float backgroundColor[3], floorColor[3], smokeColor[3];
   /** Solid color at the floor, blending to solidColorTop at solidColorHeight × the domain height (0: no blend). */

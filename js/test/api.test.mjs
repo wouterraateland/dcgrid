@@ -725,6 +725,41 @@ test("sharpens shadows with a finer light volume", async () => {
   sim.destroy();
 });
 
+test("raymarches with longer steps or from the light volume, much as by default", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { maxBlocks: 2000 });
+  const sim = dcgrid.create(device, scene.desc);
+  sim.applyScene("Open plume");
+  const renderer = sim.createRenderer();
+  await renderer.whenReady();
+  for (let i = 0; i < 30; i++) sim.step();
+  await sim.idle();
+  const W = 160, H = 90;
+  const shot = async (settings) => {
+    const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC });
+    renderer.render(orbitCamera(sceneOrbit(scene.view)), { ...scene.render, ...settings }, target);
+    const buffer = device.createBuffer({ size: 768 * H, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: 768 }, [W, H]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(buffer.getMappedRange()).slice();
+    buffer.unmap();
+    return px;
+  };
+  const meanDiff = (a, b) => a.reduce((n, x, i) => n + Math.abs(x - b[i]), 0) / a.length;
+  const defaults = dcgrid.defaults().render;
+  assert.equal(defaults.raymarchStep, 0);
+  assert.equal(defaults.sampleLightVolume, false);
+  const base = await shot({});
+  assert.equal(meanDiff(base, await shot({ raymarchStep: 0.5 })), 0, "0 is half a cell");
+  for (const settings of [{ raymarchStep: 1 }, { raymarchStep: 1, sampleLightVolume: true }, { raymarchStep: 1.5, sampleLightVolume: true, lightResolution: 32 }]) {
+    const d = meanDiff(base, await shot(settings));
+    assert.ok(d > 0 && d < 4, `${JSON.stringify(settings)} differs a little (${d.toFixed(2)} of 255 per channel)`);
+  }
+  renderer.destroy();
+  sim.destroy();
+});
+
 test("moves the debug slice and sets its range", async () => {
   const scene = dcgrid.describeScene("Open plume", 64, { grid: "uniform" });
   const sim = dcgrid.create(device, scene.desc);

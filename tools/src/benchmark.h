@@ -39,10 +39,24 @@ struct RenderOptions {
   std::string format = "npy";
   /** Texels per axis of the written fields (0: the grid's cells, at most 256 along the longest axis). */
   uint32_t fieldSize[3] = {0, 0, 0};
+  /** --realtime: light volume voxels along the longest axis (0: the default), shadow samples, frames. */
+  uint32_t lightResolution = 0;
+  uint32_t shadowSamples = 32;
+  float raymarchStep = 0;
+  bool sampleLightVolume = false;
+  /** --realtime: write the last frame to this PNG file (empty: none). */
+  std::string png;
+  int frames = 300;
 };
 
 /** Offline rendering (dcgrid --render): runs a scene and writes frames to PNG files. */
 int runRender(const RenderOptions& options);
+
+/**
+ * dcgrid --realtime: a step and a render per frame, at most two frames in flight, as an interactive
+ * host runs them; prints frame times (wall clock) and the GPU time per frame.
+ */
+int runRealtime(const RenderOptions& options);
 
 /** dcgrid --golden <dir> [--update]: compares preset renders with reference PNGs; returns the exit code. */
 int runGolden(const std::string& dir, bool update);

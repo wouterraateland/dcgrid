@@ -528,6 +528,8 @@ async function main() {
     rendering.addBinding(render, "precise", { label: "Trilinear" }),
     rendering.addBinding(render, "antialiasing", { label: "AA", min: 1, max: 8, step: 1, format: (v: number) => `${v}×${v}` }),
     rendering.addBinding(render, "shadowSamples", { label: "Shadow samples", min: 4, max: 100, step: 1 }),
+    rendering.addBinding(render, "raymarchStep", { label: "Raymarch step", options: { "½ cell": 0, "1 cell": 1, "2 cells": 2 } }),
+    rendering.addBinding(render, "sampleLightVolume", { label: "From light volume" }),
     rendering.addBinding(render, "lightResolution", { label: "Light volume", options: { "64³": 64, "128³": 0, "256³": 256, "512³": 512 } }),
   ];
   rendering
@@ -734,6 +736,8 @@ async function main() {
     "render.precise": { obj: R },
     "render.antialiasing": { obj: R },
     "render.shadowSamples": { obj: R },
+    "render.raymarchStep": { obj: R },
+    "render.sampleLightVolume": { obj: R },
     "render.backgroundColor": { obj: R },
     "render.smokeColor": { obj: R },
     "render.solidColor": { obj: R, scene: true },
@@ -837,6 +841,8 @@ async function main() {
     precise: render.precise,
     antialiasing: render.antialiasing,
     shadowSamples: render.shadowSamples,
+    raymarchStep: render.raymarchStep,
+    sampleLightVolume: render.sampleLightVolume,
     lightResolution: render.lightResolution,
     sliceAxis: render.sliceAxis,
     slicePosition: render.slicePosition,

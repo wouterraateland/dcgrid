@@ -321,6 +321,14 @@ export interface RenderSettings {
   precise: boolean;
   antialiasing: number;
   shadowSamples: number;
+  /** Raymarch step length in cells (0: half a cell); 1 to 2 for real-time use, at some blur. */
+  raymarchStep: number;
+  /**
+   * Raymarch the light volume's density (lightResolution voxels along the longest side) instead of
+   * the grid: several times cheaper on the adaptive grid, at that resolution. Smoke only (no extra
+   * field colors or glow); weather scenes always sample the grid.
+   */
+  sampleLightVolume: boolean;
   ambient: number;
   /** Behind the scene when rendering into a canvas (texture targets get alpha instead). */
   backgroundColor: Vec3;

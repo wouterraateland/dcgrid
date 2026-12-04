@@ -458,6 +458,83 @@ int runBenchmark(const BenchmarkOptions& options) {
   return 0;
 }
 
+int runRealtime(const RenderOptions& options) {
+  const uint32_t scene = findScene(options.scene);
+  Device gpu;
+  gpu.create();
+  Texture out = renderTarget(gpu.ctx, options.width, options.height);
+  auto session = createSession(gpu, scene, options.dcgrid, uint32_t(options.resolution), options.blocks);
+  session->settings.shadowSamples = options.shadowSamples;
+  session->settings.lightResolution = options.lightResolution;
+  session->settings.raymarchStep = options.raymarchStep;
+  session->settings.sampleLightVolume = options.sampleLightVolume;
+  session->waitReady();
+  const DCGridCamera cam = cameraState(frameScene(session->view()));
+  DCGridStats grid;
+  dcgridGetStats(session->sim(), &grid);
+
+  // A frame: wait until at most one step and no render is in flight, then submit a step and a render
+  auto frame = [&] {
+    waitUntil(gpu.ctx, [&] {
+      session->poll();
+      return dcgridStepsInFlight(session->sim()) <= 1 && !dcgridRendererBusy(session->renderer());
+    });
+    session->step();
+    session->render(cam, out.texture);
+  };
+  for (int i = 0; i < 100; i++) frame();  // let the smoke and the grid develop
+  session->waitIdle();
+  std::vector<double> intervals;
+  auto last = Clock::now();
+  const auto t0 = last;
+  for (int i = 0; i < options.frames; i++) {
+    frame();
+    const auto t = Clock::now();
+    intervals.push_back(seconds(last, t));
+    last = t;
+  }
+  session->waitIdle();
+  const double total = seconds(t0, Clock::now());
+  // GPU time of a step and a render alone, each waited for
+  std::vector<double> steps, renders;
+  for (int i = 0; i < 20; i++) {
+    auto s = Clock::now();
+    session->step();
+    session->waitIdle();
+    steps.push_back(seconds(s, Clock::now()));
+    s = Clock::now();
+    session->render(cam, out.texture);
+    session->waitIdle();
+    renders.push_back(seconds(s, Clock::now()));
+  }
+  const Stats f = stats(intervals), st = stats(steps), r = stats(renders);
+  if (!options.png.empty()) savePng(gpu.ctx, out, options.png);
+  std::printf("%s, %s %d (%u blocks) at %ux%u, light %u%s, %u shadow samples, step %.1f on %s: %.2f ms per frame "
+              "(%.1f fps; median %.2f, p90 %.2f); alone: step %.2f ms, render %.2f ms;%s\n",
+              dcgridSceneName(scene), options.dcgrid ? "DCGrid" : "uniform", options.resolution, options.blocks, options.width,
+              options.height, options.lightResolution, options.sampleLightVolume ? " (sampled)" : "", options.shadowSamples,
+              options.raymarchStep, gpu.adapterName.c_str(),
+              total * 1000 / options.frames, options.frames / total, f.median, f.p90, st.median, r.median,
+              statsLine(session->sim()).c_str());
+  if (std::getenv("DCGRID_REALTIME_PROFILE")) {
+    profiler.clear();
+    profiler.enabled = true;
+    for (int i = 0; i < 10; i++) {
+      session->step();
+      session->waitIdle();
+    }
+    printGpuProfile("Step", "step", 10, st.median);
+    profiler.clear();
+    for (int i = 0; i < 10; i++) {
+      session->render(cam, out.texture);
+      session->waitIdle();
+    }
+    profiler.enabled = false;
+    printGpuProfile("Render", "frame", 10, r.median);
+  }
+  return 0;
+}
+
 int runRender(const RenderOptions& options) {
   const uint32_t scene = findScene(options.scene);
   Device gpu;

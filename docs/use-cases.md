@@ -90,6 +90,7 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 | T8 | prototype | `dcgrid --render --format vdb` and `sim.exportVdb()` in the npm package write OpenVDB files that Blender loads; see below |
 | T11 | met | [examples/batch](../examples/batch): randomized runs as NumPy or VDB, reproducible, with throughput; see below |
 | T9 | met | `dcgridMeshToSdf` and `dcgrid.meshToSdf()`: 100k triangles at 128³ in 70 ms natively (8 threads), 0.21–0.36 s in WebAssembly; see below |
+| T2 | met on M1 | 14.6 ms per frame for a 128 adaptive grid at 640×360 (`raymarchStep` 1, `sampleLightVolume`), 6.4 ms for uniform 64; laptop GPUs and browsers not measured; see below |
 | T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode`: 4.9–5.8 s cold (was 9.1–9.4 s), see option 3 below |
 
 ### T1 findings (2026-12-02)
@@ -160,6 +161,32 @@ Followed up:
 1. **Timing-independent adaptation: deferred.** Scores describe the topology they were computed on, so a readback requested in step N must be applied before any other adaptation. With a lag of one step, that means waiting for it, which the example already does. Overlapping steps and exact results together would need adapting every other step on a fixed two-step lag, which changes the dynamics, for at most 13% more throughput (128³, two simulations at once; waiting already wins at 64³). Not worth the library change unless interactive use needs exact runs.
 2. **Python: a helper, not bindings.** [examples/batch/python/dcgrid_batch.py](../examples/batch/python/dcgrid_batch.py) writes scenes as JSON, runs the example with `--scenes`, and loads the fields as memory-mapped numpy arrays; [sweep.py](../examples/batch/python/sweep.py) runs a crosswind sweep written in Python, where the smoke's centre moves downwind with the wind (1.9 km at 0 m/s, 4.1 km at 20–40 m/s, where it starts leaving through the outflow face). It still needs Node. Real Python bindings (a native module on the C API with Dawn, built as wheels per platform) are a project of their own.
 3. **Scenario variety: done.** Plumes now carry heat in a temperature field half the time and have moving spheres; weather runs vary the wildfire and clouds presets' wind, heat, humidity and ignition. `--scenes` replays a run's meta.json exactly (checked: the same density as the generated run, and the moving solids move and bounce). Wildfire runs at 64³ reach 260–400 m/s updrafts, which is worth a look at the preset's physics at low resolution.
+
+### T2 findings (2026-12-04)
+
+Measured with `dcgrid --realtime`. Each frame records a step and a render, with at most one step and no render already in flight, as the demo and an interactive host run them. Times are the wall clock per frame over 400 frames after 100 to let the smoke develop, native on M1. The render scales up to the window, as the demo's `scale` does.
+
+**Where a frame went** (sphere scene, 128 adaptive grid, 8000 blocks, 640×360): 7 ms step, 50 ms render, 54 ms per frame. The raymarch pass was 98% of the render. Three changes brought it to 8 ms:
+
+1. **Surface marches stop at the domain** (always on). Most of the image is floor, and each floor pixel sphere-traced the solids toward the sun for up to 100 steps; rays that missed went on until they were far away. Camera rays traced the solids all the way to the floor. Both now run only where the ray crosses the domain: solids outside it take no part in the simulation either. At 1280×720 on the uniform 128 grid the raymarch fell from 35 to 11 ms without solids, and the uniform 64 render from 15 to 4 ms at 640×360. The golden images still match; the weather scenes differ by a few hundred pixels at the terrain's edge.
+2. **`raymarchStep`** (new): the raymarch's step in cells, half a cell by default. One cell cut the adaptive render from 34 to 21 ms with little visible change.
+3. **`sampleLightVolume`** (new): raymarch the density the light volume already holds, a texture recomputed after each step at `lightResolution`, with hardware filtering, instead of looking cells up in the adaptive grid's hash table. It cut the render from 21 to 8 ms. It renders smoke only: extra fields' colors and glow need the grid, and weather scenes always sample it. The resolution is the light volume's, by default 128 along the longest axis, so it shows less detail than the finest cells of a 256 domain.
+
+| Configuration (M1, native) | ms per frame | step alone | render alone |
+|---|---:|---:|---:|
+| Sphere, adaptive 128 (8000 blocks), 640×360, defaults | 54 | 7.0 | 50 |
+| Sphere, adaptive 128, 640×360, `raymarchStep` 1, `sampleLightVolume` | **14.7** | 7.4 | 8.1 |
+| Open plume, adaptive 128, 640×360, `raymarchStep` 1, `sampleLightVolume`, `lightResolution` 64 | 16.3 | 6.9 | 9.9 |
+| Open plume, same with `raymarchStep` 1.5 | **14.6** | 7.0 | 8.0 |
+| Sphere, uniform 64, 640×360, `raymarchStep` 1 | **6.4** | 2.6 | 4.5 |
+| Sphere, uniform 64, 1280×720, `raymarchStep` 1 | 11.5 | 2.7 | 10.3 |
+| Open plume, uniform 64, 1280×720, `raymarchStep` 1 | 10.1 | 1.3 | 9.2 |
+
+The open plume's domain is a 128³ cube, so its light volume is four times the sphere's (128 × 128 × 128 against 64 × 128 × 64). Recomputing it after every step cost 9.5 ms there, which is why it uses `lightResolution` 64. Rendered at 640×360, the plume looks nearly the same with each of these settings as with the defaults (76 ms per frame).
+
+**Real-time profile:** an adaptive grid of 128 with 8000 blocks, or a uniform grid of 64, rendered at half resolution (640×360 scaled to 720p), with `raymarchStep: 1` (1.5 for cube-shaped domains), `sampleLightVolume: true` on the adaptive grid, and `lightResolution: 64` where the domain is a cube.
+
+Not measured yet: a mid-range laptop GPU (the 33 ms half of T2) and browsers. The demo has both settings (Raymarch step, From light volume) for trying them in Chrome.
 
 ### T9 findings (2026-12-04)
 

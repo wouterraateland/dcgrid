@@ -158,6 +158,8 @@ std::vector<uint8_t> packParams(const DCGridDesc& d, const ViewState& view, cons
       {"aaSamples", float(std::max(1u, r.antialiasing))},
       {"ambient", r.ambient},
       {"shadowSamples", std::max(1u, r.shadowSamples)},
+      {"raymarchStep", r.raymarchStep > 0 ? r.raymarchStep : .5f},
+      {"sampleLightVolume", r.sampleLightVolume != 0},
       {"backgroundColor", vec3(r.backgroundColor)},
       {"floorColor", vec3(r.floorColor)},
       {"smokeColor", vec3(r.smokeColor)},

@@ -665,7 +665,10 @@ void usage() {
       "       dcgrid --render [--scene name|i] [--grid dcgrid|uniform] [--res d] [--blocks n] [--steps n]\n"
       "                       [--every n] [--out dir] [--size WxH] [--fields density,velocity,...]\n"
       "                       [--field-size WxHxD]   also write fields as NumPy arrays (.npy) with each frame\n"
-      "                       [--format npy|vdb]     or as one OpenVDB file (.vdb) per frame\n");
+      "                       [--format npy|vdb]     or as one OpenVDB file (.vdb) per frame\n"
+      "       dcgrid --realtime [--scene name|i] [--grid dcgrid|uniform] [--res d] [--blocks n] [--size WxH]\n"
+      "                       [--step cells] [--from-light 1] [--light n] [--shadow-samples n] [--frames n] [--png file]\n"
+      "                                              a step and a render per frame, as an interactive host runs them\n");
 }
 
 }  // namespace
@@ -691,7 +694,7 @@ int main(int argc, char** argv) {
       std::printf("%s: params layout matches the shader compiler (%zu bytes)\n", gpu.adapterName.c_str(), paramsSize());
       return 0;
     }
-    if (mode == "--benchmark" || mode == "--render") {
+    if (mode == "--benchmark" || mode == "--render" || mode == "--realtime") {
       BenchmarkOptions options;
       RenderOptions render;
       for (int i = 2; i < argc; i++) {
@@ -715,6 +718,12 @@ int main(int argc, char** argv) {
         else if (key == "--res") render.resolution = std::atoi(value.c_str());
         else if (key == "--blocks") render.blocks = uint32_t(std::atoi(value.c_str()));
         else if (key == "--every") render.every = std::atoi(value.c_str());
+        else if (key == "--light") render.lightResolution = uint32_t(std::atoi(value.c_str()));
+        else if (key == "--shadow-samples") render.shadowSamples = uint32_t(std::atoi(value.c_str()));
+        else if (key == "--frames") render.frames = std::atoi(value.c_str());
+        else if (key == "--step") render.raymarchStep = float(std::atof(value.c_str()));
+        else if (key == "--from-light") render.sampleLightVolume = value != "0";
+        else if (key == "--png") render.png = value;
         else if (key == "--out") render.out = value;
         else if (key == "--size") std::sscanf(value.c_str(), "%ux%u", &render.width, &render.height);
         else if (key == "--fields") {
@@ -733,6 +742,7 @@ int main(int argc, char** argv) {
           return 1;
         }
       }
+      if (mode == "--realtime") return runRealtime(render);
       return mode == "--benchmark" ? runBenchmark(options) : runRender(render);
     }
     int maxFrames = 0;

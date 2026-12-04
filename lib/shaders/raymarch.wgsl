@@ -72,6 +72,16 @@ fn renderSample(pos: vec3f) -> Aux {
   return aux;
 }
 
+// The smoke from the light volume (sampleLightVolume): its density, filtered, in the smoke's color;
+// scale: finest cells per light voxel
+fn lightVolumeSample(pos: vec3f) -> Aux {
+  var aux: Aux;
+  aux.density = textureSampleLevel(lightTex, lightSampler, pos * invDomainSize(), 0.0).g;
+  aux.scale = max(1, i32(round(f32(params.gx) / f32(textureDimensions(lightTex).x))));
+  aux.tint = smokeColorAt(max(aux.density, 0.0));
+  return aux;
+}
+
 fn safeDir(d: vec3f) -> vec3f {
   let s = select(vec3f(-1.0), vec3f(1.0), d >= vec3f(0.0));
   return select(d, s * 1e-7, abs(d) < vec3f(1e-7));
@@ -102,11 +112,11 @@ fn rayDomainIntersections(o: vec3f, dirInv: vec3f) -> vec2f {
 fn lightmarchChannel(origin: vec3f, sunDir: vec3f, sunDirInv: vec3f, withFluid: bool) -> f32 {
   var lightTransport = 1.0;
 
-  if (params.renderSolids != 0u && hasSolids()) {
-    var dScene = 0.0;
-    // The steps grow with the distance to the solids; far beyond them nothing can shade, and the
-    // march would otherwise run on to infinite positions
-    for (var i = 0; i < 100 && dScene < 1e12; i++) {
+  // Solids shade only within the domain: the march ends where the sun ray leaves it
+  let nfSolid = rayDomainIntersections(origin, sunDirInv);
+  if (params.renderSolids != 0u && hasSolids() && nfSolid.x < nfSolid.y && nfSolid.y > 0.0) {
+    var dScene = max(nfSolid.x, 0.0);
+    for (var i = 0; i < 100 && dScene < nfSolid.y; i++) {
       let sdf = sceneSDF(origin + sunDir * dScene);
       if (dScene > 0.0) {
         lightTransport = min(lightTransport, (sdf / dScene) / .06);
@@ -300,13 +310,15 @@ fn findSurface(origin: vec3f, dir: vec3f, dHost: f32) -> Surface {
     }
   }
 
-  // Scene
-  if (params.renderSolids != 0u && hasSolids()) {
+  // Scene: solids show within the domain, so the march runs only where the ray crosses it
+  let nf = rayDomainIntersections(origin, 1.0 / dir);
+  if (params.renderSolids != 0u && hasSolids() && nf.x < nf.y && nf.y > 0.0) {
     var sdf = FLT_MAX;
-    var dScene = 0.0;
+    var dScene = max(nf.x, 0.0);
+    let dLast = min(dSolid, nf.y);
     for (var i = 0; i < 100; i++) {
       sdf = sceneSDF(origin + dir * dScene);
-      if (sdf < 1e-1 || dScene >= dSolid) { break; }
+      if (sdf < 1e-1 || dScene >= dLast) { break; }
       dScene += sdf;
     }
     if (sdf < 1e-1 && dScene < dSolid) {
@@ -347,9 +359,9 @@ fn raymarchSegment(origin: vec3f, dir: vec3f, sunDir: vec3f, surface: Surface, d
       var dCurrent = max(max(nf.x, params.zNear), dStart);
       var pos = origin + dir * dCurrent;
       let dMax = min(min(nf.y, dSolid), dEnd);
-      // Half a cell per step, measured in cells of the level sampled last (DCGrid coarse regions
-      // get proportionally longer steps; the uniform grid always uses .5)
-      var stepLength = .5;
+      // raymarchStep cells per step (half a cell by default), measured in cells of the level sampled
+      // last (DCGrid coarse regions get proportionally longer steps)
+      var stepLength = params.raymarchStep;
       // Box around the last position found to hold matter; empty space is looked up outside it
       var boxLo = vec3f(1.0);
       var boxHi = vec3f(0.0);
@@ -371,8 +383,9 @@ fn raymarchSegment(origin: vec3f, dir: vec3f, sunDir: vec3f, surface: Surface, d
         dCurrent = min(max(dCurrent * STEP_MULTIPLIER, dCurrent + stepLength), dMax);
         pos = origin + dir * dCurrent;
         let mid = (prevPos + pos) * .5;
-        let aux = renderSample(mid);
-        stepLength = .5 * f32(aux.scale);
+        var aux: Aux;
+        if (params.sampleLightVolume != 0u && !isWeather()) { aux = lightVolumeSample(mid); } else { aux = renderSample(mid); }
+        stepLength = params.raymarchStep * f32(aux.scale);
         if (isWeather()) {
           if (aux.emit > 0.0) {
             mixColor(emissionColorAt(aux.emit), densityToAlpha(params.emissionOpacity * aux.emit, length(pos - prevPos)), &color);
