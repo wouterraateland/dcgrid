@@ -14,8 +14,8 @@
       // The configurations of the T2 table in docs/use-cases.md, as `dcgrid --realtime` runs them: each
       // frame waits until at most one step and no render is in flight, then submits a step and a
       // render (640×360 into a texture); 100 frames to develop, then the mean over 400. Then, as a page
-      // runs: on each animation frame a step (at most two in flight) and, unless one is in flight, a
-      // render into a 1280×720 canvas at half scale; frames drawn per second over 5 s
+      // runs: on each animation frame a step and a render into a 1280×720 canvas at half scale, each
+      // unless as many as a policy allows are still in flight; frames drawn per second over 4 s
       import { DCGrid, orbitCamera, sceneOrbit } from "../../dist/index.js";
       const CONFIGS = [
         { name: "Sphere, adaptive 128 (8000 blocks), defaults", scene: "Sphere obstacle", res: 128, base: { maxBlocks: 8000 }, render: {} },
@@ -23,6 +23,8 @@
         { name: "Open plume, adaptive 128, raymarchStep 1.5, sampleLightVolume, lightResolution 64", scene: "Open plume", res: 128, base: { maxBlocks: 8000 }, render: { raymarchStep: 1.5, sampleLightVolume: true, lightResolution: 64 } },
         { name: "Sphere, uniform 64, raymarchStep 1", scene: "Sphere obstacle", res: 64, base: { grid: "uniform" }, render: { raymarchStep: 1 } },
       ];
+      // Renders and steps allowed in flight: [renders, steps]
+      const POLICIES = [[1, 2], [2, 2], [2, 3], [4, 4], [8, 8]];
       const status = document.getElementById("status"), list = document.getElementById("results");
       const report = new URLSearchParams(location.search).has("report");
       const post = (body) => report && fetch("/result", { method: "POST", body: JSON.stringify({ run: new URLSearchParams(location.search).get("run"), userAgent: navigator.userAgent, ...body }) });
@@ -71,29 +73,36 @@
           await sim.idle();
           await device.queue.onSubmittedWorkDone();
           const ms = (performance.now() - t0) / 400;
-          // As a page runs, on animation frames
+          // As a page runs, on animation frames, with at most `renders` renders and `steps` steps in flight
           const context = document.getElementById("canvas").getContext("webgpu");
           context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
-          let drawn = 0;
-          await new Promise((resolve) => {
-            const end = performance.now() + 5000;
-            const tick = () => {
-              sim.poll();
-              if (sim.stepsInFlight < 2) sim.step();
-              if (!renderer.busy) {
-                renderer.render(camera, settings, context, { scale: 0.5 });
-                drawn++;
-              }
-              if (performance.now() < end) requestAnimationFrame(tick);
-              else resolve();
-            };
-            requestAnimationFrame(tick);
-          });
-          await sim.idle();
-          const result = { name: c.name, ms: Math.round(ms * 100) / 100, fps: Math.round(drawn / 5), size: sim.stats().size };
+          const fps = {};
+          for (const [renders, steps] of POLICIES) {
+            let drawn = 0, stepped = 0;
+            await new Promise((resolve) => {
+              const end = performance.now() + 4000;
+              const tick = () => {
+                sim.poll();
+                if (sim.stepsInFlight < steps) {
+                  sim.step();
+                  stepped++;
+                }
+                if (renderer.inFlight < renders) {
+                  renderer.render(camera, settings, context, { scale: 0.5 });
+                  drawn++;
+                }
+                if (performance.now() < end) requestAnimationFrame(tick);
+                else resolve();
+              };
+              requestAnimationFrame(tick);
+            });
+            await sim.idle();
+            fps[`${renders}/${steps}`] = [Math.round(drawn / 4), Math.round(stepped / 4)];
+          }
+          const result = { name: c.name, ms: Math.round(ms * 100) / 100, fps, size: sim.stats().size };
           frames.push(result);
           const li = document.createElement("li");
-          li.textContent = `${result.name}: ${result.ms} ms per frame, ${result.fps} fps on animation frames (domain ${result.size.join("×")})`;
+          li.textContent = `${result.name}: ${result.ms} ms per frame; renders/steps per second on animation frames by renders/steps in flight: ${JSON.stringify(result.fps)} (domain ${result.size.join("×")})`;
           list.append(li);
           renderer.destroy();
           sim.destroy();

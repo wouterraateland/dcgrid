@@ -91,7 +91,7 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 | T11 | met | [examples/batch](../examples/batch): randomized runs as NumPy or VDB, reproducible, with throughput; see below |
 | T9 | met | `dcgridMeshToSdf` and `dcgrid.meshToSdf()`: 100k triangles at 128³ in 70 ms natively (8 threads), 0.21–0.36 s in WebAssembly; see below |
 | T2 | met on M1 | 14.6 ms per frame for a 128 adaptive grid at 640×360 (`raymarchStep` 1, `sampleLightVolume`), 6.4 ms for uniform 64; laptop GPUs and browsers not measured; see below |
-| T5 | npm checks met | All 36 npm tests pass in Chrome 158, Safari 26.6, Firefox 161 and Edge 153 on macOS (`npm run test:browsers`). The demo was opened in the in-app Chromium browser only. Frame times: Chrome matches native, Safari about 1.5× slower, Firefox held at 100 ms per frame by its completion callbacks; see below |
+| T5 | npm checks met | All 36 npm tests pass in Chrome 158, Safari 26.6, Firefox 161 and Edge 153 on macOS (`npm run test:browsers`). The demo was opened in the in-app Chromium browser only. Frame times: Chrome matches native, Safari takes about 1.5×. With two renders in flight, the real-time profile draws 60 fps in Chrome, 43 in Safari and 41 in Firefox; see below |
 | T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode`: 4.9–5.8 s cold (was 9.1–9.4 s), see option 3 below |
 
 ### T1 findings (2026-12-02)
@@ -189,11 +189,20 @@ Followed up:
 - **Chrome** runs as fast as native. **Safari** takes about 1.5 times as long per frame.
 - **Firefox reports finished GPU work only every 100 ms.** `device.queue.onSubmittedWorkDone()` after an empty submit takes 100 ms in Firefox, against 0–0.1 ms in Chrome and Safari. A host that waits for a step or render to finish before submitting the next (`stepsInFlight`, `renderer.busy`, as the demo does) is therefore held to about 10 waits per second. The GPU work itself is not slow there.
 - **Animation frames halve the rate near 16 ms.** At 15 ms of GPU work per frame, Chrome shows 32 fps, not 60. The renderer is busy until its completion callback, which lands just after the next animation frame, so every other frame is skipped.
+- **Fixed: two renders in flight** (2026-12-04). `render()` never required the last render to have finished: the GPU runs submissions in order. Only the hosts waited, on `renderer.busy`. `renderer.inFlight` (`dcgridRendererInFlight`) now counts the renders the GPU hasn't finished. The demo, the basic example, the native window and the README's loop render while fewer than 2 are in flight. Renders per second on animation frames, by renders/steps allowed in flight (real-time profile, sphere scene):
+
+  | Browser | 1 / 2 (before) | 2 / 2 (now) | 4 / 4 |
+  |---|---:|---:|---:|
+  | Chrome | 31 | 60 | 60 |
+  | Safari | 29 | 43 | 47 |
+  | Firefox | 22 | 41 | 44 |
+
+  On animation frames, Firefox gets its completions every 50 ms or so rather than every 100 ms, and with two renders in flight it reaches 41–52 renders per second. Uniform 64 runs at 60 in Chrome and Safari either way, and at 41 (two in flight) or 52 (four) in Firefox. More than two in flight adds little and delays what the user sees by more frames.
 
 Not done:
 
 1. **The demo in Safari and Firefox**: opened only in the in-app browser (Chromium). The pages above exercise the same library paths, including canvas rendering.
-2. **Firefox's 100 ms**: keeping more steps and renders in flight, or not waiting for completion before the next render, may hide it. That needs a renderer that can have two renders in flight. The same change would fix the halved rate on animation frames.
+2. **Firefox's completion latency** still costs it about a third of its frames against Chrome. Its time per frame when waiting for each frame (100 ms) is its callback timer, not its GPU.
 
 ### T2 findings (2026-12-04)
 

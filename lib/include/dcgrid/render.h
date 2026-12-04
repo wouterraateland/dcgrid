@@ -239,6 +239,13 @@ DCGridResult dcgridRenderMulti(const DCGridRenderLayer* layers, uint32_t layerCo
 void dcgridRendererInvalidate(DCGridRenderer* renderer);
 /** The last submitted render is still running on the GPU. */
 int dcgridRendererBusy(DCGridRenderer* renderer);
+/**
+ * Renders submitted that the GPU has not finished (for dcgridRenderMulti, counted on each layer's
+ * renderer). Renders may overlap: the GPU runs them in order. A host that draws on display refreshes
+ * keeps up to two in flight, so a render that finishes just after a refresh does not cost a frame, and
+ * so browsers that report finished work late (Firefox, every 100 ms) are not held to that pace.
+ */
+uint32_t dcgridRendererInFlight(DCGridRenderer* renderer);
 
 #ifdef __cplusplus
 }

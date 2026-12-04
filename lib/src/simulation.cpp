@@ -1015,7 +1015,15 @@ std::string Renderer::error() const {
   return compositeBuild_->done() ? compositeBuild_->message() : std::string();
 }
 
-bool Renderer::busy() { return !sim_.runner_.done(lastRender_); }
+uint32_t Renderer::inFlight() {
+  // Submissions finish in order: drop the finished ones from the front
+  size_t done = 0;
+  while (done < renders_.size() && sim_.runner_.done(renders_[done])) done++;
+  renders_.erase(renders_.begin(), renders_.begin() + done);
+  return uint32_t(renders_.size());
+}
+
+bool Renderer::busy() { return inFlight() > 0; }
 
 namespace {
 /** The rotation of the settings' domain transform; false if the transform is the identity. */
@@ -1191,7 +1199,7 @@ void Renderer::render(const DCGridCamera& worldCamera, const DCGridRenderSetting
   ProfilePhase phase("raymarch");
   const char* entry = hdr ? "render_hdr" : "render";
   runner.dispatch(pipelines.at(entry), sim_.group_, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {sim_.sceneGroup_, group}, entry);
-  lastRender_ = runner.submit();
+  submitted(runner.submit());
 }
 
 // ------------------------------------------------------------------ several simulations in one image
@@ -1349,7 +1357,7 @@ void Renderer::renderMulti(const std::vector<Layer>& layers, const DCGridCamera&
     ProfilePhase phase("raymarch");
     runner.dispatch(pipelines.at("render_slabs"), r.sim_.group_, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {r.sim_.sceneGroup_, group},
                     "render_slabs");
-    r.lastRender_ = runner.submit();
+    r.submitted(runner.submit());
   }
 
   // Phase 3: the slabs front to back into the target, on the first simulation's queue submissions
@@ -1365,5 +1373,5 @@ void Renderer::renderMulti(const std::vector<Layer>& layers, const DCGridCamera&
   BindGroup group = createGroup(first.sim_.ctx_, first.compositeLayout_, entries);
   ProfilePhase phase("composite");
   runner.dispatch(first.compositeBuild_->pipelines.at("composite"), group, {(w + 7) / 8, (h + 7) / 8, 1}, {}, {}, "composite");
-  first.lastRender_ = runner.submit();
+  first.submitted(runner.submit());
 }

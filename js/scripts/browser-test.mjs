@@ -70,7 +70,10 @@ for (const key of names) {
     summary.push({ browser: browser.name, passed: 0, total: 0, note: r.error });
   } else if (r.frames) {
     console.log(`onSubmittedWorkDone after an empty submit: ${r.workDoneMs} ms`);
-    for (const f of r.frames) console.log(`${f.ms.toFixed(2).padStart(7)} ms per frame ${String(f.fps).padStart(4)} fps  ${f.name} (domain ${f.size.join("×")})`);
+    for (const f of r.frames) {
+      const fps = Object.entries(f.fps).map(([policy, [renders, steps]]) => `${policy}: ${renders}/${steps}`).join(", ");
+      console.log(`${f.ms.toFixed(2).padStart(7)} ms per frame  ${f.name} (domain ${f.size.join("×")})\n         per second on animation frames, renders/steps (by renders/steps allowed in flight): ${fps}`);
+    }
     summary.push({ browser: browser.name, passed: r.frames.length, total: r.frames.length, note: "" });
   } else {
     for (const t of r.results) console.log(`${t.ok ? "ok  " : "FAIL"} ${t.name} (${t.ms} ms)${t.error ? `\n     ${t.error}` : ""}`);

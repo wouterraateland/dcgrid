@@ -1297,6 +1297,15 @@ export class Renderer {
     return this.m._dcgridRendererBusy(this.ptr) !== 0;
   }
 
+  /**
+   * Renders submitted that the GPU has not finished. Renders may overlap (the GPU runs them in order):
+   * drawing on animation frames, render while fewer than 2 are in flight, so one finishing just after
+   * a frame does not skip the next, and Firefox (which reports finished work every 100 ms) keeps up.
+   */
+  get inFlight(): number {
+    return this.m._dcgridRendererInFlight(this.ptr);
+  }
+
   /** Recomputes the sun transmittance volume at the next render. */
   invalidate(): void {
     this.m._dcgridRendererInvalidate(this.ptr);

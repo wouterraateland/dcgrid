@@ -24,6 +24,6 @@ for (;;) {
   // Keep up to two steps queued; the GPU runs them while the page renders
   if (sim.stepsInFlight < 2) sim.step();
   orbit.yaw += 0.002;
-  if (!renderer.busy) renderer.render(orbitCamera(orbit), scene.render, context, { scale: 0.5 });
+  if (renderer.inFlight < 2) renderer.render(orbitCamera(orbit), scene.render, context, { scale: 0.5 });
   await new Promise(requestAnimationFrame);
 }

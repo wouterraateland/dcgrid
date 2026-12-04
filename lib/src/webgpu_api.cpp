@@ -289,4 +289,6 @@ void dcgridRendererInvalidate(DCGridRenderer* renderer) {
 
 int dcgridRendererBusy(DCGridRenderer* renderer) { return renderer && renderer->renderer->busy() ? 1 : 0; }
 
+uint32_t dcgridRendererInFlight(DCGridRenderer* renderer) { return renderer ? renderer->renderer->inFlight() : 0; }
+
 }  // extern "C"

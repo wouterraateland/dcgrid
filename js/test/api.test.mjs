@@ -747,6 +747,16 @@ test("raymarches with longer steps or from the light volume, much as by default"
     return px;
   };
   const meanDiff = (a, b) => a.reduce((n, x, i) => n + Math.abs(x - b[i]), 0) / a.length;
+  // Renders overlap: each submitted one counts until the GPU has finished it
+  const target = device.createTexture({ size: [W, H], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING });
+  for (let i = 0; i < 3; i++) renderer.render(orbitCamera(sceneOrbit(scene.view)), scene.render, target);
+  assert.equal(renderer.inFlight, 3, "three renders in flight");
+  assert.ok(renderer.busy);
+  while (renderer.inFlight > 0) {
+    sim.poll();
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assert.ok(!renderer.busy, "none once the GPU has finished them");
   const defaults = dcgrid.defaults().render;
   assert.equal(defaults.raymarchStep, 0);
   assert.equal(defaults.sampleLightVolume, false);

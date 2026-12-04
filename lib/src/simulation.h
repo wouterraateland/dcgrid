@@ -26,6 +26,8 @@ class Renderer {
   /** Records and submits a render into the targets (dcgridRenderTargets). */
   void render(const DCGridCamera& camera, const DCGridRenderSettings& settings, const DCGridRenderTargets& targets);
   bool busy();
+  /** Renders submitted that the GPU has not finished. */
+  uint32_t inFlight();
   void invalidate() {
     lightVersion_ = ~0ull;
     multiKey_.clear();
@@ -78,7 +80,9 @@ class Renderer {
   uint64_t lightVersion_ = ~0ull;
   Vec3 lightSun_{};
   DCGridRenderSettings lightSettings_{};
-  uint64_t lastRender_ = 0;
+  /** Submissions of renders the GPU may not have finished, oldest first. */
+  std::vector<uint64_t> renders_;
+  void submitted(uint64_t id) { renders_.push_back(id); }
 };
 
 class FluidSimulation {

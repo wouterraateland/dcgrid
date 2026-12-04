@@ -879,8 +879,8 @@ async function main() {
         const layers = running
           .frame(now / 1000, step)
           .map((l) => ({ ...l, settings: { ...l.settings, ...renderOverrides(), solids: l.settings.solids !== false && render.solids } }));
-        // Showcase scenes animate every frame; skip a frame while a render runs or a simulation resets
-        if (!layers.some((l) => l.renderer.busy || !l.renderer.ready || !l.renderer.simulation.ready)) {
+        // Showcase scenes animate every frame; skip a frame while two renders run or a simulation resets
+        if (!layers.some((l) => l.renderer.inFlight >= 2 || !l.renderer.ready || !l.renderer.simulation.ready)) {
           const view = orbitCamera(camera, { fov: running.fov, sunDirection: running.sun });
           if (layers.length > 1) dcgrid.renderMulti(layers, view, context, { scale: settings.renderScale });
           else layers[0].renderer.render(view, layers[0].settings, context, { scale: settings.renderScale });
@@ -901,9 +901,10 @@ async function main() {
           sim.step();
           submitted++;
         }
-        // Only raymarch when something changed, and keep at most one raymarch in flight so the queue
-        // never backs up behind rendering
-        if (dirty && renderer?.ready && !renderer.busy) {
+        // Only raymarch when something changed, and keep at most two raymarches in flight: the queue
+        // never backs up behind rendering, and one finishing just after a display refresh does not
+        // skip the next frame (nor hold Firefox, which reports finished work late, to its pace)
+        if (dirty && renderer?.ready && renderer.inFlight < 2) {
           dirty = false;
           renderer.render(orbitCamera(camera), render, context, { scale: settings.renderScale });
           markStarted();

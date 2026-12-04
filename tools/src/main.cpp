@@ -634,8 +634,9 @@ void App::run(int maxFrames) {
         session_->step();
         stepsInFlight_++;
       }
-      // Only raymarch when something changed, and keep at most one raymarch in flight
-      if (dirty_ && !dcgridRendererBusy(session_->renderer())) {
+      // Only raymarch when something changed, and keep at most two raymarches in flight (one finishing
+      // just after a display refresh then does not skip the next frame)
+      if (dirty_ && dcgridRendererInFlight(session_->renderer()) < 2) {
         dirty_ = false;
         session_->settings = render;
         session_->render(cameraState(camera), out_->texture);
