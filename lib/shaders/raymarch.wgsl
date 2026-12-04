@@ -458,7 +458,9 @@ fn raymarchSegment(origin: vec3f, dir: vec3f, sunDir: vec3f, surface: Surface, d
       mixColor(vec3f(v - 2.0, v - 1.0, v), 1.0, &color);
     }
     if (params.renderChannel == CH_RESOLUTION) {
-      let c = f32((aux.ipos.x / 4 + aux.ipos.y / 4) % 2);
+      // Alternating blocks of 4³ cells: a checkerboard on a slice along any axis
+      let b = aux.ipos / 4;
+      let c = f32((b.x + b.y + b.z) % 2);
       mixColor(vec3f(c), 1.0, &color);
     }
     if (params.renderChannel == CH_FLUIDITY) {
