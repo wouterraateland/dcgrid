@@ -89,6 +89,7 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 |---|---|---|
 | T8 | prototype | `dcgrid --render --format vdb` and `sim.exportVdb()` in the npm package write OpenVDB files that Blender loads; see below |
 | T11 | met | [examples/batch](../examples/batch): randomized runs as NumPy or VDB, reproducible, with throughput; see below |
+| T9 | met | `dcgridMeshToSdf` and `dcgrid.meshToSdf()`: 100k triangles at 128³ in 70 ms natively (8 threads), 0.21–0.36 s in WebAssembly; see below |
 | T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode`: 4.9–5.8 s cold (was 9.1–9.4 s), see option 3 below |
 
 ### T1 findings (2026-12-02)
@@ -159,6 +160,17 @@ Followed up:
 1. **Timing-independent adaptation: deferred.** Scores describe the topology they were computed on, so a readback requested in step N must be applied before any other adaptation. With a lag of one step, that means waiting for it, which the example already does. Overlapping steps and exact results together would need adapting every other step on a fixed two-step lag, which changes the dynamics, for at most 13% more throughput (128³, two simulations at once; waiting already wins at 64³). Not worth the library change unless interactive use needs exact runs.
 2. **Python: a helper, not bindings.** [examples/batch/python/dcgrid_batch.py](../examples/batch/python/dcgrid_batch.py) writes scenes as JSON, runs the example with `--scenes`, and loads the fields as memory-mapped numpy arrays; [sweep.py](../examples/batch/python/sweep.py) runs a crosswind sweep written in Python, where the smoke's centre moves downwind with the wind (1.9 km at 0 m/s, 4.1 km at 20–40 m/s, where it starts leaving through the outflow face). It still needs Node. Real Python bindings (a native module on the C API with Dawn, built as wheels per platform) are a project of their own.
 3. **Scenario variety: done.** Plumes now carry heat in a temperature field half the time and have moving spheres; weather runs vary the wildfire and clouds presets' wind, heat, humidity and ignition. `--scenes` replays a run's meta.json exactly (checked: the same density as the generated run, and the moving solids move and bounce). Wildfire runs at 64³ reach 260–400 m/s updrafts, which is worth a look at the preset's physics at low resolution.
+
+### T9 findings (2026-12-04)
+
+- **On the CPU, in the library core** ([lib/src/mesh.cpp](../lib/src/mesh.cpp)), so it works with either backend and in the npm package, without a device. `dcgridMeshToSdf(mesh, size, padding, thickness, sdf, placement)` writes the volume and the box it spans; `dcgrid.meshToSdf({ positions, indices }, { resolution, thickness })` returns `{ volume, placement }` for `setSolid`.
+- **Three passes:**
+  - Exact distances to each triangle for the voxels within two voxels of its bounds, keeping the nearest point on the mesh.
+  - Elsewhere, a separable distance transform (Felzenszwalb and Huttenlocher) finds the nearest of those voxels, and the distance is measured to that voxel's nearest point. So it is never too small, because that point is on the mesh. Taking the transform's own distances instead underestimated them by up to a factor of √2.
+  - The sign comes from ray parity along each axis, by majority, so a small hole or a stray triangle does not flip whole rows. Rays are offset by odd fractions of a voxel so they miss edges and vertices.
+- **Accuracy** (self-test, a torus at 64 × 32 × 64): within 0.3 mm near the surface, from facets of the mesh; at most a third of a voxel off further out; no voxel with the wrong sign, including the torus's hole.
+- **Speed on M1:** 102,400 triangles at 128³ in 58–70 ms natively and 0.21–0.36 s in WebAssembly (one thread).
+- **Not done:** reading mesh files (OBJ, STL, glTF) is left to the caller. Three.js users already have `geometry.attributes.position` and `geometry.index`. Open or thin surfaces (sails, leaves, single walls) take a `thickness`: the solid is then a shell that thick around the surface (its unsigned distance less half the thickness), with no inside to decide. To block the flow a shell needs to be about a finest cell thick. A closed mesh with self-intersections or small holes gets a sign only as good as the majority vote. Generalized winding numbers would be robust but cost O(triangles × voxels) without a hierarchy.
 
 ### Wildfire check (2026-12-02)
 

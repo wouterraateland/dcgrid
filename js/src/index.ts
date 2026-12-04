@@ -717,6 +717,58 @@ export class DCGrid {
     }
   }
 
+  /**
+   * A triangle mesh's signed distance volume, for Simulation.setSolid: positions in meters (xyz per
+   * vertex) and optional indices (3 per triangle; without them every 3 vertices are a triangle).
+   * Without a `thickness` the mesh must be closed and the solid is its inside; with one, the solid is a
+   * shell that many meters thick around the surface, for open or thin surfaces (to block the flow, at
+   * least about a finest cell thick).
+   * The volume spans the mesh's bounds grown by half the thickness and `padding` meters on each side
+   * (default two voxels),
+   * with `size` voxels, or `resolution` voxels (default 64) along the longest side and the others in
+   * proportion. Returns the volume (meters, negative inside) and the placement where it lies in the
+   * mesh's coordinates; move it with the placement's center. Distances are exact near the surface;
+   * for a closed mesh, a voxel is inside where rays along at least two axes cross it an odd number of
+   * times.
+   * Runs on the CPU and needs no simulation.
+   */
+  meshToSdf(
+    mesh: { positions: Float32Array; indices?: Uint32Array },
+    options: { size?: Vec3; resolution?: number; padding?: number; thickness?: number } = {},
+  ): { volume: Volume; placement: Placement } {
+    const { positions, indices } = mesh;
+    const vertexCount = Math.floor(positions.length / 3);
+    const triangleCount = indices ? Math.floor(indices.length / 3) : Math.floor(vertexCount / 3);
+    let size = options.size;
+    if (!size) {
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < vertexCount * 3; i++) {
+        lo[i % 3] = Math.min(lo[i % 3], positions[i]);
+        hi[i % 3] = Math.max(hi[i % 3], positions[i]);
+      }
+      const ext = hi.map((h, k) => Math.max(h - lo[k], 0) + (options.thickness ?? 0));
+      const longest = Math.max(...ext) || 1, res = options.resolution ?? 64;
+      size = ext.map((e) => Math.max(2, Math.round((res * e) / longest))) as Vec3;
+    }
+    const voxels = size[0] * size[1] * size[2];
+    const pos = this.m._malloc(positions.byteLength), idx = indices ? this.m._malloc(indices.byteLength) : 0;
+    const out = this.m._malloc(4 * voxels), box = this.m._malloc(24);
+    try {
+      this.m.HEAPF32.set(positions, pos >> 2);
+      if (indices) new Uint32Array(this.m.HEAPU8.buffer, idx, indices.length).set(indices);
+      this.check(
+        this.m._dcgridJsMeshToSdf(pos, vertexCount, idx, triangleCount, size[0], size[1], size[2], options.padding ?? -1, options.thickness ?? 0, out, box),
+      );
+      const p = this.m.HEAPF32.slice(box >> 2, (box >> 2) + 6);
+      return {
+        volume: { size: [...size] as Vec3, data: this.m.HEAPF32.slice(out >> 2, (out >> 2) + voxels), channels: 1 },
+        placement: { center: [p[0], p[1], p[2]], size: [p[3], p[4], p[5]] },
+      };
+    } finally {
+      for (const ptr of [pos, idx, out, box]) if (ptr) this.m._free(ptr);
+    }
+  }
+
   /** @internal Copies floats into wasm memory for the duration of f (null passes a null pointer). */
   withFloats<T>(data: Float32Array | null, f: (ptr: number) => T): T {
     if (!data) return f(0);

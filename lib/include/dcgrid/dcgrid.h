@@ -396,6 +396,31 @@ typedef struct DCGridSolid {
  * their union.
  */
 DCGridResult dcgridSetSolid(DCGridSimulation* sim, uint32_t index, const DCGridHostVolume* sdf, const DCGridSolid* solid);
+/** A triangle mesh in meters: 3 floats per vertex, and 3 indices per triangle (NULL: vertices 3t to 3t + 2). */
+typedef struct DCGridMesh {
+  const float* positions;
+  uint32_t vertexCount;
+  const uint32_t* indices;
+  uint32_t triangleCount;
+} DCGridMesh;
+
+/**
+ * A triangle mesh's signed distance volume, for dcgridSetSolid: `size` voxels over the mesh's bounds
+ * grown by half the thickness and `padding` meters on each side (negative padding: two voxels), on
+ * the box's corners. A `thickness` of 0 takes the mesh as closed, the solid its inside; a positive
+ * one makes it a shell of that thickness in meters around the surface, for open or thin surfaces
+ * (sails, leaves, single walls; to block the flow, at least about a finest cell thick). Writes
+ * size[0] × size[1] × size[2] floats (x fastest) in meters, negative inside, to `sdf`, and the box to
+ * `placement` (no rotation; NULL to skip). Distances to the mesh are exact within two voxels of it, and
+ * further out within about a third of a voxel (never too small). For a closed mesh, a voxel is inside
+ * where rays along at least two of the three axes cross the mesh an odd number of times, which
+ * tolerates small holes. Runs
+ * on the CPU (in parallel natively) and needs no simulation or device: 70 ms for 100k triangles at
+ * 128³ on an M1.
+ */
+DCGridResult dcgridMeshToSdf(const DCGridMesh* mesh, const uint32_t size[3], float padding, float thickness,
+                             float* sdf, DCGridPlacement* placement);
+
 /** Moves a solid that is set, without uploading its volume again. */
 DCGridResult dcgridPlaceSolid(DCGridSimulation* sim, uint32_t index, const DCGridSolid* solid);
 /**

@@ -285,6 +285,42 @@ test("exports fields as an OpenVDB file", async () => {
   sim.destroy();
 });
 
+test("turns a mesh into a solid", async () => {
+  const scene = dcgrid.describeScene("Open plume", 64, { maxBlocks: 2000 });
+  const sim = dcgrid.create(device, scene.desc);
+  await sim.whenReady();
+  const D = 64 * sim.cellSize, c = D / 2, r = 0.2 * D;
+  // A box 2r × r × 2r around the domain's center, its triangles facing out
+  const positions = new Float32Array(
+    [0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [c + (i & 1 ? r : -r), c + (i & 2 ? r / 2 : -r / 2), c + (i & 4 ? r : -r)]),
+  );
+  const indices = new Uint32Array([0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5]);
+  const { volume, placement } = dcgrid.meshToSdf({ positions, indices }, { resolution: 32 });
+  assert.deepEqual(volume.size, [32, 16, 32]);
+  placement.center.forEach((x) => assert.ok(Math.abs(x - c) < 1e-3 * D, `centered (${placement.center})`));
+  const at = (i, j, k) => volume.data[(k * 16 + j) * 32 + i];
+  const h = placement.size[1] / 15;
+  assert.ok(Math.abs(at(16, 8, 16) + r / 2) < h, `half the box's height inside at its center (${at(16, 8, 16)}, ${-r / 2})`);
+  assert.ok(at(0, 0, 0) > 0, "outside at the corner");
+  assert.ok(dcgrid.meshToSdf({ positions, indices }, { size: [8, 9, 10], padding: 0 }).volume.data.length === 720);
+  assert.throws(() => dcgrid.meshToSdf({ positions, indices: new Uint32Array([0, 1, 8]) }), (e) => e.code === "invalid_argument");
+
+  // As a shell 4 cells thick: hollow, so fluid at the center and solid in the walls
+  const shell = dcgrid.meshToSdf({ positions, indices }, { resolution: 32, thickness: 4 * sim.cellSize });
+  const s = (i, j, k) => shell.volume.data[(k * shell.volume.size[1] + j) * shell.volume.size[0] + i];
+  const [sx, sy, sz] = shell.volume.size.map((n) => n >> 1);
+  assert.ok(s(sx, sy, sz) > 0, `hollow (${s(sx, sy, sz)})`);
+  assert.ok(Math.abs(s(sx, sy, sz) - (r / 2 - 2 * sim.cellSize)) < shell.placement.size[1] / (shell.volume.size[1] - 1),
+    "the center is half the box's height less half the wall away from the wall");
+  assert.ok(shell.placement.size[0] > 2 * r + 4 * sim.cellSize, "the box grows by half the thickness on each side");
+
+  sim.setSolid(0, volume, placement);
+  const fluidity = await sim.readField("fluidity", [16, 16, 16]);
+  assert.ok(fluidity[(8 * 16 + 8) * 16 + 8] < 0.5, "the box's center is solid");
+  assert.ok(fluidity[(8 * 16 + 8) * 16 + 1] > 0.5, "beside it is fluid");
+  sim.destroy();
+});
+
 test("continues from a saved state as the uninterrupted run, and takes initial fields", async () => {
   const scene = dcgrid.describeScene("Open plume", 64, { maxBlocks: 2000 });
   const create = async () => {

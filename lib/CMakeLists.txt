@@ -36,7 +36,7 @@ add_custom_command(
   COMMENT "Embedding WGSL shaders and data"
   VERBATIM)
 
-add_library(dcgrid_core STATIC src/api.cpp src/scenes.cpp src/layout.cpp ${DCGRID_EMBEDDED_CPP})
+add_library(dcgrid_core STATIC src/api.cpp src/mesh.cpp src/scenes.cpp src/layout.cpp ${DCGRID_EMBEDDED_CPP})
 # C++20 inside; the public headers are C, so consumers keep their own standard
 target_compile_features(dcgrid_core PRIVATE cxx_std_20)
 target_include_directories(dcgrid_core

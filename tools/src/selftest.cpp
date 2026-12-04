@@ -3,6 +3,7 @@
 #include <dcgrid/render.h>
 #include <dcgrid/webgpu.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1498,6 +1499,104 @@ void testErrors(const Device& gpu) {
   dcgridDestroy(sim);
   expect(true, "destroying a simulation that is still building");
 }
+
+/** Signed distance volumes from meshes: a 100k-triangle sphere in time, and a torus against its formula. */
+void testMeshToSdf() {
+  std::printf("Meshes to signed distance volumes\n");
+  // A torus (R 1, r 0.4) or a sphere (radius 1) as a grid of quads: u around, v along
+  auto surface = [](int nu, int nv, bool torus, std::vector<float>& pos, std::vector<uint32_t>& idx) {
+    const float pi = 3.14159265f;
+    for (int i = 0; i < nu; i++)
+      for (int j = 0; j <= nv; j++) {
+        const float u = 2 * pi * i / nu, v = torus ? 2 * pi * j / nv : pi * j / nv;
+        if (torus) pos.insert(pos.end(), {(1 + .4f * std::cos(v)) * std::cos(u), .4f * std::sin(v), (1 + .4f * std::cos(v)) * std::sin(u)});
+        else pos.insert(pos.end(), {std::sin(v) * std::cos(u), std::cos(v), std::sin(v) * std::sin(u)});
+      }
+    for (int i = 0; i < nu; i++)
+      for (int j = 0; j < nv; j++) {
+        const uint32_t a = i * (nv + 1) + j, b = ((i + 1) % nu) * (nv + 1) + j;
+        idx.insert(idx.end(), {a, b, a + 1, b, b + 1, a + 1});
+      }
+  };
+  {
+    std::vector<float> pos;
+    std::vector<uint32_t> idx;
+    surface(256, 200, false, pos, idx);
+    const DCGridMesh mesh{pos.data(), uint32_t(pos.size() / 3), idx.data(), uint32_t(idx.size() / 3)};
+    const uint32_t size[3] = {128, 128, 128};
+    std::vector<float> sdf(size_t(128) * 128 * 128);
+    DCGridPlacement placement{};
+    const auto t0 = std::chrono::steady_clock::now();
+    check(dcgridMeshToSdf(&mesh, size, -1, 0, sdf.data(), &placement));
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    expect(ms < 1000, "a " + std::to_string(mesh.triangleCount) + "-triangle sphere at 128³ in " + std::to_string(int(ms)) + " ms");
+    expect(std::abs(placement.size[0] - 2 * (1 + 2 * 2.f / 123)) < 1e-3f && std::abs(placement.center[1]) < 1e-4f,
+           "the box is the bounds grown by two voxels (" + std::to_string(placement.size[0]) + ")");
+  }
+  {
+    std::vector<float> pos;
+    std::vector<uint32_t> idx;
+    surface(256, 96, true, pos, idx);
+    const DCGridMesh mesh{pos.data(), uint32_t(pos.size() / 3), idx.data(), uint32_t(idx.size() / 3)};
+    const uint32_t n = 64, size[3] = {n, n / 2, n};
+    std::vector<float> sdf(size_t(n) * n / 2 * n);
+    DCGridPlacement p{};
+    check(dcgridMeshToSdf(&mesh, size, .3f, 0, sdf.data(), &p));
+    double band = 0, far = 0;
+    int wrongSign = 0;
+    for (uint32_t k = 0; k < n; k++)
+      for (uint32_t j = 0; j < n / 2; j++)
+        for (uint32_t i = 0; i < n; i++) {
+          const float x = p.center[0] - p.size[0] / 2 + i * p.size[0] / (n - 1);
+          const float y = p.center[1] - p.size[1] / 2 + j * p.size[1] / (n / 2 - 1);
+          const float z = p.center[2] - p.size[2] / 2 + k * p.size[2] / (n - 1);
+          const float q = std::sqrt(x * x + z * z) - 1, exact = std::sqrt(q * q + y * y) - .4f;
+          const float got = sdf[(size_t(k) * n / 2 + j) * n + i], err = std::abs(got - exact);
+          if (std::abs(exact) < .05f) band = std::max(band, double(err));
+          else far = std::max(far, double(err));
+          if (std::abs(exact) > .01f && (got < 0) != (exact < 0)) wrongSign++;
+        }
+    expect(wrongSign == 0, "a torus is inside only in its tube, not its hole (" + std::to_string(wrongSign) + " voxels wrong)");
+    expect(band < .003, "distances near the surface are exact (" + std::to_string(band) + " m off)");
+    expect(far < .02, "and within a third of a voxel further out (" + std::to_string(far) + " m off)");
+  }
+  {
+    // An open unit square in the xz plane as a shell 0.1 m thick: its distance less 0.05 everywhere
+    const float sq[12] = {0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1};
+    const uint32_t tris[6] = {0, 2, 1, 0, 3, 2}, size[3] = {40, 20, 40};
+    const DCGridMesh sheet{sq, 4, tris, 2};
+    std::vector<float> sdf(size_t(40) * 20 * 40);
+    DCGridPlacement p{};
+    check(dcgridMeshToSdf(&sheet, size, .2f, .1f, sdf.data(), &p));
+    expect(std::abs(p.size[0] - 1.5f) < 1e-5f && std::abs(p.size[1] - .5f) < 1e-5f,
+           "the box grows by half the thickness and the padding (" + std::to_string(p.size[0]) + " × " + std::to_string(p.size[1]) + ")");
+    double err = 0;
+    int inside = 0;
+    for (uint32_t k = 0; k < 40; k++)
+      for (uint32_t j = 0; j < 20; j++)
+        for (uint32_t i = 0; i < 40; i++) {
+          const float x = p.center[0] - p.size[0] / 2 + i * p.size[0] / 39, y = p.center[1] - p.size[1] / 2 + j * p.size[1] / 19;
+          const float z = p.center[2] - p.size[2] / 2 + k * p.size[2] / 39;
+          const float dx = std::max({0.f, -x, x - 1}), dz = std::max({0.f, -z, z - 1});
+          const float exact = std::sqrt(dx * dx + y * y + dz * dz) - .05f, got = sdf[(size_t(k) * 20 + j) * 40 + i];
+          err = std::max(err, double(std::abs(got - exact)));
+          inside += got < 0;
+        }
+    expect(err < .015, "an open sheet as a shell is its distance less half the thickness (" + std::to_string(err) + " m off)");
+    expect(inside > 0, "and solid within the shell (" + std::to_string(inside) + " voxels)");
+    expect(dcgridMeshToSdf(&sheet, size, -1, -1, sdf.data(), nullptr) == DCGRID_ERROR_INVALID_ARGUMENT,
+           "a negative thickness is rejected");
+  }
+  {
+    const float tri[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const uint32_t bad[3] = {0, 1, 3}, size[3] = {8, 8, 8};
+    std::vector<float> sdf(512);
+    const DCGridMesh unindexed{tri, 3, nullptr, 1}, outOfRange{tri, 3, bad, 1};
+    expect(dcgridMeshToSdf(&unindexed, size, -1, 0, sdf.data(), nullptr) == DCGRID_SUCCESS, "a mesh without indices works");
+    expect(dcgridMeshToSdf(&outOfRange, size, -1, 0, sdf.data(), nullptr) == DCGRID_ERROR_INVALID_ARGUMENT,
+           "an index past the vertices is rejected");
+  }
+}
 }  // namespace
 
 int runSelfTest() {
@@ -1539,6 +1638,7 @@ int runSelfTest() {
     testLevelSeams(gpu);
     testErrors(gpu);
     testDefaultLimits();
+    testMeshToSdf();
   } catch (const std::exception& e) {
     expect(false, std::string("unexpected error: ") + e.what());
   }

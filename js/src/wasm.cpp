@@ -718,6 +718,21 @@ EMSCRIPTEN_KEEPALIVE uint8_t* dcgridJsEncodeVdb(DCGridSimulation* sim, double ce
   return out;
 }
 
+/** dcgridMeshToSdf with the mesh and size as arguments; placement: center xyz then size xyz. */
+EMSCRIPTEN_KEEPALIVE int dcgridJsMeshToSdf(const float* positions, uint32_t vertexCount, const uint32_t* indices,
+                                           uint32_t triangleCount, uint32_t sx, uint32_t sy, uint32_t sz, float padding, float thickness,
+                                           float* sdf, float* placement) {
+  const DCGridMesh mesh{positions, vertexCount, indices, triangleCount};
+  const uint32_t size[3] = {sx, sy, sz};
+  DCGridPlacement p{};
+  const DCGridResult r = dcgridMeshToSdf(&mesh, size, padding, thickness, sdf, &p);
+  for (int k = 0; k < 3; k++) {
+    placement[k] = p.center[k];
+    placement[3 + k] = p.size[k];
+  }
+  return int(r);
+}
+
 /** -1 while pending, then the result. */
 EMSCRIPTEN_KEEPALIVE int dcgridJsReadStatus(uint32_t id) { return reads.count(id) ? reads[id].status : int(DCGRID_ERROR_INVALID_ARGUMENT); }
 EMSCRIPTEN_KEEPALIVE const float* dcgridJsReadData(uint32_t id) { return reads[id].data.data(); }
