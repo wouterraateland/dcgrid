@@ -119,7 +119,7 @@ GitHub's runners have no GPU, so CI ([.github/workflows/ci.yml](.github/workflow
 
 - `dcgrid --selftest`: sources, solids, inflow maps, field output, resets and argument errors on both grids, checked numerically.
 - `dcgrid --golden tests/golden`: every preset scene (and the uniform grid on the smoke scenes) after 30 steps at 640×360, against the PNGs in `tests/golden`. `--update` rewrites them after an intended change.
-- `npm test` in `js/`: the same API checks through the WebAssembly build, on Dawn for Node.
+- `npm test` in `js/`: the same API checks through the WebAssembly build, on Dawn for Node; `npm run test:browsers` runs them in Chrome, Safari, Firefox and Edge.
 
 ### Releasing the npm package
 

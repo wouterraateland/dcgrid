@@ -41,7 +41,8 @@
     "build:wasm": "sh scripts/build-wasm.sh",
     "build:ts": "tsc -p tsconfig.json && cp build/dcgrid.mjs build/dcgrid.wasm src/dcgrid.d.mts dist/ && cp ../LICENCE.md LICENSE.md",
     "build": "npm run build:wasm && npm run build:ts",
-    "test": "node --test test/",
+    "test": "node --test test/api.test.mjs",
+    "test:browsers": "node scripts/browser-test.mjs",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {

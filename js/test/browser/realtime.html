@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>dcgrid real-time frames in the browser</title>
+    <style>body { font: 13px/1.4 ui-monospace, monospace; margin: 1rem; }</style>
+  </head>
+  <body>
+    <h1>dcgrid real-time frames</h1>
+    <p id="status">Loading…</p>
+    <ol id="results"></ol>
+    <canvas id="canvas" width="1280" height="720" style="width: 640px; height: 360px"></canvas>
+    <script type="module">
+      // The configurations of the T2 table in docs/use-cases.md, as `dcgrid --realtime` runs them: each
+      // frame waits until at most one step and no render is in flight, then submits a step and a
+      // render (640×360 into a texture); 100 frames to develop, then the mean over 400. Then, as a page
+      // runs: on each animation frame a step (at most two in flight) and, unless one is in flight, a
+      // render into a 1280×720 canvas at half scale; frames drawn per second over 5 s
+      import { DCGrid, orbitCamera, sceneOrbit } from "../../dist/index.js";
+      const CONFIGS = [
+        { name: "Sphere, adaptive 128 (8000 blocks), defaults", scene: "Sphere obstacle", res: 128, base: { maxBlocks: 8000 }, render: {} },
+        { name: "Sphere, adaptive 128, raymarchStep 1, sampleLightVolume", scene: "Sphere obstacle", res: 128, base: { maxBlocks: 8000 }, render: { raymarchStep: 1, sampleLightVolume: true } },
+        { name: "Open plume, adaptive 128, raymarchStep 1.5, sampleLightVolume, lightResolution 64", scene: "Open plume", res: 128, base: { maxBlocks: 8000 }, render: { raymarchStep: 1.5, sampleLightVolume: true, lightResolution: 64 } },
+        { name: "Sphere, uniform 64, raymarchStep 1", scene: "Sphere obstacle", res: 64, base: { grid: "uniform" }, render: { raymarchStep: 1 } },
+      ];
+      const status = document.getElementById("status"), list = document.getElementById("results");
+      const report = new URLSearchParams(location.search).has("report");
+      const post = (body) => report && fetch("/result", { method: "POST", body: JSON.stringify({ run: new URLSearchParams(location.search).get("run"), userAgent: navigator.userAgent, ...body }) });
+      // Yields to the event loop without setTimeout's 4 ms clamp, so GPU callbacks run
+      const channel = new MessageChannel();
+      const yieldTask = () => new Promise((resolve) => { channel.port1.onmessage = () => resolve(); channel.port2.postMessage(0); });
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        const device = await DCGrid.requestDevice(adapter);
+        const dcgrid = await DCGrid.load();
+        // How long the browser takes to report that an empty submission finished (median of 20)
+        const waits = [];
+        for (let i = 0; i < 20; i++) {
+          device.queue.submit([device.createCommandEncoder().finish()]);
+          const t = performance.now();
+          await device.queue.onSubmittedWorkDone();
+          waits.push(performance.now() - t);
+        }
+        const workDoneMs = Math.round(waits.sort((a, b) => a - b)[10] * 10) / 10;
+        list.insertAdjacentHTML("beforebegin", `<p>onSubmittedWorkDone after an empty submit: ${workDoneMs} ms</p>`);
+        const frames = [];
+        for (const c of CONFIGS) {
+          status.textContent = `Running ${c.name}…`;
+          const scene = dcgrid.describeScene(c.scene, c.res, c.base);
+          const sim = dcgrid.create(device, scene.desc);
+          await sim.whenReady();
+          sim.applyScene(c.scene);
+          const renderer = sim.createRenderer();
+          await renderer.whenReady();
+          const target = device.createTexture({ size: [640, 360], format: "rgba8unorm", usage: GPUTextureUsage.STORAGE_BINDING });
+          const camera = orbitCamera(sceneOrbit(scene.view));
+          const settings = { ...scene.render, shadowSamples: 32, ...c.render };
+          const frame = async () => {
+            for (;;) {
+              sim.poll();
+              if (sim.stepsInFlight <= 1 && !renderer.busy) break;
+              await yieldTask();
+            }
+            sim.step();
+            renderer.render(camera, settings, target);
+          };
+          for (let i = 0; i < 100; i++) await frame();
+          await sim.idle();
+          const t0 = performance.now();
+          for (let i = 0; i < 400; i++) await frame();
+          await sim.idle();
+          await device.queue.onSubmittedWorkDone();
+          const ms = (performance.now() - t0) / 400;
+          // As a page runs, on animation frames
+          const context = document.getElementById("canvas").getContext("webgpu");
+          context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
+          let drawn = 0;
+          await new Promise((resolve) => {
+            const end = performance.now() + 5000;
+            const tick = () => {
+              sim.poll();
+              if (sim.stepsInFlight < 2) sim.step();
+              if (!renderer.busy) {
+                renderer.render(camera, settings, context, { scale: 0.5 });
+                drawn++;
+              }
+              if (performance.now() < end) requestAnimationFrame(tick);
+              else resolve();
+            };
+            requestAnimationFrame(tick);
+          });
+          await sim.idle();
+          const result = { name: c.name, ms: Math.round(ms * 100) / 100, fps: Math.round(drawn / 5), size: sim.stats().size };
+          frames.push(result);
+          const li = document.createElement("li");
+          li.textContent = `${result.name}: ${result.ms} ms per frame, ${result.fps} fps on animation frames (domain ${result.size.join("×")})`;
+          list.append(li);
+          renderer.destroy();
+          sim.destroy();
+        }
+        status.textContent = "Done";
+        await post({ frames, workDoneMs });
+      } catch (e) {
+        status.textContent = `Could not run: ${e?.message ?? e}`;
+        await post({ error: String(e?.message ?? e) });
+      }
+    </script>
+  </body>
+</html>

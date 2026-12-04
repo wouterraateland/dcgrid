@@ -119,6 +119,6 @@ The adaptive grid binds 8 storage buffers per shader stage and the uniform grid 
 
 ## Building
 
-`npm run build` compiles the library with Emscripten (installing the SDK into `../.emsdk` when `emcc` is not on the PATH) and the TypeScript wrapper into `dist/`. `npm test` runs the API checks on Dawn for Node (needs a GPU).
+`npm run build` compiles the library with Emscripten (installing the SDK into `../.emsdk` when `emcc` is not on the PATH) and the TypeScript wrapper into `dist/`. `npm test` runs the API checks on Dawn for Node (needs a GPU). `npm run test:browsers` runs the same file in Chrome, Safari, Firefox and Edge on macOS: it serves the package, opens [test/browser/index.html](test/browser/index.html) in each (Chrome, Edge and Firefox with throwaway profiles) and prints what each reports; name browsers to run fewer (`npm run test:browsers -- safari`). With `--realtime` it measures the frame times of the real-time profile instead ([test/browser/realtime.html](test/browser/realtime.html)).
 
 Licence: GPL-3.0.

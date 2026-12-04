@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>dcgrid npm tests in the browser</title>
+    <!-- The npm tests (../api.test.mjs) unchanged: their Node imports map to browser stand-ins -->
+    <script type="importmap">
+      { "imports": { "node:assert/strict": "./assert.mjs", "node:test": "./runner.mjs", "webgpu": "./webgpu.mjs" } }
+    </script>
+    <style>
+      body { font: 13px/1.4 ui-monospace, monospace; margin: 1rem; }
+      .ok { color: #187a2f; } .fail { color: #b00020; }
+    </style>
+  </head>
+  <body>
+    <h1>dcgrid npm tests</h1>
+    <p id="status">Loading…</p>
+    <ol id="results"></ol>
+    <script type="module">
+      import { run } from "./runner.mjs";
+      const status = document.getElementById("status"), list = document.getElementById("results");
+      // With ?report, the page posts its results to /result (scripts/browser-test.mjs)
+      const report = new URLSearchParams(location.search).has("report");
+      const post = (body) => report && fetch("/result", { method: "POST", body: JSON.stringify({ run: new URLSearchParams(location.search).get("run"), userAgent: navigator.userAgent, ...body }) });
+      try {
+        const t0 = performance.now();
+        await import("../api.test.mjs");
+        status.textContent = "Running…";
+        const results = await run((r) => {
+          const li = document.createElement("li");
+          li.className = r.ok ? "ok" : "fail";
+          li.textContent = `${r.ok ? "ok" : "FAIL"} ${r.name} (${r.ms} ms)${r.error ? ` — ${r.error}` : ""}`;
+          list.append(li);
+        });
+        const passed = results.filter((r) => r.ok).length;
+        status.textContent = `${passed} of ${results.length} passed in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+        await post({ results });
+      } catch (e) {
+        status.textContent = `Could not run: ${e?.message ?? e}`;
+        await post({ error: String(e?.message ?? e) });
+      }
+    </script>
+  </body>
+</html>

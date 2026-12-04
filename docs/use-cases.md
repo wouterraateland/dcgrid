@@ -91,6 +91,7 @@ Each target has a measure, so it is either met or not. Targets marked **(cross-c
 | T11 | met | [examples/batch](../examples/batch): randomized runs as NumPy or VDB, reproducible, with throughput; see below |
 | T9 | met | `dcgridMeshToSdf` and `dcgrid.meshToSdf()`: 100k triangles at 128³ in 70 ms natively (8 threads), 0.21–0.36 s in WebAssembly; see below |
 | T2 | met on M1 | 14.6 ms per frame for a 128 adaptive grid at 640×360 (`raymarchStep` 1, `sampleLightVolume`), 6.4 ms for uniform 64; laptop GPUs and browsers not measured; see below |
+| T5 | npm checks met | All 36 npm tests pass in Chrome 158, Safari 26.6, Firefox 161 and Edge 153 on macOS (`npm run test:browsers`). The demo was opened in the in-app Chromium browser only. Frame times: Chrome matches native, Safari about 1.5× slower, Firefox held at 100 ms per frame by its completion callbacks; see below |
 | T1 | partly met | Any size or block budget after the first: 0.3–0.55 s (was 9.3 s per new budget). The first compile per library version or `userCode`: 4.9–5.8 s cold (was 9.1–9.4 s), see option 3 below |
 
 ### T1 findings (2026-12-02)
@@ -161,6 +162,38 @@ Followed up:
 1. **Timing-independent adaptation: deferred.** Scores describe the topology they were computed on, so a readback requested in step N must be applied before any other adaptation. With a lag of one step, that means waiting for it, which the example already does. Overlapping steps and exact results together would need adapting every other step on a fixed two-step lag, which changes the dynamics, for at most 13% more throughput (128³, two simulations at once; waiting already wins at 64³). Not worth the library change unless interactive use needs exact runs.
 2. **Python: a helper, not bindings.** [examples/batch/python/dcgrid_batch.py](../examples/batch/python/dcgrid_batch.py) writes scenes as JSON, runs the example with `--scenes`, and loads the fields as memory-mapped numpy arrays; [sweep.py](../examples/batch/python/sweep.py) runs a crosswind sweep written in Python, where the smoke's centre moves downwind with the wind (1.9 km at 0 m/s, 4.1 km at 20–40 m/s, where it starts leaving through the outflow face). It still needs Node. Real Python bindings (a native module on the C API with Dawn, built as wheels per platform) are a project of their own.
 3. **Scenario variety: done.** Plumes now carry heat in a temperature field half the time and have moving spheres; weather runs vary the wildfire and clouds presets' wind, heat, humidity and ignition. `--scenes` replays a run's meta.json exactly (checked: the same density as the generated run, and the moving solids move and bounce). Wildfire runs at 64³ reach 260–400 m/s updrafts, which is worth a look at the preset's physics at low resolution.
+
+### T5 findings (2026-12-04)
+
+- **The npm tests run unchanged in browsers.** [js/test/browser/index.html](../js/test/browser/index.html) loads `test/api.test.mjs` through an import map. The map points its three Node imports at small browser stand-ins: `node:assert/strict`, `node:test`, and `webgpu` (which becomes `navigator.gpu`). `npm run test:browsers` ([js/scripts/browser-test.mjs](../js/scripts/browser-test.mjs)) serves the package and opens the page in each installed browser. Chrome, Edge and Firefox get throwaway profiles, and the script quits them afterwards; Safari's window stays open. It prints what each page posts back. Each result carries its run's token, so a page that reports after its browser's timeout isn't counted for the next browser.
+- **Results on an M1 Mac (macOS 26.6):**
+
+  | Browser | npm tests |
+  |---|---|
+  | Chrome 158 | 36 of 36 |
+  | Safari 26.6.2 | 36 of 36 |
+  | Firefox 161 | 36 of 36 |
+  | Edge 153 | 36 of 36 |
+
+  Nothing needed changing for any browser: field readback, checkpoints, OpenVDB export, mesh solids, custom WGSL, multi-domain renders and canvas compositing all behave as on Dawn for Node.
+- **Frame times in the browser** (`npm run test:browsers -- --realtime`, [js/test/browser/realtime.html](../js/test/browser/realtime.html)). This runs T2's configurations two ways. The first is as `dcgrid --realtime` does: a step and a render (640×360, into a texture) per frame, as soon as the previous ones allow. The second is as a page does: a step and a render into a 1280×720 canvas at half scale on each animation frame, counted over 5 s.
+
+  | Configuration | Native | Chrome | Safari | Firefox |
+  |---|---:|---:|---:|---:|
+  | Sphere, adaptive 128, defaults | 54 ms | 40 ms, 18 fps | 73 ms, 11 fps | 100 ms, 10 fps |
+  | Sphere, adaptive 128, `raymarchStep` 1, `sampleLightVolume` | 14.7 ms | 14.8 ms, 32 fps | 21.9 ms, 29 fps | 100 ms, 19 fps |
+  | Open plume, adaptive 128, `raymarchStep` 1.5, `sampleLightVolume`, `lightResolution` 64 | 14.6 ms | 14.7 ms, 32 fps | 23.5 ms, 30 fps | 100 ms, 22 fps |
+  | Sphere, uniform 64, `raymarchStep` 1 | 6.4 ms | 6.6 ms, 60 fps | 9.8 ms, 60 fps | 100 ms, 20 fps |
+
+  (The native "defaults" row used 32 shadow samples at 640×360 too.)
+- **Chrome** runs as fast as native. **Safari** takes about 1.5 times as long per frame.
+- **Firefox reports finished GPU work only every 100 ms.** `device.queue.onSubmittedWorkDone()` after an empty submit takes 100 ms in Firefox, against 0–0.1 ms in Chrome and Safari. A host that waits for a step or render to finish before submitting the next (`stepsInFlight`, `renderer.busy`, as the demo does) is therefore held to about 10 waits per second. The GPU work itself is not slow there.
+- **Animation frames halve the rate near 16 ms.** At 15 ms of GPU work per frame, Chrome shows 32 fps, not 60. The renderer is busy until its completion callback, which lands just after the next animation frame, so every other frame is skipped.
+
+Not done:
+
+1. **The demo in Safari and Firefox**: opened only in the in-app browser (Chromium). The pages above exercise the same library paths, including canvas rendering.
+2. **Firefox's 100 ms**: keeping more steps and renders in flight, or not waiting for completion before the next render, may hide it. That needs a renderer that can have two renders in flight. The same change would fix the halved rate on animation frames.
 
 ### T2 findings (2026-12-04)
 
